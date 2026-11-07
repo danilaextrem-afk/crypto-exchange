@@ -1,5 +1,6 @@
 package app.freevpn.ui
 
+import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -73,6 +74,27 @@ fun ServersScreen(app: FreeVpnApp) {
     Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(20.dp))
         Text("Серверы", style = MaterialTheme.typography.headlineMedium)
+        Spacer(Modifier.height(12.dp))
+
+        Panel(Modifier.fillMaxWidth()) {
+            Column {
+                Text("VPNBook · WireGuard", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(6.dp))
+                Text("Доступные локации: Германия, Франция, Великобритания, США и Канада.", color = TextLo)
+                Spacer(Modifier.height(4.dp))
+                Text("Узлы: DE de20/de220 · FR fr200/fr231 · UK uk205/uk68 · US us16/us178 · CA ca149/ca196", color = TextLo)
+                Spacer(Modifier.height(8.dp))
+                Text("Для подключения получите персональный WireGuard .conf у провайдера и импортируйте его кнопкой «Файл». Одних адресов серверов недостаточно для подключения.", color = TextLo)
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(onClick = {
+                    try {
+                        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://static.vpnbook.com/freevpn/wireguard-vpn")))
+                    } catch (e: Exception) {
+                        Toast.makeText(ctx, "Не удалось открыть браузер", Toast.LENGTH_LONG).show()
+                    }
+                }) { Text("Получить конфиг VPNBook") }
+            }
+        }
         Spacer(Modifier.height(12.dp))
 
         Row(Modifier.fillMaxWidth().clickable {
