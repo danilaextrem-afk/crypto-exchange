@@ -1,0 +1,47 @@
+name: VeltriX — live AI tests (quick)
+
+# Only the live AI suites (about 2 minutes), on a fresh run so that newly added secrets are read.
+# The key lives ONLY in the repository secret VELTRIX_AI_API_KEY; it is never printed.
+on:
+  push:
+    branches: [veltrix]
+    paths: [".github/workflows/veltrix-ai-live.yml", "backend/src/ai/**", "backend/tests-live/**"]
+
+jobs:
+  ai-live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      AI_PROVIDER: ${{ secrets.VELTRIX_AI_API_KEY != '' && 'openai_compatible' || 'none' }}
+      AI_BASE_URL: ${{ vars.VELTRIX_AI_BASE_URL || 'https://api.groq.com/openai/v1' }}
+      AI_API_KEY: ${{ secrets.VELTRIX_AI_API_KEY }}
+      AI_MODEL: ${{ vars.VELTRIX_AI_MODEL || 'llama-3.3-70b-versatile' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci --prefix backend
+      - name: Is the secret visible? (length and prefix only, never the value)
+        run: |
+          KEY="$AI_API_KEY"
+          KEY_TRIM="$(printf '%s' "$KEY" | tr -d '[:space:]')"
+          echo "secret length: ${#KEY}; without spaces/newlines: ${#KEY_TRIM}; starts with gsk_: $([ "${KEY_TRIM#gsk_}" != "$KEY_TRIM" ] && echo yes || echo no)"
+          echo "provider: $AI_PROVIDER, base: $AI_BASE_URL, model: $AI_MODEL"
+          if [ -n "$KEY_TRIM" ]; then
+            echo "--- Groq models visible to this key:"
+            curl -s -H "authorization: Bearer $KEY_TRIM" "$AI_BASE_URL/models" | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{try{const j=JSON.parse(d);if(j.error){console.log('error:',j.error.message);return}console.log(j.data.map(m=>m.id).sort().join('\n'))}catch(e){console.log('unreadable reply')}})"
+          fi
+      - name: "Live: Phase 6 requirements"
+        run: npm run test:ai-live:phase6 --prefix backend
+      - name: "Live: full pipeline suite"
+        if: always()
+        run: npm run test:ai-live --prefix backend
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: report-ai-live-quick
+          path: backend/tests-live/*.md
+          if-no-files-found: ignore
