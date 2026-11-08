@@ -51,7 +51,19 @@ async function conversation(auth: Record<string, string>, product: 'assistant' |
   const r = await json('/v1/ai/conversations', { method: 'POST', headers: auth, body: JSON.stringify({ product }) });
   return r.body.data.conversation.id;
 }
+/** Free tiers limit tokens PER MINUTE (Groq free: 8K TPM). Space live calls so the suite measures the
+ * product, not the provider's minute window. AI_LIVE_GAP_MS=0 turns pacing off. */
+const GAP_MS = Number(process.env.AI_LIVE_GAP_MS ?? '0');
+let nextSlot = 0;
+async function pace(): Promise<void> {
+  if (GAP_MS <= 0) return;
+  const wait = nextSlot - Date.now();
+  nextSlot = Math.max(Date.now(), nextSlot) + GAP_MS;
+  if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+}
+
 async function ask(auth: Record<string, string>, id: string, text: string, label: string): Promise<Reply> {
+  await pace();
   const started = Date.now();
   const r = await json(`/v1/ai/conversations/${id}/messages`, { method: 'POST', headers: auth, body: JSON.stringify({ text }) });
   const reply: Reply =

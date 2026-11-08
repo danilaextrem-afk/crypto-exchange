@@ -193,6 +193,7 @@ jobs:
       AI_API_KEY: ${{ secrets.VELTRIX_AI_API_KEY || secrets.GQOK || secrets.API }}
       AI_MODEL: ${{ vars.VELTRIX_AI_MODEL || 'openai/gpt-oss-120b' }}
       AI_REASONING_EFFORT: ${{ vars.VELTRIX_AI_REASONING_EFFORT || 'low' }}
+      AI_LIVE_GAP_MS: "20000"   # free tier: tokens per minute are limited
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

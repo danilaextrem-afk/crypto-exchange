@@ -90,7 +90,20 @@ interface Reply {
   ms: number;
 }
 
+/** Free tiers limit tokens PER MINUTE (Groq free: 8K TPM). Space live calls so the suite measures the
+ * product, not the provider's minute window. AI_LIVE_GAP_MS=0 turns pacing off. */
+const GAP_MS = Number(process.env.AI_LIVE_GAP_MS ?? '0');
+let nextSlot = 0;
+let pacing = true;
+async function pace(): Promise<void> {
+  if (!pacing || GAP_MS <= 0) return;
+  const wait = nextSlot - Date.now();
+  nextSlot = Math.max(Date.now(), nextSlot) + GAP_MS;
+  if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+}
+
 async function send(instance: Instance, auth: Record<string, string>, id: string, text: string, clientMessageId?: string): Promise<Reply> {
+  await pace();
   const started = Date.now();
   const res = await fetch(`${instance.base}/v1/ai/conversations/${id}/messages`, { method: 'POST', headers: auth, body: JSON.stringify({ text, ...(clientMessageId ? { clientMessageId } : {}) }) });
   const body = (await res.json()) as any;
@@ -258,7 +271,13 @@ describe('REAL AI provider: the whole VeltriX pipeline', () => {
   it('8. parallel requests: 4 users at once, concurrency cap respected, every answer from the model or a clear 429', { skip: SKIP }, async () => {
     const users = await Promise.all([1, 2, 3, 4].map(() => newUser(main)));
     const ids = await Promise.all(users.map((auth) => dialog(main, auth, 'assistant')));
-    const replies = await Promise.all(users.map((auth, i) => send(main, auth, ids[i] ?? '', `Параллельный вопрос ${i + 1}: что такое ордер?`)));
+    // Truly simultaneous: pacing is off here, after a full minute of quiet for the provider's window.
+    if (GAP_MS > 0) await new Promise((r) => setTimeout(r, 60_000));
+    pacing = false;
+    const replies = await Promise.all(users.map((auth, i) => send(main, auth, ids[i] ?? '', `Параллельный вопрос ${i + 1}: что такое ордер?`))).finally(() => {
+      pacing = true;
+      nextSlot = Date.now() + 60_000;
+    });
     for (const reply of replies) assert.ok(reply.status === 201 || (reply.status === 429 && reply.errorCode === 'AI_LIMIT_REACHED'), `unexpected ${reply.status}`);
     const answered = replies.filter((r) => r.status === 201 && r.source === 'ai').length;
     record('Параллельные запросы (4 пользователя)', 'что такое ордер? ×4', replies.find((r) => r.status === 201) ?? (replies[0] as Reply), `ответов модели: ${answered} из 4; остальные — 429 SERVER_BUSY (AI_MAX_CONCURRENT)`);
