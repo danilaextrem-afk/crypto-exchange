@@ -209,7 +209,8 @@ export class OpenAiCompatibleProvider implements AiProvider {
     try {
       body = JSON.parse(response.text) as typeof body;
     } catch {
-      throw new AiProviderError('invalid_response', 'AI provider returned invalid JSON', { requestId });
+      const type = response.headers.get('content-type') ?? 'unknown';
+      throw new AiProviderError('invalid_response', `AI provider returned invalid JSON (content-type ${type}, ${response.text.length} bytes)`, { requestId });
     }
     const choice = Array.isArray(body.choices) ? (body.choices[0] as { message?: { content?: unknown; refusal?: unknown }; finish_reason?: unknown } | undefined) : undefined;
     const stopReason = typeof choice?.finish_reason === 'string' ? choice.finish_reason : null;
@@ -217,7 +218,14 @@ export class OpenAiCompatibleProvider implements AiProvider {
     const text = typeof content === 'string' ? content.trim() : '';
     const refused = stopReason === 'content_filter' || (typeof choice?.message?.refusal === 'string' && choice.message.refusal !== '');
     const finish = refused ? 'refused' : stopReason === 'length' ? 'truncated' : 'complete';
-    if (text === '' && finish !== 'refused') throw new AiProviderError('invalid_response', 'AI provider returned no text', { requestId });
+    if (text === '' && finish !== 'refused') {
+      // Say WHY for the operator: an error object in a 200 body, or the shape that came back.
+      // Only structure and the provider's own error text — never the prompt or the user's data.
+      const raw = body as { error?: { message?: unknown; code?: unknown } };
+      const providerMessage = typeof raw.error?.message === 'string' ? raw.error.message.slice(0, 200) : null;
+      const shape = `keys: ${Object.keys(body ?? {}).slice(0, 8).join(',') || 'none'}; choices: ${Array.isArray(body.choices) ? body.choices.length : 'none'}; content type: ${content === null ? 'null' : typeof content}; finish: ${stopReason ?? 'none'}`;
+      throw new AiProviderError('invalid_response', `AI provider returned no text (${providerMessage ?? shape})`, { requestId, providerType: typeof raw.error?.code === 'string' ? raw.error.code : null });
+    }
     return { text, inputTokens: tokens(body.usage?.prompt_tokens), outputTokens: tokens(body.usage?.completion_tokens), finish, stopReason, requestId, attempts: 1 };
   }
 }

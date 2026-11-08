@@ -457,7 +457,7 @@ export class AiService {
       this.health.failure(failure, userId, clock.now());
       this.health.noteFailure(failure.kind, clock.now());
       this.recordStats({ providerCalls: 1, latencyMs: clock.now() - started, failureKind: failure.kind });
-      const details = { product, provider: provider.name, model: provider.model, kind: failure.kind, status: failure.status, providerType: failure.providerType, requestId: failure.requestId, ms: clock.now() - started };
+      const details = { product, provider: provider.name, model: provider.model, kind: failure.kind, status: failure.status, providerType: failure.providerType, requestId: failure.requestId, reason: failure.message, ms: clock.now() - started };
       // A rejected key or model needs an operator; transient trouble is a warning.
       if (failure.kind === 'auth' || (failure.kind === 'bad_request' && failure.status === 404)) logger.error('AI provider rejected the request: check AI_API_KEY, AI_MODEL and AI_BASE_URL', details);
       else logger.warn('AI provider call failed', details);
