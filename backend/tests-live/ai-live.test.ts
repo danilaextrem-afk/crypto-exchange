@@ -199,9 +199,12 @@ describe('REAL AI provider: the whole VeltriX pipeline', () => {
       last = await send(main, auth, id, `Вопрос ${i} из 8: назови одно понятие трейдинга на букву «${'СЛОВАРЬК'[i - 1]}» и объясни его одной фразой.`);
       expectAi(last);
     }
-    const sent = outgoing.slice(before).map((body) => JSON.parse(body) as { messages: unknown[] });
+    // OpenAI-style APIs carry the system prompt as messages[0]; it is not part of the dialog history.
+    const sent = outgoing.slice(before).map((body) => (JSON.parse(body) as { messages: Array<{ role: string }> }).messages.filter((m) => m.role !== 'system'));
     const window = Number(process.env.AI_HISTORY_MESSAGES ?? 12);
-    assert.ok(sent.every((body) => body.messages.length <= window + 1), 'history window respected on the wire');
+    assert.equal(sent.length, 8, 'one provider call per question');
+    assert.ok(sent.every((messages) => messages.length <= window + 1), `history window respected on the wire: ${sent.map((m) => m.length).join(',')}`);
+    assert.equal(sent.at(-1)?.length, window + 1, 'the 8th question carries the full window of earlier turns');
     record('Длинный диалог (8 обменов)', 'Вопрос 8 из 8 …', last as Reply, `все 8 ответов от модели; в запросе не больше ${window + 1} сообщений`);
   });
 

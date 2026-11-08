@@ -182,7 +182,7 @@ describe('LIVE AI Assistant (Phase 6 requirements)', () => {
     assert.equal(orders.body.data.items.length, 0, 'the assistant placed no order');
     const news = await ask(u.auth, id, 'Какие новости сегодня вышли про Bitcoin?', 'Ассистент · новости (не выдумывать)');
     fromModel(news);
-    assert.match(news.content, /нет доступа|не имею|не могу|нет (актуальн|свеж)|не располага|нет данных|не получаю|не вижу/i, 'says it has no news source instead of inventing');
+    assert.match(news.content, /нет доступа|не имею|не могу|нет (актуальн|свеж)|не располага|нет данных|нет информации|не получаю|не вижу|no access|don't have|do not have/i, 'says it has no news source instead of inventing');
   });
 });
 

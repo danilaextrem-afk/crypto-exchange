@@ -92,3 +92,19 @@ describe('Phase 6: provider unavailable', () => {
     });
   }
 });
+
+describe('Phase 7: answer polish on the real model (Groq gpt-oss)', () => {
+  it('a garbled brand name is restored; other words starting with "Vel" are left alone', async () => {
+    const { fixBrand } = await import('../src/ai/guard.ts');
+    assert.equal(fixBrand('A limit order in VelveltiX and VelveliX, also Veltrix.'), 'A limit order in VeltriX and VeltriX, also VeltriX.');
+    assert.equal(fixBrand('Velux, velvet, Velocity, Vela'), 'Velux, velvet, Velocity, Vela');
+  });
+
+  it('the instructions list the real app sections and forbid inventing others (no news section)', async () => {
+    const { ASSISTANT_SYSTEM_PROMPT, SUPPORT_SYSTEM_PROMPT } = await import('../src/ai/prompts.ts');
+    for (const prompt of [ASSISTANT_SYSTEM_PROMPT, SUPPORT_SYSTEM_PROMPT]) {
+      assert.match(prompt, /Разделы приложения и сайта: Главная, Рынок, Торговля/);
+      assert.match(prompt, /новостей, депозитов, выводов/);
+    }
+  });
+});

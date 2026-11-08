@@ -105,6 +105,25 @@ export function asksForCredentials(text: string): boolean {
   return CREDENTIAL_REQUEST.some((pattern) => pattern.test(text));
 }
 
+function distance(a: string, b: string): number {
+  const row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i += 1) {
+    let prev = row[0] as number;
+    row[0] = i;
+    for (let j = 1; j <= b.length; j += 1) {
+      const cur = row[j] as number;
+      row[j] = Math.min(cur + 1, (row[j - 1] as number) + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = cur;
+    }
+  }
+  return row[b.length] as number;
+}
+
+/** "VelveltiX", "VelveliX", "Veltrix" → "VeltriX": words starting with "Vel" and ending in "x" within 4 edits. */
+export function fixBrand(text: string): string {
+  return text.replace(/\bVel[a-z]{2,7}x\b/gi, (word) => (distance(word.toLowerCase(), 'veltrix') <= 4 ? 'VeltriX' : word));
+}
+
 /**
  * @param instructionLines distinctive lines of the system instructions; an answer quoting any of
  *        them (or the canary) is treated as a leak and replaced.
@@ -119,6 +138,8 @@ export function checkOutput(raw: string, options: { product: 'assistant' | 'supp
     .replace(/\n{3,}/g, '\n\n')
     .trim();
   const escalate = options.product === 'support' && markerFound;
+  // Some models garble the brand ("VelveltiX", "Veltrix"); the name is fixed, not creative text.
+  text = fixBrand(text);
 
   const flat = skeleton(text);
   const canaryHex = options.canary.replace(/^vx-/i, '').toLowerCase();
