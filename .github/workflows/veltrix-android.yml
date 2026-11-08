@@ -200,6 +200,12 @@ jobs:
           cache: npm
           cache-dependency-path: backend/package-lock.json
       - run: npm ci --prefix backend
+      - name: "Diagnose: one direct request to the model endpoint (prints the HTTP status and the reply)"
+        run: |
+          curl -sS -w "\nHTTP %{http_code}\n" -X POST "$AI_BASE_URL/chat/completions" \
+            -H "authorization: Bearer $AI_API_KEY" -H 'content-type: application/json' \
+            -d "{\"model\":\"$AI_MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with the word OK\"}],\"max_tokens\":5}" | head -c 800
+          echo
       - name: "Live: Phase 6 requirements (RU/EN, market context, portfolio, chart, no trades, no invented news, support docs, operator hand-over, privacy)"
         run: npm run test:ai-live:phase6 --prefix backend
       - name: "Live: the full pipeline suite (context, long dialogs, replay, prompt injection, secrets, limits, errors, monitoring)"
