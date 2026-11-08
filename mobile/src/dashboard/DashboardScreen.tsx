@@ -12,6 +12,7 @@ import { selectGainers, selectLosers, selectPopular } from './selectors';
 import { dashboardColors, dashboardRadius, dashboardSpacing } from './theme';
 import type { DashboardDataSource } from './types';
 import { useDashboardData } from './useDashboardData';
+import { readable } from '../ui/layout';
 
 export interface DashboardScreenProps {
   /** Свой источник данных (обёртка над существующим API-клиентом). По умолчанию — публичный CoinGecko API. */
@@ -132,7 +133,7 @@ export default function DashboardScreen({
   return (
     <ScrollView
       style={styles.screen}
-      contentContainerStyle={[styles.content, { paddingTop: paddingTop + dashboardSpacing.lg }]}
+      contentContainerStyle={[styles.content, readable, { paddingTop: paddingTop + dashboardSpacing.lg }]}
       refreshControl={
         <RefreshControl
           refreshing={data.refreshing && data.status !== 'loading'}

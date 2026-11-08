@@ -163,6 +163,9 @@ function query(params: Record<string, string | number | boolean | null | undefin
   return parts.length === 0 ? '' : `?${parts.join('&')}`;
 }
 
+/** What the server returns to the website instead of a token (the real one is in an HttpOnly cookie). */
+export const WEB_COOKIE_SESSION = 'cookie';
+
 export class VeltrixApi {
   private readonly options: VeltrixApiOptions;
   private readonly fetchImpl: typeof fetch;
@@ -459,7 +462,8 @@ export class VeltrixApi {
     if (auth) {
       token = await this.currentToken();
       if (token === null) throw new ApiError('UNAUTHORIZED', MESSAGES.UNAUTHORIZED ?? 'Unauthorized', 401);
-      headers.authorization = `Bearer ${token}`;
+      // Website: the server sent "cookie" instead of the token; the browser sends the HttpOnly cookie itself.
+      if (token !== WEB_COOKIE_SESSION) headers.authorization = `Bearer ${token}`;
     }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? this.options.timeoutMs ?? 15_000);

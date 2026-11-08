@@ -9,6 +9,7 @@ import { Button, EmptyState, ErrorState, LoadingState } from '../components';
 import { colors, radius, spacing, typography } from '../theme';
 import { formatDateTime } from '../trading/format';
 import { useNotificationsBadge } from './NotificationsProvider';
+import { readable } from '../ui/layout';
 
 const ICON: Record<NotificationView['kind'], keyof typeof MaterialIcons.glyphMap> = {
   order_filled: 'swap-horiz',
@@ -80,7 +81,7 @@ export function NotificationsScreen({ target }: { target: NotificationTarget }) 
     <FlatList
       data={items}
       keyExtractor={(item) => item.id}
-      contentContainerStyle={styles.list}
+      contentContainerStyle={[styles.list, readable]}
       refreshControl={<RefreshControl tintColor={colors.accent} refreshing={status === 'refreshing'} onRefresh={() => void load('refresh', null)} />}
       ListHeaderComponent={
         unread > 0 ? (

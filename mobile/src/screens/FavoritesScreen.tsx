@@ -6,6 +6,7 @@ import { useFavorites } from '../providers/FavoritesProvider';
 import { describeMarketError } from '../services/marketApi';
 import { colors, radius, sizes, spacing, typography } from '../theme';
 import type { Coin } from '../types/market';
+import { readable } from '../ui/layout';
 
 interface FavoritesScreenProps {
   /** Открытие страницы монеты. */
@@ -78,7 +79,7 @@ export default function FavoritesScreen({ onCoinPress, onOpenMarkets, onBack }: 
           renderItem={({ item }) => <CoinCard coin={item} onPress={onCoinPress} showRank={false} />}
           ItemSeparatorComponent={Separator}
           ListHeaderComponent={notices}
-          contentContainerStyle={styles.listContent}
+          contentContainerStyle={[styles.listContent, readable]}
           refreshControl={
             <RefreshControl
               refreshing={isRefreshing}

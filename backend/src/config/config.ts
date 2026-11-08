@@ -104,12 +104,19 @@ export interface ApiConfig {
   readonly rateLimit: RateLimitConfig;
   readonly orderRateLimit: RateLimitConfig;
   readonly corsAllowedOrigins: readonly string[];
+  /** Phase 6: folder with the website build (expo export -p web); empty = the server serves no site. */
+  readonly webDistDir: string;
 }
 
 export interface AuthConfig {
   /** log2 of the scrypt cost N. */
   readonly scryptCost: number;
   readonly sessionTtlMs: number;
+  /**
+   * Website sessions (Phase 6): the token travels in an HttpOnly cookie, never readable by page
+   * scripts. `Secure` must stay on in production (https); WEB_COOKIE_SECURE=false only for http dev.
+   */
+  readonly webCookieSecure: boolean;
   /** Register/login attempts per IP. */
   readonly rateLimit: { readonly capacity: number; readonly perMinute: number };
   readonly maxLoginFailures: number;
@@ -478,12 +485,15 @@ export function loadConfig(env: Env): AppConfig {
     rateLimit: { capacity: r.int('RATE_LIMIT_BURST', 60, 1, 10_000), refillPerSec: r.int('RATE_LIMIT_PER_SEC', 20, 1, 10_000) },
     orderRateLimit: { capacity: r.int('ORDER_RATE_LIMIT_BURST', 10, 1, 1_000), refillPerSec: r.int('ORDER_RATE_LIMIT_PER_SEC', 2, 1, 1_000) },
     corsAllowedOrigins,
+    webDistDir: r.str('WEB_DIST_DIR', ''),
   };
   const scryptCost = r.int('PASSWORD_SCRYPT_COST', 15, 10, 20);
   if (production && scryptCost < 15) r.problems.push('PASSWORD_SCRYPT_COST must be at least 15 when NODE_ENV=production');
+  if (production && !r.bool('WEB_COOKIE_SECURE', true)) r.problems.push('WEB_COOKIE_SECURE=false is for http development only, not for NODE_ENV=production');
   const auth: AuthConfig = {
     scryptCost,
     sessionTtlMs: r.int('SESSION_TTL_DAYS', 30, 1, 365) * 86_400_000,
+    webCookieSecure: r.bool('WEB_COOKIE_SECURE', true),
     rateLimit: { capacity: r.int('AUTH_RATE_LIMIT_BURST', 10, 1, 10_000), perMinute: r.int('AUTH_RATE_LIMIT_PER_MIN', 10, 1, 10_000) },
     maxLoginFailures: r.int('LOGIN_MAX_FAILURES', 5, 1, 100),
     lockoutMs: r.int('LOGIN_LOCKOUT_MS', 900_000, 1_000, 86_400_000),

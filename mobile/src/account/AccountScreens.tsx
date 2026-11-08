@@ -1,6 +1,6 @@
 import Constants from 'expo-constants';
 import { useState } from 'react';
-import { Alert, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { describeError } from '../api/client';
 import { backend } from '../api/config';
@@ -12,6 +12,8 @@ import { useNotificationsBadge } from '../notifications/NotificationsProvider';
 import { colors, radius, spacing, typography } from '../theme';
 import { formatDateTime } from '../trading/format';
 import { Banner, Card, Divider, ListRow, SectionLabel, TextField, ToggleRow } from '../ui/kit';
+import { readable } from '../ui/layout';
+import { showAlert } from '../ui/dialog';
 
 export interface ProfileNavigation {
   openSettings(): void;
@@ -49,7 +51,7 @@ export function ProfileScreen({ nav }: { nav: ProfileNavigation }) {
 
   return (
     <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <ScrollView contentContainerStyle={[styles.content, readable]} keyboardShouldPersistTaps="handled">
         <Text accessibilityRole="header" style={[typography.title, styles.text]}>
           Профиль
         </Text>
@@ -128,7 +130,7 @@ export function ProfileScreen({ nav }: { nav: ProfileNavigation }) {
             title="Выйти на всех устройствах"
             subtitle="Завершит все сеансы, включая этот"
             onPress={() =>
-              Alert.alert('Выйти на всех устройствах?', 'Все сеансы будут завершены. Войти можно будет снова с паролем.', [
+              showAlert('Выйти на всех устройствах?', 'Все сеансы будут завершены. Войти можно будет снова с паролем.', [
                 { text: 'Отмена', style: 'cancel' },
                 { text: 'Выйти везде', style: 'destructive', onPress: () => void run('all', signOutEverywhere) },
               ])
@@ -170,7 +172,7 @@ export function SettingsScreen() {
 
   return (
     <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <ScrollView contentContainerStyle={[styles.content, readable]} keyboardShouldPersistTaps="handled">
         {error !== null ? <Banner tone="error" title="Настройка не сохранена" message={error} /> : null}
         <SectionLabel>Приватность и торговля</SectionLabel>
         <Card style={styles.list}>

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, KeyboardAvoidingView, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { KeyboardAvoidingView, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { ApiError, describeError, newClientOrderId } from '../api/client';
 import type { DemoAccount, DemoOrder, OrderSide, OrderType, TradingPairView } from '../api/contracts';
@@ -12,10 +12,13 @@ import { checkPriceInput, checkQuantityInput, estimateNotional, formatAge, forma
 import { STATUS_LABEL } from './orderLabels';
 import { MarketStatsRow } from './MarketStatsRow';
 import { OpenOrdersCard } from './OpenOrdersCard';
+import { OrderBookPanel } from './OrderBookScreen';
+import { TERMINAL_WIDTH, useLayout } from '../ui/layout';
 import { coinForPair } from '../utils/assetLinks';
 import { feedLabel, useLiveQuote, useNow, useRemote } from './hooks';
 import { CandleChart } from './CandleChart';
 import { tickDirection } from './candleModel';
+import { showAlert } from '../ui/dialog';
 
 export { STATUS_LABEL };
 
@@ -120,6 +123,8 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
   const account = useRemote<DemoAccount>(() => api.account(), []);
   const recent = useRemote(() => api.orders({ limit: 5 }), []);
   const [side, setSide] = useState<OrderSide>('BUY');
+  // Desktop terminal (website on a computer): market on the left, order panel on the right.
+  const { desktop } = useLayout();
   const [orderType, setOrderType] = useState<OrderType>('MARKET');
   const [limitText, setLimitText] = useState('');
   const openOrders = useRemote(() => (symbol === null ? Promise.resolve({ items: [], nextCursor: null }) : api.openOrders(symbol)), [symbol]);
@@ -206,7 +211,7 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
     }
     const total = estimate === null ? '' : `\n≈ ${formatDecimal(estimate, 2)} ${pair.quoteAsset} + комиссия ${formatDecimal(fee, 4)}%`;
     const how = limitPrice !== null ? `Лимит ${formatDecimal(limitPrice, 2)} ${pair.quoteAsset}: исполнится по этой цене или лучше. Резерв вернётся при отмене.` : 'По рынку.';
-    Alert.alert(`DEMO: ${side === 'BUY' ? 'купить' : 'продать'} ${formatDecimal(check.quantity)} ${pair.baseAsset}?`, `${how} Виртуальные средства.${total}`, [
+    showAlert(`DEMO: ${side === 'BUY' ? 'купить' : 'продать'} ${formatDecimal(check.quantity)} ${pair.baseAsset}?`, `${how} Виртуальные средства.${total}`, [
       { text: 'Отмена', style: 'cancel' },
       { text: side === 'BUY' ? 'Купить' : 'Продать', onPress: () => void submit(order) },
     ]);
@@ -232,7 +237,7 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
   return (
     <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView
-        contentContainerStyle={styles.content}
+        contentContainerStyle={[styles.content, desktop && styles.contentWide]}
         keyboardShouldPersistTaps="handled"
         refreshControl={<RefreshControl tintColor={colors.accent} refreshing={account.refreshing} onRefresh={() => void Promise.all([account.reload(), recent.reload()])} />}
       >
@@ -244,6 +249,8 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
         </View>
         <Segmented options={pairs.map((p) => ({ value: p.symbol, label: `${p.baseAsset}/${p.quoteAsset}` }))} value={symbol ?? ''} onChange={(next) => { setSymbol(next); setResult(null); setSendError(null); }} accessibilityLabel="Торговая пара" />
 
+        <View style={desktop ? styles.columns : undefined}>
+        <View style={desktop ? styles.leftCol : undefined}>
         <Card style={styles.quoteCard} accent={live}>
           <View style={styles.between}>
             <Freshness state={feed.dot} label={feed.label} />
@@ -279,9 +286,16 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
 
         {symbol !== null ? (
           <Card style={styles.chartCard}>
-            <CandleChart symbol={symbol} orderLines={orderLines} />
+            <CandleChart symbol={symbol} orderLines={orderLines} height={desktop ? 420 : 240} />
           </Card>
         ) : null}
+        {desktop && symbol !== null ? (
+          <Card style={styles.chartCard}>
+            <OrderBookPanel symbol={symbol} compact />
+          </Card>
+        ) : null}
+        </View>
+        <View style={desktop ? styles.rightCol : undefined}>
 
         <SectionLabel>Демо-счёт</SectionLabel>
         {account.error !== null && account.data === null ? (
@@ -432,8 +446,10 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
           <Card>{recent.data.items.map((order) => <OrderSummary key={order.orderId} order={order} />)}</Card>
         )}
         <Text style={[typography.caption, styles.footnote]}>
-          {quoteState.quote?.disclosure ?? 'Цены VeltriX — цены стакана Bybit со спредом. Только DEMO: реальные деньги не используются.'}
+          Цены VeltriX — цены стакана Bybit со спредом: покупка дороже, продажа дешевле, округление в пользу VeltriX. Только DEMO: реальные деньги не используются.
         </Text>
+        </View>
+        </View>
       </ScrollView>
     </KeyboardAvoidingView>
   );
@@ -443,6 +459,10 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   links: { flexDirection: 'row', alignItems: 'center', gap: spacing.lg },
   content: { padding: spacing.lg, paddingBottom: spacing.xxxl },
+  contentWide: { width: '100%', maxWidth: TERMINAL_WIDTH, alignSelf: 'center', paddingHorizontal: spacing.xl },
+  columns: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.xl },
+  leftCol: { flex: 1.7, minWidth: 0 },
+  rightCol: { flex: 1, minWidth: 340, maxWidth: 440 },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: spacing.lg },
   text: { color: colors.textPrimary },
   muted: { color: colors.textSecondary },

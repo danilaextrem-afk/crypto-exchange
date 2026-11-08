@@ -9,6 +9,7 @@ import { NotificationsProvider } from '../src/notifications/NotificationsProvide
 import { FavoritesProvider } from '../src/providers/FavoritesProvider';
 import { MarketsProvider } from '../src/providers/MarketsProvider';
 import { colors, spacing, typography } from '../src/theme';
+import { DialogHost } from '../src/ui/dialog';
 
 /** Sends signed-out users to the welcome screen and signed-in users away from it. */
 function AuthGate() {
@@ -54,6 +55,7 @@ export default function RootLayout() {
         <FavoritesProvider>
           <MarketsProvider>
             <StatusBar style="light" />
+            <DialogHost />
             <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.background }, animation: 'fade' }}>
               <Stack.Screen name="(auth)" />
               <Stack.Screen name="(tabs)" />

@@ -9,6 +9,7 @@ import { AuditLog } from './security/audit-log.ts';
 import { ServerSecrets } from './security/server-secrets.ts';
 import { WatchlistService } from './watchlist/watchlist-service.ts';
 import { CandleService } from './market-data/candles.ts';
+import { StaticSite } from './api/static-site.ts';
 import { MarketStatsService } from './market-data/market-stats.ts';
 import type { AiProvider } from './ai/provider.ts';
 import { SupportService } from './ai/support-service.ts';
@@ -192,6 +193,9 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
   });
 
   const httpLog = logger.child({ component: 'http-api' });
+  const api = createHttpHandler({ config, clock, logger: httpLog, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist, candles, marketStats });
+  // Phase 6: the website is served by the same server (one origin for site, API and WebSocket).
+  const site = config.api.webDistDir === '' ? null : new StaticSite(config.api.webDistDir);
   const server = createServer(
     {
       requestTimeout: config.api.requestTimeoutMs,
@@ -201,7 +205,18 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
       connectionsCheckingInterval: Math.max(250, Math.min(1_000, Math.floor(config.api.requestTimeoutMs / 4))),
       maxHeaderSize: 16_384,
     },
-    createHttpHandler({ config, clock, logger: httpLog, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist, candles, marketStats }),
+    (req, res) => {
+      const path = (req.url ?? '/').split('?')[0] ?? '/';
+      if (site !== null && site.handles(path)) {
+        site.serve(req, res, path).catch((error: unknown) => {
+          httpLog.error('Static site error', { error });
+          if (!res.headersSent) res.writeHead(500).end();
+          else res.destroy();
+        });
+        return;
+      }
+      api(req, res);
+    },
   );
   server.keepAliveTimeout = 5_000;
   server.maxHeadersCount = 50;

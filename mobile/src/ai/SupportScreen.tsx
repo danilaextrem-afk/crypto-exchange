@@ -17,6 +17,7 @@ import type { ChatHero } from './ChatThread';
 import { ConversationsSheet } from './ConversationsSheet';
 import { Mono, TerminalStrip } from './terminal';
 import { useChat } from './useChat';
+import { readable } from '../ui/layout';
 
 const HERO: ChatHero = {
   eyebrow: 'AI Support · помощь по приложению',
@@ -150,7 +151,7 @@ function SupportDesk({
           />
         )
       ) : (
-        <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+        <ScrollView contentContainerStyle={[styles.content, readable]} keyboardShouldPersistTaps="handled">
           {tab === 'ai' && needsEmail ? (
             <EmailVerificationCard onVerified={onReload} />
           ) : tab === 'help' ? (

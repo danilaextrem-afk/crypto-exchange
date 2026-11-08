@@ -17,6 +17,7 @@ import { TerminalStrip } from './terminal';
 import type { StripTone } from './terminal';
 import { useChat } from './useChat';
 import type { Chat } from './useChat';
+import { readable } from '../ui/layout';
 
 const HERO: ChatHero = {
   eyebrow: 'AI Assistant · обучение и функции',
@@ -52,7 +53,7 @@ export function AssistantScreen({ onBack, onOpenSupport, onOpenArticle, draft }:
       <KeyboardAvoidingView style={styles.flex} behavior="padding">
         <ScreenHeader title="AI Assistant" onBack={onBack} />
         <TerminalStrip tone="idle" cells={['Подтвердите почту', 'Assistant']} />
-        <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+        <ScrollView contentContainerStyle={[styles.content, readable]} keyboardShouldPersistTaps="handled">
           <EmailVerificationCard onVerified={() => void status.reload()} />
         </ScrollView>
       </KeyboardAvoidingView>

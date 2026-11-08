@@ -24,6 +24,7 @@ import type { Currency } from './types/converter';
 import { enrichCurrency } from './utils/currency';
 import { describeError } from './utils/errorMessages';
 import { formatAmount, formatTime } from './utils/format';
+import { readable } from '../../ui/layout';
 
 export interface ConverterScreenProps {
   /** Переопределение цветов (например, токены темы VeltriX). */
@@ -136,7 +137,7 @@ export function ConverterScreen({
       keyboardVerticalOffset={keyboardVerticalOffset}
     >
       <ScrollView
-        contentContainerStyle={styles.content}
+        contentContainerStyle={[styles.content, readable]}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
         showsVerticalScrollIndicator={false}

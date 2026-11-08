@@ -31,3 +31,5 @@ tools/web-preview/screens/failed-*.png
 # OS / editors
 .DS_Store
 *.log
+
+tools/web-site/dist/

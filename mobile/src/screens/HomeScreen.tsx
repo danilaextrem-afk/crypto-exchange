@@ -7,6 +7,7 @@ import { describeMarketError } from '../services/marketApi';
 import { brand, colors, sizes, spacing, typography } from '../theme';
 import type { Coin } from '../types/market';
 import { DEFAULT_SORT, getMovers, sortCoins } from '../utils/coins';
+import { readable } from '../ui/layout';
 
 interface HomeScreenProps {
   /** Открытие страницы монеты. Пока не передан — карточки не нажимаются. */
@@ -55,7 +56,7 @@ export default function HomeScreen({ onCoinPress }: HomeScreenProps) {
       ) : null}
       {status === 'ready' ? (
         <ScrollView
-          contentContainerStyle={styles.content}
+          contentContainerStyle={[styles.content, readable]}
           refreshControl={
             <RefreshControl
               refreshing={isRefreshing}

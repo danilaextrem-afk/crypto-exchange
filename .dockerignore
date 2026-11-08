@@ -1,0 +1,17 @@
+**/node_modules
+**/.env
+**/.env.*
+!**/.env.example
+**/*.db
+**/*.db-*
+backend/data
+backend/dist
+mobile/android
+mobile/ios
+mobile/.expo
+mobile/dist
+tools/web-preview/dist
+tools/web-preview/screens
+tools/web-site/dist
+tools/web-site/screens
+.git

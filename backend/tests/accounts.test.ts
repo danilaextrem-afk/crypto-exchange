@@ -157,7 +157,7 @@ describe('Accounts over HTTP', () => {
 describe('Sessions (unit, manual clock)', () => {
   function service(clock: ManualClock) {
     const db = openDatabase(':memory:');
-    return new AccountsService({ db, config: { scryptCost: 10, sessionTtlMs: 10 * 3_600_000, rateLimit: { capacity: 10, perMinute: 10 }, maxLoginFailures: 5, lockoutMs: 60_000, registrationsPerIpPerDay: 20 }, clock, logger: silentLogger });
+    return new AccountsService({ db, config: { scryptCost: 10, sessionTtlMs: 10 * 3_600_000, webCookieSecure: true, rateLimit: { capacity: 10, perMinute: 10 }, maxLoginFailures: 5, lockoutMs: 60_000, registrationsPerIpPerDay: 20 }, clock, logger: silentLogger });
   }
 
   it('expire after the TTL unless used, and slide forward when used', async () => {

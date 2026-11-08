@@ -4,12 +4,14 @@ import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text
 import * as SecureStore from 'expo-secure-store';
 
 import { ApiError, describeError } from '../api/client';
-import { backend, SERVER_ADDRESS_KEY, serverAddressProblem } from '../api/config';
+import { Landing } from '../web/Landing';
+import { backend, isWebsite, SERVER_ADDRESS_KEY, serverAddressProblem } from '../api/config';
 import { Button } from '../components';
 import { brand, colors, radius, spacing, typography } from '../theme';
 import { formatDecimal } from '../trading/format';
 import { Banner, TextField } from '../ui/kit';
 import { useAuth } from './AuthProvider';
+import { readable } from '../ui/layout';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
@@ -81,6 +83,9 @@ export function WelcomeScreen({ onRegister, onLogin, notice }: { onRegister: () 
   const { configured, config } = useAuth();
   const [editServer, setEditServer] = useState(false);
   const initial = config === null ? 'Виртуальные' : `${formatDecimal(config.demo.initialQuoteBalance, 2)} виртуальных ${config.quoteAsset}`;
+  if (isWebsite && configured && config !== null) {
+    return <Landing pairs={config.pairs} initialBalance={`${formatDecimal(config.demo.initialQuoteBalance, 2)} ${config.quoteAsset}`} onRegister={onRegister} onLogin={onLogin} notice={notice} />;
+  }
   const points = [
     ['01', 'Живые котировки', 'Стакан Bybit и рынок CoinGecko через сервер VeltriX — с индикатором свежести.'],
     ['02', 'Демо-торговля', `${initial}, комиссии, частичное исполнение, история и P&L. Реальных денег нет.`],
@@ -111,7 +116,7 @@ export function WelcomeScreen({ onRegister, onLogin, notice }: { onRegister: () 
         <Button label="Создать аккаунт" onPress={onRegister} disabled={!configured} />
         <Button label="У меня есть аккаунт" variant="secondary" onPress={onLogin} disabled={!configured} />
       </View>
-      {configured && !editServer ? (
+      {configured && !editServer && !isWebsite ? (
         <Pressable accessibilityRole="button" onPress={() => setEditServer(true)} hitSlop={10} style={styles.serverLink}>
           <Text style={[typography.caption, styles.muted]}>Сервер: {backend?.apiUrl} · изменить</Text>
         </Pressable>
@@ -124,7 +129,7 @@ export function WelcomeScreen({ onRegister, onLogin, notice }: { onRegister: () 
 function Form({ title, subtitle, children, onBack }: { title: string; subtitle: string; children: React.ReactNode; onBack: () => void }) {
   return (
     <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <ScrollView contentContainerStyle={styles.form} keyboardShouldPersistTaps="handled">
+      <ScrollView contentContainerStyle={[styles.form, readable]} keyboardShouldPersistTaps="handled">
         <Pressable accessibilityRole="button" accessibilityLabel="Назад" onPress={onBack} hitSlop={10} style={styles.back}>
           <Text style={[typography.label, styles.muted]}>← Назад</Text>
         </Pressable>

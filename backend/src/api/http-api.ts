@@ -147,6 +147,40 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
     const match = typeof header === 'string' ? /^bearer[ ]+(\S+)$/i.exec(header) : null;
     return match?.[1] ?? null;
   };
+  /**
+   * Website sessions (Phase 6). A request is from the website when it carries
+   * `x-veltrix-client: VeltriX web`. Only such requests may authenticate with the session cookie:
+   * a cross-site page can not add that header without a CORS preflight (refused unless allow-listed),
+   * and the cookie itself is SameSite=Strict — two independent CSRF defences.
+   */
+  const SESSION_COOKIE = 'vx_session';
+  /** What the website receives instead of the token: it never sees the secret. */
+  const COOKIE_MARKER = 'cookie';
+  const isWeb = (req: IncomingMessage): boolean => /^VeltriX web\b/.test(String(req.headers['x-veltrix-client'] ?? ''));
+  const sessionCookie = (req: IncomingMessage): string | null => {
+    const header = req.headers.cookie;
+    if (typeof header !== 'string') return null;
+    for (const part of header.split(';')) {
+      const [name, ...rest] = part.trim().split('=');
+      if (name === SESSION_COOKIE) return rest.join('=') || null;
+    }
+    return null;
+  };
+  const cookieHeader = (token: string | null): string =>
+    [
+      `${SESSION_COOKIE}=${token ?? ''}`,
+      'Path=/',
+      'HttpOnly',
+      'SameSite=Strict',
+      ...(config.auth.webCookieSecure ? ['Secure'] : []),
+      `Max-Age=${token === null ? 0 : Math.floor(config.auth.sessionTtlMs / 1000)}`,
+    ].join('; ');
+  /** Login/registration result: mobile apps get the token; the website gets it as a cookie. */
+  const sessionResult = <T extends { session: { token: string } }>(req: IncomingMessage, result: T, status = 200): Result => {
+    if (!isWeb(req)) return ok(result, status);
+    return { status, body: { ok: true, data: { ...result, session: { ...result.session, token: COOKIE_MARKER } } }, headers: { 'set-cookie': cookieHeader(result.session.token), 'cache-control': 'no-store' } };
+  };
+  const signedOut = (req: IncomingMessage, data: unknown): Result => (isWeb(req) ? { ...ok(data), headers: { 'set-cookie': cookieHeader(null) } } : ok(data));
   const unauthorized = () => new AppError(ErrorCodes.UNAUTHORIZED, 'Missing, invalid or expired session', 401);
 
   function pairParam(url: URL): PairRuntime {
@@ -327,7 +361,7 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
         const password = reader.string('password', PASSWORD_FIELD);
         const displayName = reader.optionalString('displayName', { max: 40 });
         reader.finish();
-        return ok(await accounts.register({ email, password, displayName }, client(req), ip), 201);
+        return sessionResult(req, await accounts.register({ email, password, displayName }, client(req), ip), 201);
       },
     },
     {
@@ -340,19 +374,19 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
         const email = reader.string('email', EMAIL_FIELD);
         const password = reader.string('password', PASSWORD_FIELD);
         reader.finish();
-        return ok(await accounts.login({ email, password }, client(req), ip));
+        return sessionResult(req, await accounts.login({ email, password }, client(req), ip));
       },
     },
     {
       method: 'POST',
       pattern: /^\/v1\/auth\/logout$/,
       auth: true,
-      handler: ({ auth, ip }) => {
+      handler: ({ req, auth, ip }) => {
         accounts.logout(auth.sessionId, auth.userId, ip);
-        return ok({ loggedOut: true });
+        return signedOut(req, { loggedOut: true });
       },
     },
-    { method: 'POST', pattern: /^\/v1\/auth\/logout-all$/, auth: true, handler: ({ auth, ip }) => ok({ revokedSessions: accounts.logoutAll(auth.userId, ip) }) },
+    { method: 'POST', pattern: /^\/v1\/auth\/logout-all$/, auth: true, handler: ({ req, auth, ip }) => signedOut(req, { revokedSessions: accounts.logoutAll(auth.userId, ip) }) },
     { method: 'GET', pattern: /^\/v1\/auth\/email$/, auth: true, handler: ({ auth }) => ok(accounts.verificationStatus(auth.userId)) },
     {
       method: 'POST',
@@ -421,13 +455,13 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
       method: 'POST',
       pattern: /^\/v1\/me\/delete$/,
       auth: true,
-      handler: async ({ auth, ip, body }) => {
+      handler: async ({ req, auth, ip, body }) => {
         throttleAuth(ip);
         const reader = await body();
         const password = reader.string('password', PASSWORD_FIELD);
         reader.finish();
         await accounts.deleteAccount(auth.userId, password);
-        return ok({ deleted: true });
+        return signedOut(req, { deleted: true });
       },
     },
 
@@ -836,7 +870,8 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
       }
       let auth: AuthContext = { userId: '', sessionId: '' };
       if (route.auth) {
-        const token = bearer(req);
+        // Mobile apps: Authorization header. Website: HttpOnly cookie, only with the web client header.
+        const token = bearer(req) ?? (isWeb(req) ? sessionCookie(req) : null);
         const resolved = token === null ? null : accounts.authenticate(token);
         if (resolved === null) throw unauthorized();
         auth = resolved;

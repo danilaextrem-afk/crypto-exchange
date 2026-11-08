@@ -22,6 +22,7 @@ import {
   parseFilterForm,
 } from '../utils/explorer';
 import { formatTime } from '../utils/format';
+import { readable } from '../ui/layout';
 
 const ALL_KEY = 'all';
 
@@ -236,7 +237,7 @@ export default function MarketsExplorerScreen({ onCoinPress }: MarketsExplorerSc
         renderItem={({ item }) => <CoinCard coin={item} onPress={onCoinPress} />}
         ItemSeparatorComponent={Separator}
         keyboardShouldPersistTaps="handled"
-        contentContainerStyle={styles.listContent}
+        contentContainerStyle={[styles.listContent, readable]}
         refreshControl={
           <RefreshControl
             refreshing={source.isRefreshing}

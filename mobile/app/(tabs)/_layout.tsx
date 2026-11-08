@@ -4,6 +4,9 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useNotificationsBadge } from '../../src/notifications/NotificationsProvider';
 import { colors } from '../../src/theme';
+import { useLayout } from '../../src/ui/layout';
+import { SideNav } from '../../src/ui/SideNav';
+import type { SideNavProps } from '../../src/ui/SideNav';
 
 type IconName = keyof typeof MaterialIcons.glyphMap;
 
@@ -16,10 +19,14 @@ const icon = (name: IconName) =>
 export default function TabsLayout() {
   const { unreadCount } = useNotificationsBadge();
   const insets = useSafeAreaInsets();
+  const { desktop } = useLayout();
   return (
     <Tabs
+      // Wide screens (the website on a computer): a sidebar instead of bottom tabs.
+      tabBar={desktop ? (props: SideNavProps) => <SideNav {...props} /> : undefined}
       screenOptions={{
         headerShown: false,
+        tabBarPosition: desktop ? 'left' : 'bottom',
         tabBarActiveTintColor: colors.accent,
         tabBarInactiveTintColor: colors.textTertiary,
         // 58 pt for icon + label, plus the home-indicator inset (34 pt on Face ID iPhones, 0 elsewhere).

@@ -1,0 +1,258 @@
+// End-to-end check of the WEBSITE: the real production web build of the app (npx expo export -p web,
+// react-native-web — no shims) served by the VeltriX server itself (WEB_DIST_DIR), in Chromium, at
+// desktop (1440×900), tablet (820×1180) and phone (390×844) sizes.
+// Market data: the local Bybit/CoinGecko imitation (the page shows "Имитация Bybit").
+// Run: node tools/web-site/e2e.mjs   (SKIP_BUILD=1 reuses tools/web-site/dist)
+// Screenshots: tools/web-site/screens/. Exit code 1 if a step fails or the page logs an error.
+import { execFileSync, spawn } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const root = join(here, '..', '..');
+const mobileDir = join(root, 'mobile');
+const backendDir = join(root, 'backend');
+const dist = join(here, 'dist');
+const screens = join(here, 'screens');
+const PORT = 8090;
+const BASE = `http://127.0.0.1:${PORT}`;
+mkdirSync(screens, { recursive: true });
+
+if (!process.env.SKIP_BUILD) {
+  rmSync(dist, { recursive: true, force: true });
+  const env = { ...process.env };
+  delete env.EXPO_PUBLIC_VELTRIX_API_URL; // the site uses its own origin
+  execFileSync('npx', ['expo', 'export', '--platform', 'web', '--output-dir', dist], { cwd: mobileDir, env, stdio: ['ignore', 'ignore', 'inherit'] });
+  console.log('built the website with expo export -p web');
+}
+
+const dataDir = mkdtempSync(join(tmpdir(), 'veltrix-site-'));
+const backend = spawn(process.execPath, ['--experimental-strip-types', '--disable-warning=ExperimentalWarning', 'src/dev/run-fake.ts'], {
+  cwd: backendDir,
+  env: {
+    ...process.env,
+    PORT: String(PORT),
+    HOST: '127.0.0.1',
+    LOG_LEVEL: 'warn',
+    DATABASE_PATH: join(dataDir, 'site.db'),
+    WEB_DIST_DIR: dist,
+    WEB_COOKIE_SECURE: 'false', // plain http on localhost only
+    PASSWORD_SCRYPT_COST: '14',
+    EMAIL_VERIFICATION: 'off',
+    ALERTS_CHECK_INTERVAL_MS: '3000',
+  },
+  stdio: ['ignore', 'pipe', 'pipe'],
+});
+backend.stderr.on('data', (d) => process.stderr.write(`[backend] ${d}`));
+await new Promise((resolve, reject) => {
+  const timer = setTimeout(() => reject(new Error('backend did not start')), 20_000);
+  backend.stdout.on('data', (d) => {
+    if (String(d).includes('Press Ctrl+C')) {
+      clearTimeout(timer);
+      resolve();
+    }
+  });
+  backend.on('exit', (code) => reject(new Error(`backend exited ${code}`)));
+});
+
+const require = createRequire(join(root, 'tools', 'web-preview', 'e2e.mjs'));
+const { chromium } = require('playwright');
+const browser = await chromium.launch();
+const results = [];
+const pageErrors = [];
+let failed = false;
+
+async function step(name, fn) {
+  try {
+    await fn();
+    results.push(`  ✔ ${name}`);
+  } catch (error) {
+    failed = true;
+    results.push(`  ✖ ${name}: ${String(error.message ?? error).split('\n').slice(0, 3).join(' | ')}`);
+  }
+  console.log(results.at(-1));
+}
+
+function watch(page, label) {
+  page.on('pageerror', (e) => pageErrors.push(`${label}: ${e.message}`));
+  page.on('console', (m) => {
+    if (m.type() !== 'error') return;
+    const t = m.text();
+    // Expected: the browser logs failed requests that the app handles (401 before sign-in, aborted polls).
+    if (/status of 40[14]|net::ERR_ABORTED/.test(t)) return;
+    pageErrors.push(`${label}: ${t}`);
+  });
+}
+
+const email = `site.${Date.now()}@example.com`;
+const password = 'site-pass-2026';
+
+// ------------------------------------------------------------------ desktop
+const desktop = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1, locale: 'ru-RU' });
+const page = await desktop.newPage();
+watch(page, 'desktop');
+const text = (t) => page.getByText(t, { exact: false }).first();
+const shot = (n) => page.screenshot({ path: join(screens, `${n}.png`) });
+
+await step('landing: brand, headline, live 24h board from the exchange (marked as imitation), DEMO frame', async () => {
+  const res = await page.goto(`${BASE}/`);
+  if (!/script-src 'self'/.test(res.headers()['content-security-policy'] ?? '')) throw new Error('no CSP on the page');
+  await text('Торгуйте как профи').waitFor({ timeout: 20_000 });
+  await text('Имитация Bybit').waitFor({ timeout: 15_000 });
+  await text('▲ +1,61%').waitFor({ timeout: 15_000 });
+  await text('реальных денег, депозитов и выводов здесь нет').waitFor();
+  await page.waitForTimeout(500);
+  await shot('01-landing-desktop');
+});
+
+await step('registration on the site → signed in; the session is an HttpOnly cookie, no token in page storage', async () => {
+  await page.getByRole('button', { name: 'Открыть демо-счёт' }).first().click();
+  await page.getByLabel('Почта').fill(email);
+  await page.getByLabel('Пароль', { exact: true }).fill(password);
+  await page.getByRole('button', { name: 'Создать аккаунт' }).last().click();
+  await text('Демо-счёт').waitFor({ timeout: 20_000 });
+  const cookies = await desktop.cookies(BASE);
+  const session = cookies.find((c) => c.name === 'vx_session');
+  if (session === undefined) throw new Error('no session cookie');
+  if (!session.httpOnly || session.sameSite !== 'Strict') throw new Error(`cookie flags: ${JSON.stringify(session)}`);
+  const stored = await page.evaluate(() => JSON.stringify({ ...localStorage }));
+  if (stored.includes(session.value)) throw new Error('the session token is readable by page scripts');
+  const readable = await page.evaluate(() => document.cookie);
+  if (readable.includes('vx_session')) throw new Error('document.cookie exposes the session');
+});
+
+await step('desktop layout: sidebar navigation with the brand; dashboard in a centred column', async () => {
+  await page.getByRole('tab', { name: 'Торговля' }).waitFor();
+  await text('КАПИТАЛИЗАЦИЯ РЫНКА').waitFor({ timeout: 15_000 });
+  await page.waitForTimeout(800);
+  await shot('02-dashboard-desktop');
+});
+
+await step('terminal on desktop: chart, order book and order panel side by side', async () => {
+  await page.getByRole('tab', { name: 'Торговля' }).click();
+  await text('LIVE').waitFor({ timeout: 20_000 });
+  await text('цены биржи без спреда VeltriX').waitFor({ timeout: 15_000 });
+  await page.getByRole('tab', { name: 'Стакан', exact: true }).waitFor();
+  const chart = await page.getByText('Количество, BTC').first().boundingBox();
+  const book = await page.getByRole('tab', { name: 'Стакан', exact: true }).boundingBox();
+  if (chart === null || book === null || !(chart.x > book.x + 300)) throw new Error(`order panel is not to the right of the market: form x=${chart?.x}, book x=${book?.x}`);
+  await page.waitForTimeout(800);
+  await shot('03-terminal-desktop');
+});
+
+await step('market order with the site dialog (react-native-web has no Alert) → filled, balance changes', async () => {
+  await page.getByLabel('Количество, BTC').fill('0.002');
+  await page.getByRole('button', { name: 'Купить BTC' }).click();
+  const dialog = page.getByRole('alertdialog');
+  await dialog.waitFor({ timeout: 5_000 });
+  await shot('04-confirm-dialog');
+  await dialog.getByRole('button', { name: 'Купить' }).click();
+  await text('Исполнена').waitFor({ timeout: 15_000 });
+});
+
+await step('limit order: reserve, open list, Esc closes the cancel dialog without cancelling, then cancel', async () => {
+  await page.getByRole('tab', { name: 'Лимит', exact: true }).click();
+  await page.getByLabel('Цена, USDT').fill('59000');
+  await page.getByLabel('Количество, BTC').fill('0.001');
+  await page.getByRole('button', { name: 'Выставить: покупка BTC' }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Купить' }).click();
+  await text('Открытые заявки · 1').waitFor({ timeout: 15_000 });
+  await text('В резерве заявок: 59,059 USDT').waitFor();
+  await page.getByRole('button', { name: /Отменить заявку: покупка/ }).click();
+  await page.getByRole('alertdialog').waitFor();
+  await page.keyboard.press('Escape');
+  await page.getByRole('alertdialog').waitFor({ state: 'detached' });
+  await text('Открытые заявки · 1').waitFor();
+  await shot('05-limit-open-desktop');
+  await page.getByRole('button', { name: /Отменить заявку: покупка/ }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Отменить заявку' }).click();
+  await page.getByText('Открытые заявки · 1').waitFor({ state: 'detached', timeout: 15_000 });
+});
+
+await step('portfolio, markets, history from the same account', async () => {
+  await page.getByRole('tab', { name: 'Портфель' }).click();
+  await text('Стоимость демо-счёта').waitFor({ timeout: 15_000 });
+  await text('BTC').waitFor();
+  await page.waitForTimeout(600);
+  await shot('06-portfolio-desktop');
+  await page.getByRole('tab', { name: 'Рынок' }).click();
+  await text('Ethereum').waitFor({ timeout: 15_000 });
+  await page.waitForTimeout(600);
+  await shot('07-markets-desktop');
+});
+
+await step('converter and price alerts open on the site', async () => {
+  await page.goto(`${BASE}/converter`);
+  await text('USD').waitFor({ timeout: 15_000 });
+  await page.goto(`${BASE}/price-alerts`);
+  await page.getByText(/оповещени/i).first().waitFor({ timeout: 15_000 });
+  await shot('08-alerts-desktop');
+});
+
+await step('the same account works in the Android app: token sign-in sees the site\'s orders', async () => {
+  const login = await fetch(`${BASE}/v1/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-veltrix-client': 'VeltriX android' }, body: JSON.stringify({ email, password }) });
+  const token = (await login.json()).data.session.token;
+  if (token === 'cookie') throw new Error('the app got a cookie marker instead of a token');
+  const orders = await (await fetch(`${BASE}/v1/demo/orders`, { headers: { authorization: `Bearer ${token}` } })).json();
+  if (orders.data.items.length < 2) throw new Error(`expected the site's orders, got ${orders.data.items.length}`);
+});
+
+await step('a deep link reloads into the same signed-in page (session survives reload)', async () => {
+  await page.goto(`${BASE}/trade`);
+  await text('LIVE').waitFor({ timeout: 20_000 });
+});
+
+await step('sign out clears the cookie; the landing is back', async () => {
+  await page.goto(`${BASE}/`);
+  await page.getByRole('tab', { name: 'Профиль' }).click();
+  await page.getByRole('button', { name: /Выйти/ }).first().click();
+  const dialog = page.getByRole('alertdialog');
+  if (await dialog.isVisible().catch(() => false)) await dialog.getByRole('button', { name: /Выйти/ }).last().click();
+  await text('Торгуйте как профи').waitFor({ timeout: 15_000 });
+  const cookies = await desktop.cookies(BASE);
+  if (cookies.some((c) => c.name === 'vx_session' && c.value !== '')) throw new Error('cookie still set after sign-out');
+});
+await desktop.close();
+
+// ------------------------------------------------------------------ tablet and phone
+for (const [label, viewport] of [
+  ['tablet', { width: 820, height: 1180 }],
+  ['phone', { width: 390, height: 844 }],
+]) {
+  const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1, locale: 'ru-RU', hasTouch: label === 'phone', isMobile: label === 'phone' });
+  const p = await ctx.newPage();
+  watch(p, label);
+  await step(`${label} ${viewport.width}×${viewport.height}: landing, sign-in, bottom tabs, terminal in one column, no horizontal overflow`, async () => {
+    await p.goto(`${BASE}/`);
+    await p.getByText('Торгуйте как профи').first().waitFor({ timeout: 20_000 });
+    await p.screenshot({ path: join(screens, `10-landing-${label}.png`) });
+    await p.getByRole('button', { name: 'У меня есть аккаунт' }).click();
+    await p.getByLabel('Почта').fill(email);
+    await p.getByLabel('Пароль', { exact: true }).fill(password);
+    await p.getByRole('button', { name: 'Войти' }).last().click();
+    await p.getByText('Демо-счёт').first().waitFor({ timeout: 20_000 });
+    await p.getByRole('tab', { name: 'Торговля' }).click();
+    await p.getByText('LIVE', { exact: true }).first().waitFor({ timeout: 20_000 });
+    await p.waitForTimeout(800);
+    const overflow = await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    if (overflow > 1) throw new Error(`horizontal overflow ${overflow}px`);
+    const tabs = await p.getByRole('tab', { name: 'Портфель' }).boundingBox();
+    if (tabs === null || tabs.y < viewport.height - 120) throw new Error(`tabs are not at the bottom (y=${tabs?.y})`);
+    await p.screenshot({ path: join(screens, `11-terminal-${label}.png`) });
+  });
+  await ctx.close();
+}
+
+await browser.close();
+backend.kill('SIGTERM');
+if (pageErrors.length > 0) {
+  failed = true;
+  console.log('Page errors:');
+  for (const e of [...new Set(pageErrors)].slice(0, 20)) console.log(`  ${e}`);
+}
+const passed = results.filter((r) => r.includes('✔')).length;
+console.log(`${passed}/${results.length} website steps passed`);
+process.exit(failed ? 1 : 0);

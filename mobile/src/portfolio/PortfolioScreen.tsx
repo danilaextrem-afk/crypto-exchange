@@ -1,7 +1,6 @@
 import { useCallback, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   FlatList,
   Pressable,
   RefreshControl,
@@ -16,6 +15,8 @@ import { SummaryCard } from './components/SummaryCard';
 import { portfolioTheme as t } from './theme';
 import type { HoldingMetrics, PortfolioHolding } from './types';
 import { usePortfolio } from './usePortfolio';
+import { readable } from '../ui/layout';
+import { showAlert } from '../ui/dialog';
 
 export interface PortfolioScreenProps {
   /** Валюта CoinGecko (vs_currency). По умолчанию 'usd'. */
@@ -50,7 +51,7 @@ export default function PortfolioScreen({
 
   const confirmDelete = useCallback(
     (holding: PortfolioHolding) => {
-      Alert.alert(
+      showAlert(
         'Удалить актив?',
         `${holding.name} (${holding.symbol.toUpperCase()}) будет удалён из портфеля.`,
         [
@@ -137,7 +138,7 @@ export default function PortfolioScreen({
         renderItem={renderItem}
         ListHeaderComponent={header}
         ListEmptyComponent={empty}
-        contentContainerStyle={styles.content}
+        contentContainerStyle={[styles.content, readable]}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}

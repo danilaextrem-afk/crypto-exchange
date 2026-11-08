@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { describeError } from '../api/client';
 import type { DemoPortfolio as Portfolio, PortfolioPosition } from '../api/contracts';
@@ -12,6 +12,8 @@ import { AllocationCard } from './AllocationCard';
 import { ValueHistoryCard } from './ValueHistoryCard';
 import { formatAsset, formatDecimal, formatSigned, formatSignedPercent, formatUsdt, signOf } from './format';
 import { useRemote } from './hooks';
+import { readable } from '../ui/layout';
+import { showAlert } from '../ui/dialog';
 
 const toneOf = (value: string | null): 'positive' | 'negative' | 'default' => (signOf(value) > 0 ? 'positive' : signOf(value) < 0 ? 'negative' : 'default');
 const colorOf = (value: string | null) => (signOf(value) > 0 ? colors.positive : signOf(value) < 0 ? colors.negative : colors.textSecondary);
@@ -53,7 +55,7 @@ export function DemoPortfolio({ onTrade, onOpenHistory }: { onTrade: (symbol?: s
   const [resetting, setResetting] = useState(false);
 
   const reset = () =>
-    Alert.alert('Сбросить демо-счёт?', 'История, позиции и балансы будут удалены, начальный баланс зачислится заново. Отменить нельзя.', [
+    showAlert('Сбросить демо-счёт?', 'История, позиции и балансы будут удалены, начальный баланс зачислится заново. Отменить нельзя.', [
       { text: 'Отмена', style: 'cancel' },
       {
         text: 'Сбросить',
@@ -63,7 +65,7 @@ export function DemoPortfolio({ onTrade, onOpenHistory }: { onTrade: (symbol?: s
           api
             .resetAccount()
             .then(() => portfolio.reload())
-            .catch((error: unknown) => Alert.alert('Не удалось сбросить', describeError(error)))
+            .catch((error: unknown) => showAlert('Не удалось сбросить', describeError(error)))
             .finally(() => setResetting(false));
         },
       },
@@ -76,7 +78,7 @@ export function DemoPortfolio({ onTrade, onOpenHistory }: { onTrade: (symbol?: s
   const closed = p.positions.filter((x) => x.quantity === '0');
 
   return (
-    <ScrollView contentContainerStyle={styles.content} refreshControl={<RefreshControl tintColor={colors.accent} refreshing={portfolio.refreshing} onRefresh={() => void portfolio.reload()} />}>
+    <ScrollView contentContainerStyle={[styles.content, readable]} refreshControl={<RefreshControl tintColor={colors.accent} refreshing={portfolio.refreshing} onRefresh={() => void portfolio.reload()} />}>
       <Card accent>
         <View style={styles.between}>
           <Text style={[typography.label, styles.muted]}>Стоимость демо-счёта</Text>

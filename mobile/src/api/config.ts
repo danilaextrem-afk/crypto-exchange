@@ -51,7 +51,24 @@ function savedAddress(): string | null {
   }
 }
 
-export const backend: BackendConfig | null = parseBackendUrl(savedAddress()) ?? parseBackendUrl(process.env.EXPO_PUBLIC_VELTRIX_API_URL);
+/**
+ * The website is served by the VeltriX server itself, so in a browser the API lives on the page's
+ * own origin (same origin = the session cookie stays first-party, no CORS).
+ */
+function pageOrigin(): string | null {
+  const location = (globalThis as { location?: { origin?: unknown; protocol?: unknown } }).location;
+  if (location === undefined || typeof location.origin !== 'string') return null;
+  return location.protocol === 'https:' || location.protocol === 'http:' ? location.origin : null;
+}
+
+/** True in a browser (the website), false in the Android/iOS app, in Node tests and in the phone-app preview harness. */
+export const isWebsite = typeof (globalThis as { document?: unknown }).document !== 'undefined' && process.env.EXPO_PUBLIC_PREVIEW_AS_APP !== '1';
+
+export const backend: BackendConfig | null =
+  parseBackendUrl(process.env.EXPO_PUBLIC_VELTRIX_API_URL && isWebsite ? process.env.EXPO_PUBLIC_VELTRIX_API_URL : null) ??
+  (isWebsite ? parseBackendUrl(pageOrigin()) : null) ??
+  parseBackendUrl(savedAddress()) ??
+  parseBackendUrl(process.env.EXPO_PUBLIC_VELTRIX_API_URL);
 
 /** Market data base URL for the CoinGecko-shaped clients (stages 4-12). */
 export const MARKET_DATA_BASE_URL = backend?.marketDataUrl ?? 'http://veltrix-backend-not-configured.invalid/v1/cg';

@@ -1,7 +1,6 @@
 import { useCallback, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   FlatList,
   Linking,
   Pressable,
@@ -17,6 +16,8 @@ import { usePriceAlerts } from './hooks/usePriceAlerts';
 import { alertsTheme as t } from './theme';
 import type { CoinOption, PriceAlert, PriceAlertViewItem } from './types/priceAlert';
 import { formatTime } from './utils/format';
+import { readable } from '../ui/layout';
+import { showAlert } from '../ui/dialog';
 
 export interface PriceAlertsScreenProps {
   /** Валюта CoinGecko для новых оповещений. По умолчанию 'usd'. */
@@ -57,7 +58,7 @@ export default function PriceAlertsScreen({
 
   const confirmDelete = useCallback(
     (alert: PriceAlert) => {
-      Alert.alert('Удалить оповещение?', `${alert.name} (${alert.symbol.toUpperCase()}) будет удалено.`, [
+      showAlert('Удалить оповещение?', `${alert.name} (${alert.symbol.toUpperCase()}) будет удалено.`, [
         { text: 'Отмена', style: 'cancel' },
         { text: 'Удалить', style: 'destructive', onPress: () => void pa.removeAlert(alert.id) },
       ]);
@@ -175,7 +176,7 @@ export default function PriceAlertsScreen({
         renderItem={renderItem}
         ListHeaderComponent={header}
         ListEmptyComponent={empty}
-        contentContainerStyle={styles.content}
+        contentContainerStyle={[styles.content, readable]}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}

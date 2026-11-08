@@ -4,15 +4,15 @@ import { Platform } from 'react-native';
 
 import { VeltrixApi } from './client';
 import type { TokenStore } from './client';
-import { backend } from './config';
+import { backend, isWebsite } from './config';
 import { MarketStream } from './marketStream';
 
 const TOKEN_KEY = 'veltrix.session.v1';
 
 /**
  * The session token lives in the device's secure storage (Keychain on iOS, Keystore-backed
- * storage on Android). The web build has no secure storage; there the token falls back to
- * localStorage, which is acceptable only for development previews.
+ * storage on Android). On the website the server keeps the token in an HttpOnly cookie that page
+ * scripts can not read; local storage only remembers the marker "cookie" (= signed in), no secret.
  */
 const secureTokens: TokenStore =
   Platform.OS === 'web'
@@ -42,7 +42,8 @@ export function onSessionExpired(listener: Listener): () => void {
 export const api = new VeltrixApi({
   baseUrl: backend?.apiUrl ?? null,
   tokens: secureTokens,
-  clientName: `VeltriX ${Platform.OS}`,
+  // "VeltriX web" = the website: the server answers with an HttpOnly cookie instead of the token.
+  clientName: isWebsite ? 'VeltriX web' : `VeltriX ${Platform.OS === 'web' ? 'preview' : Platform.OS}`,
   onSessionExpired: () => {
     for (const listener of [...expiredListeners]) listener();
   },

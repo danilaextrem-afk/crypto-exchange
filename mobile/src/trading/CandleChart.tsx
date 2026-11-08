@@ -6,7 +6,7 @@ import type { CandleInterval, MarketCandles } from '../api/contracts';
 import { describeError } from '../api/client';
 import { api } from '../api/runtime';
 import { colors, numeric, radius, spacing, typography } from '../theme';
-import { Banner, Pill, Segmented } from '../ui/kit';
+import { Pill, Segmented } from '../ui/kit';
 import { tapHaptic } from '../ui/motion';
 import type { CandleBox, ChartView } from './candleModel';
 import { boxAtX, candleChangePercent, candleTime, clampView, DEFAULT_VIEW, intervalLabel, layoutCandles, panView, priceDigits, rangeChangePercent, zoomView } from './candleModel';
@@ -61,7 +61,7 @@ export interface OrderLine {
   readonly side: 'BUY' | 'SELL';
 }
 
-export function CandleChart({ symbol, orderLines = [] }: { symbol: string; orderLines?: readonly OrderLine[] }) {
+export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT }: { symbol: string; orderLines?: readonly OrderLine[]; height?: number }) {
   const [interval, setPeriod] = useState<CandleInterval>('1h');
   const remote = useRemote<MarketCandles>(() => api.candles(symbol, interval), [symbol, interval]);
   const now = useNow();
@@ -79,7 +79,7 @@ export function CandleChart({ symbol, orderLines = [] }: { symbol: string; order
   const data = remote.data !== null && remote.data.symbol === symbol && remote.data.interval === interval ? remote.data : null;
   const plotWidth = Math.max(0, width - AXIS_WIDTH);
   const total = data?.candles.length ?? 0;
-  const layout = useMemo(() => (data === null ? null : layoutCandles(data.candles, plotWidth, CHART_HEIGHT, view)), [data, plotWidth, view]);
+  const layout = useMemo(() => (data === null ? null : layoutCandles(data.candles, plotWidth, height, view)), [data, plotWidth, view, height]);
 
   // Gestures, Bybit-style but interruptible: drag = scroll history, pinch = zoom, hold = crosshair.
   // Handlers read the latest values through a ref, so the responder is created once.
@@ -182,10 +182,19 @@ export function CandleChart({ symbol, orderLines = [] }: { symbol: string; order
         ) : null}
       </View>
 
-      <View style={styles.chart} onLayout={(e) => setWidth(e.nativeEvent.layout.width)} {...responder.panHandlers} accessibilityRole="image" accessibilityHint="Проведите, чтобы листать историю; сведите или разведите пальцы для масштаба; удерживайте, чтобы увидеть цены свечи">
+      <View style={[styles.chart, { height }]} onLayout={(e) => setWidth(e.nativeEvent.layout.width)} {...responder.panHandlers} accessibilityRole="image" accessibilityHint="Проведите, чтобы листать историю; сведите или разведите пальцы для масштаба; удерживайте, чтобы увидеть цены свечи">
         {layout === null ? (
           <View style={styles.placeholder}>
-            {remote.error !== null && data === null ? null : <Text style={[typography.caption, styles.muted]}>{data !== null && data.candles.length < 2 ? 'Мало данных для графика' : 'Загружаем свечи…'}</Text>}
+            {remote.error !== null && data === null ? (
+              // The failure is shown where the chart should be, with the way out next to it.
+              <View style={styles.failure}>
+                <Text style={[typography.bodyStrong, styles.failureTitle]}>Свечи не загружены</Text>
+                <Text style={[typography.caption, styles.muted]}>{describeError(remote.error)}</Text>
+                <ToolButton label="Повторить" hint="Загрузить свечи ещё раз" onPress={() => void remote.reload()} wide />
+              </View>
+            ) : (
+              <Text style={[typography.caption, styles.muted]}>{data !== null && data.candles.length < 2 ? 'Мало данных для графика' : 'Загружаем свечи…'}</Text>
+            )}
           </View>
         ) : (
           <>
@@ -206,7 +215,7 @@ export function CandleChart({ symbol, orderLines = [] }: { symbol: string; order
                 </View>
               );
             })}
-            {layout.lastY !== null && latestCandle !== null && layout.lastY >= 0 && layout.lastY <= CHART_HEIGHT * 0.82 ? (
+            {layout.lastY !== null && latestCandle !== null && layout.lastY >= 0 && layout.lastY <= height * 0.82 ? (
               <View pointerEvents="none" style={[styles.gridRow, { top: layout.lastY }]}>
                 <View style={[styles.lastLine, { width: plotWidth, borderColor: lastRising ? colors.positive : colors.negative }]} />
                 <View style={[styles.lastTag, { borderColor: lastRising ? colors.positive : colors.negative }]}>
@@ -221,7 +230,7 @@ export function CandleChart({ symbol, orderLines = [] }: { symbol: string; order
               if (!Number.isFinite(value)) return null;
               const above = value > layout.max;
               const below = value < layout.min;
-              const top = above ? 0 : below ? CHART_HEIGHT * 0.82 - 16 : layout.y(value);
+              const top = above ? 0 : below ? height * 0.82 - 16 : layout.y(value);
               const tone = line.side === 'BUY' ? colors.positive : colors.negative;
               return (
                 <View key={line.id} pointerEvents="none" style={[styles.gridRow, { top }]}>
@@ -260,9 +269,6 @@ export function CandleChart({ symbol, orderLines = [] }: { symbol: string; order
         <View style={styles.flex} />
         {scrolledBack ? <ToolButton label="К последним →" hint="Вернуться к последним свечам" onPress={() => setView((v) => ({ ...v, offset: 0 }))} wide /> : null}
       </View>
-      {remote.error !== null && data === null ? (
-        <Banner tone="error" title="Свечи не загружены" message={describeError(remote.error)} action={{ label: 'Повторить', onPress: () => void remote.reload() }} />
-      ) : null}
       {data !== null ? (
         <View style={styles.source}>
           <Text style={[typography.caption, styles.muted, styles.flex]}>
@@ -300,7 +306,7 @@ const styles = StyleSheet.create({
   ohlc: { flexDirection: 'row', flexWrap: 'wrap', columnGap: spacing.md, rowGap: spacing.xxs },
   ohlcLabel: { color: colors.textTertiary },
   ohlcValue: { color: colors.textPrimary },
-  chart: { height: CHART_HEIGHT, overflow: 'hidden', borderRadius: radius.sm, backgroundColor: colors.backgroundDeep },
+  chart: { overflow: 'hidden', borderRadius: radius.sm, backgroundColor: colors.backgroundDeep },
   placeholder: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   abs: { position: 'absolute' },
   dim: { opacity: 0.45 },
@@ -315,6 +321,8 @@ const styles = StyleSheet.create({
   orderText: { fontSize: 11, lineHeight: 14, fontWeight: '700', color: colors.textOnAccent },
   lastText: { fontSize: 11, lineHeight: 14, fontWeight: '700', color: colors.textPrimary },
   footer: { marginTop: spacing.xs },
+  failure: { alignItems: 'center', gap: spacing.sm, padding: spacing.lg },
+  failureTitle: { color: colors.textPrimary },
   tools: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   tool: { minWidth: 44, minHeight: 44, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, alignItems: 'center', justifyContent: 'center' },
   toolWide: { paddingHorizontal: spacing.md },

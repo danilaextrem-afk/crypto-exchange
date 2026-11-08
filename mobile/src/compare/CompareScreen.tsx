@@ -10,6 +10,7 @@ import { Card } from '../ui/kit';
 import { formatTime } from '../utils/format';
 import { buildComparison, MAX_COMPARE, orderCoins, toggleCompare } from './compareModel';
 import { useCoinSearch } from './useCoinSearch';
+import { readable } from '../ui/layout';
 
 interface Loaded {
   readonly key: string;
@@ -118,7 +119,7 @@ export function CompareScreen({ initialIds, onOpenCoin, onAskAi }: { initialIds:
 
   if (ids.length === 0) {
     return (
-      <ScrollView contentContainerStyle={styles.content}>
+      <ScrollView contentContainerStyle={[styles.content, readable]}>
         <EmptyState title="Выберите монеты" message="Найдите монету поиском, отметьте до трёх из избранного или откройте сравнение со страницы монеты." />
         {finder}
         {favorites.coins.length > 0 ? picker : null}
@@ -134,7 +135,7 @@ export function CompareScreen({ initialIds, onOpenCoin, onAskAi }: { initialIds:
 
   return (
     <ScrollView
-      contentContainerStyle={styles.content}
+      contentContainerStyle={[styles.content, readable]}
       refreshControl={
         <RefreshControl
           tintColor={colors.accent}

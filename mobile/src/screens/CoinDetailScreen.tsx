@@ -23,6 +23,7 @@ import { colors, radius, sizes, spacing, typography } from '../theme';
 import type { ChartPeriod, Coin } from '../types/market';
 import { DEFAULT_CHART_PERIOD, getPriceRange, PERIOD_LABELS, periodChangePercent } from '../utils/chart';
 import { formatChartDate, formatCompactUsd, formatPrice, NO_DATA_LABEL, withNoDataLabel } from '../utils/format';
+import { readable } from '../ui/layout';
 
 interface CoinDetailScreenProps {
   /** Идентификатор монеты из адреса экрана. */
@@ -161,7 +162,7 @@ export default function CoinDetailScreen({ coinId, onBack, renderActions }: Coin
           </Text>
         </View>
       ) : null}
-      <ScrollView contentContainerStyle={styles.content}>
+      <ScrollView contentContainerStyle={[styles.content, readable]}>
         <View style={styles.hero}>
           <CoinIcon imageUrl={coin.imageUrl} symbol={coin.symbol} size={56} />
           <PriceText value={coin.priceUsd} variant="display" style={styles.heroPrice} />

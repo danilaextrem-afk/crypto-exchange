@@ -11,6 +11,7 @@ import { Banner, Card, Freshness, Segmented } from '../ui/kit';
 import { decimalDifference, formatAge, formatDecimal } from './format';
 import { feedLabel, useLiveBook, useNow, useRemote } from './hooks';
 import { cumulativeShares } from './bookModel';
+import { readable } from '../ui/layout';
 
 type Source = 'quote' | 'source';
 type Tab = 'book' | 'trades';
@@ -87,6 +88,18 @@ function TradeTape({ symbol, baseAsset }: { symbol: string; baseAsset: string })
 }
 
 export function OrderBookScreen({ symbol }: { symbol: string }) {
+  return (
+    <ScrollView contentContainerStyle={[styles.content, readable]}>
+      <OrderBookPanel symbol={symbol} />
+    </ScrollView>
+  );
+}
+
+/**
+ * Order book + trade tape without its own scroll view: a screen on the phone, a panel next to the
+ * chart in the desktop terminal (Phase 6).
+ */
+export function OrderBookPanel({ symbol, compact = false }: { symbol: string; compact?: boolean }) {
   const { config } = useAuth();
   const [tab, setTab] = useState<Tab>('book');
   const [depth, setDepth] = useState<'10' | '20'>('10');
@@ -101,7 +114,7 @@ export function OrderBookScreen({ symbol }: { symbol: string }) {
   const pair = config?.pairs.find((p) => p.symbol === symbol);
 
   return (
-    <ScrollView contentContainerStyle={styles.content}>
+    <View style={compact ? styles.panelCompact : styles.panel}>
       <View style={styles.between}>
         <Freshness state={feed.dot} label={feed.label} />
         <Text style={[typography.caption, styles.muted]}>{state.receivedAt === null ? '' : `обновлено ${formatAge(Math.max(0, now - state.receivedAt))}`}</Text>
@@ -135,12 +148,14 @@ export function OrderBookScreen({ symbol }: { symbol: string }) {
       </Text>
       </>
       ) : null}
-    </ScrollView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  content: { padding: spacing.lg, gap: spacing.md, paddingBottom: spacing.xxxl },
+  content: { padding: spacing.lg, paddingBottom: spacing.xxxl },
+  panel: { gap: spacing.md },
+  panelCompact: { gap: spacing.sm },
   between: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   controls: { gap: spacing.sm },
   muted: { color: colors.textSecondary },

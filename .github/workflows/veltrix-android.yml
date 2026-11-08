@@ -53,6 +53,70 @@ jobs:
           npm audit --prefix backend --omit=dev || true
           npm audit --prefix mobile --omit=dev || true
 
+  website:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            mobile/package-lock.json
+      - name: Install
+        run: |
+          npm ci --prefix backend
+          npm ci --prefix mobile
+          npm install --prefix tools/web-preview --no-save --no-audit --no-fund playwright@1.63.0
+          npx --prefix tools/web-preview playwright install --with-deps chromium
+      - name: Website E2E (real web build, served by the server; desktop, tablet, phone)
+        run: node tools/web-site/e2e.mjs
+      - name: Phone-app E2E in the browser
+        run: |
+          node tools/web-preview/build.mjs
+          node tools/web-preview/e2e.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screens-website
+          path: |
+            tools/web-site/screens
+            tools/web-preview/screens
+      - name: Package the production website
+        run: |
+          cd tools/web-site/dist && zip -qr ../../../VeltriX-web.zip . && cd - && ls -l VeltriX-web.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VeltriX-web
+          path: VeltriX-web.zip
+
+  docker:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the image (server + website)
+        run: docker build -t veltrix:ci .
+      - name: Run in production mode and check it
+        run: |
+          docker run -d --name vx -p 8080:8080 veltrix:ci
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8080/health && break; sleep 2; done
+          echo; curl -fsS -D headers.txt -o index.html http://127.0.0.1:8080/trade
+          grep -qi "content-security-policy: default-src 'self'" headers.txt
+          grep -q '<div id="root">' index.html
+          curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8080/.env | grep -q 404
+          echo "Site, CSP and API OK in the production image."
+          # Real public market data from this runner (informational: exchanges may block cloud regions).
+          sleep 10
+          echo "--- /v1/market/status:"; curl -s "http://127.0.0.1:8080/v1/market/status?symbol=BTCUSDT"; echo
+          echo "--- /v1/market/candles:"; curl -s "http://127.0.0.1:8080/v1/market/candles?symbol=BTCUSDT&interval=1d" | head -c 300; echo
+          docker logs vx 2>&1 | grep -E '"level":"(error|warn)"' | head -20 || true
+          docker rm -f vx
+
   android:
     needs: verify
     runs-on: ubuntu-latest
@@ -181,7 +245,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: VeltriX-emulator-smoke
+          name: smoke-emulator
           path: |
             launch.png
             logcat.txt

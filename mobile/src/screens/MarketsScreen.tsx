@@ -17,6 +17,7 @@ import { colors, radius, sizes, spacing, typography } from '../theme';
 import type { Coin, SortState } from '../types/market';
 import { DEFAULT_SORT, filterCoins, sortCoins } from '../utils/coins';
 import { formatTime } from '../utils/format';
+import { readable } from '../ui/layout';
 
 interface MarketsScreenProps {
   /** Открытие страницы монеты. Пока не передан — карточки не нажимаются. */
@@ -47,7 +48,7 @@ export default function MarketsScreen({ onCoinPress }: MarketsScreenProps) {
           renderItem={({ item }) => <CoinCard coin={item} onPress={onCoinPress} />}
           ItemSeparatorComponent={Separator}
           keyboardShouldPersistTaps="handled"
-          contentContainerStyle={styles.listContent}
+          contentContainerStyle={[styles.listContent, readable]}
           refreshControl={
             <RefreshControl
               refreshing={isRefreshing}

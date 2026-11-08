@@ -33,12 +33,12 @@ const aliases = {
   'expo-haptics': shim('expo-haptics.ts'),
 };
 execFileSync(esbuild, [
-  join(here, 'main.tsx'), '--tsconfig-raw={}', '--bundle', '--format=iife', '--target=es2020', '--jsx=automatic', '--minify', '--log-level=warning',
+  join(here, 'main.tsx'), '--tsconfig-raw={}', '--bundle', '--format=iife', '--target=es2020', '--jsx=automatic', '--minify', '--loader:.png=dataurl', '--log-level=warning',
   ...Object.entries(aliases).map(([k, v]) => `--alias:${k}=${v}`),
-  `--define:process.env.EXPO_PUBLIC_VELTRIX_API_URL=${JSON.stringify(api)}`, '--define:process.env.NODE_ENV="production"',
+  `--define:process.env.EXPO_PUBLIC_VELTRIX_API_URL=${JSON.stringify(api)}`, '--define:process.env.NODE_ENV="production"', '--define:process.env.EXPO_PUBLIC_PREVIEW_AS_APP="1"',
   `--outfile=${join(out, 'bundle.js')}`,
 ], { stdio: 'inherit' });
-execFileSync(esbuild, [join(here, 'prelude.ts'), '--bundle', '--format=iife', '--minify', '--log-level=warning', '--define:process.env.NODE_ENV="production"', `--outfile=${join(out, 'prelude.js')}`], { stdio: 'inherit', env: { ...process.env, NODE_PATH: reactDir } });
+execFileSync(esbuild, [join(here, 'prelude.ts'), '--bundle', '--format=iife', '--minify', '--loader:.png=dataurl', '--log-level=warning', '--define:process.env.NODE_ENV="production"', `--outfile=${join(out, 'prelude.js')}`], { stdio: 'inherit', env: { ...process.env, NODE_PATH: reactDir } });
 const page = readFileSync(join(here, 'page.html'), 'utf8');
 const bundle = readFileSync(join(out, 'bundle.js'), 'utf8').replaceAll('</script', '<\\/script');
 const prelude = readFileSync(join(out, 'prelude.js'), 'utf8');

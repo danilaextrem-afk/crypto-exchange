@@ -9,6 +9,7 @@ import { colors, numeric, spacing, typography } from '../theme';
 import { Card, KeyValue, Pill, Segmented } from '../ui/kit';
 import { formatAsset, formatDateTime, formatDecimal, formatSigned, formatUsdt, signOf } from './format';
 import { OrderSummary } from './TradeScreen';
+import { readable } from '../ui/layout';
 
 type Tab = 'orders' | 'ledger';
 
@@ -128,7 +129,7 @@ export function HistoryScreen() {
         <FlatList
           data={current.items as (DemoOrder | DemoLedgerEntry)[]}
           keyExtractor={(item) => ('orderId' in item && tab === 'orders' ? (item as DemoOrder).orderId : (item as DemoLedgerEntry).entryId)}
-          contentContainerStyle={styles.list}
+          contentContainerStyle={[styles.list, readable]}
           refreshControl={<RefreshControl tintColor={colors.accent} refreshing={current.state === 'refreshing'} onRefresh={() => void current.refresh()} />}
           ListEmptyComponent={<EmptyState title={tab === 'orders' ? 'Заявок пока нет' : 'Движений пока нет'} message="Совершите первую демо-сделку во вкладке «Торговля»." />}
           ListFooterComponent={footer}

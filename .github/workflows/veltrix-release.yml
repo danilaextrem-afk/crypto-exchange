@@ -41,12 +41,12 @@ jobs:
         with:
           run-id: ${{ steps.run.outputs.id }}
           github-token: ${{ github.token }}
-          pattern: VeltriX-a*
+          pattern: VeltriX-*
           merge-multiple: true
       - name: Checksums
         run: |
-          ls -l VeltriX.apk VeltriX.aab
-          sha256sum VeltriX.apk VeltriX.aab | tee SHA256SUMS.txt
+          ls -l VeltriX.apk VeltriX.aab VeltriX-web.zip
+          sha256sum VeltriX.apk VeltriX.aab VeltriX-web.zip | tee SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag }}
@@ -57,8 +57,10 @@ jobs:
             VeltriX — DEMO crypto exchange app for Android (no real money).
             Built and checked by run ${{ steps.run.outputs.id }}: tests passed, launched on an Android 14 emulator without crashes.
             On first launch the app asks for the address of a VeltriX server (https://…).
+            VeltriX-web.zip is the production website; the server serves it itself (WEB_DIST_DIR) or use the Docker image.
             Signed with the Expo template test key unless VELTRIX_KEYSTORE_* secrets are set: fine to install, not for Google Play.
           files: |
             VeltriX.apk
             VeltriX.aab
+            VeltriX-web.zip
             SHA256SUMS.txt

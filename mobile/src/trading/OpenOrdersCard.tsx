@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { describeError } from '../api/client';
 import type { DemoOrder } from '../api/contracts';
@@ -8,6 +8,7 @@ import { Banner, Card, Pill } from '../ui/kit';
 import { tapHaptic } from '../ui/motion';
 import { formatAsset, formatDecimal } from './format';
 import { STATUS_LABEL } from './orderLabels';
+import { showAlert } from '../ui/dialog';
 
 interface Props {
   readonly orders: readonly DemoOrder[];
@@ -43,7 +44,7 @@ export function OpenOrdersCard({ orders, onCancel, confirm }: Props) {
       void cancel(order);
       return;
     }
-    Alert.alert('Отменить заявку?', `${order.side === 'BUY' ? 'Покупка' : 'Продажа'} ${formatDecimal(order.remainingQuantity)} ${order.baseAsset} по ${formatDecimal(order.limitPrice, 2)}. Резерв вернётся на счёт.`, [
+    showAlert('Отменить заявку?', `${order.side === 'BUY' ? 'Покупка' : 'Продажа'} ${formatDecimal(order.remainingQuantity)} ${order.baseAsset} по ${formatDecimal(order.limitPrice, 2)}. Резерв вернётся на счёт.`, [
       { text: 'Оставить', style: 'cancel' },
       { text: 'Отменить заявку', style: 'destructive', onPress: () => void cancel(order) },
     ]);
