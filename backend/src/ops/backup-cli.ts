@@ -1,0 +1,29 @@
+/**
+ * Backup command for operators:
+ *   node dist/ops/backup-cli.js [--out DIR] [--keep N]      make a verified backup of DATABASE_PATH
+ *   node dist/ops/backup-cli.js --verify FILE                check an existing backup
+ * DATABASE_PATH comes from the environment, as for the server. Prints one JSON line; exit 1 on failure.
+ */
+import { backupDatabase, verifyBackup } from './backup.ts';
+
+const args = process.argv.slice(2);
+const value = (name: string): string | undefined => {
+  const i = args.indexOf(name);
+  return i >= 0 ? args[i + 1] : undefined;
+};
+
+try {
+  const verify = value('--verify');
+  if (verify !== undefined) {
+    process.stdout.write(`${JSON.stringify({ ok: true, file: verify, ...verifyBackup(verify) })}\n`);
+  } else {
+    const databasePath = process.env.DATABASE_PATH ?? './data/veltrix.db';
+    const out = value('--out') ?? process.env.BACKUP_DIR ?? './data/backups';
+    const keep = Number(value('--keep') ?? process.env.BACKUP_KEEP ?? '14');
+    const report = await backupDatabase(databasePath, out, keep);
+    process.stdout.write(`${JSON.stringify({ ok: true, ...report })}\n`);
+  }
+} catch (error) {
+  process.stdout.write(`${JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) })}\n`);
+  process.exit(1);
+}

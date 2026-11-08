@@ -70,7 +70,8 @@ jobs:
         run: |
           npm ci --prefix backend
           npm ci --prefix mobile
-          npm install --prefix tools/web-preview --no-save --no-audit --no-fund playwright@1.63.0
+          # Tools for the browser checks (not part of the app): Playwright, and esbuild + React for the phone-app preview build.
+          npm install --prefix tools/web-preview --no-save --no-audit --no-fund playwright@1.63.0 esbuild@0.28.2 react@19.1.0 react-dom@19.1.0
           npx --prefix tools/web-preview playwright install --with-deps chromium
       - name: Website E2E (real web build, served by the server; desktop, tablet, phone)
         run: node tools/web-site/e2e.mjs
@@ -96,26 +97,99 @@ jobs:
   docker:
     needs: verify
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/danilaextrem-afk/veltrix
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - name: Build the image (server + website)
         run: docker build -t veltrix:ci .
-      - name: Run in production mode and check it
+      - name: "Deployment check 1: site, security, sign-up, sign-in, sign-out, session, web + Android on one database"
         run: |
-          docker run -d --name vx -p 8080:8080 veltrix:ci
-          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8080/health && break; sleep 2; done
-          echo; curl -fsS -D headers.txt -o index.html http://127.0.0.1:8080/trade
-          grep -qi "content-security-policy: default-src 'self'" headers.txt
-          grep -q '<div id="root">' index.html
-          curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8080/.env | grep -q 404
-          echo "Site, CSP and API OK in the production image."
-          # Real public market data from this runner (informational: exchanges may block cloud regions).
-          sleep 10
-          echo "--- /v1/market/status:"; curl -s "http://127.0.0.1:8080/v1/market/status?symbol=BTCUSDT"; echo
-          echo "--- /v1/market/candles:"; curl -s "http://127.0.0.1:8080/v1/market/candles?symbol=BTCUSDT&interval=1d" | head -c 300; echo
-          docker logs vx 2>&1 | grep -E '"level":"(error|warn)"' | head -20 || true
+          mkdir -p data && sudo chown 1000:1000 data
+          docker run -d --name vx -p 8080:8080 -v "$PWD/data:/data" veltrix:ci
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8080/health >/dev/null && break; sleep 2; done
+          node tools/deploy-check/check.mjs http://127.0.0.1:8080 first state.json
+      - name: "Deployment check 2: container restart keeps accounts, sessions and orders (data on the volume)"
+        run: |
+          docker restart vx
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8080/health >/dev/null && break; sleep 2; done
+          node tools/deploy-check/check.mjs http://127.0.0.1:8080 persist state.json
+      - name: "Deployment check 3: backup while running, then a new container restored from the backup"
+        run: |
+          docker exec vx node --disable-warning=ExperimentalWarning dist/ops/backup-cli.js --out /data/backups --keep 7 | tee backup.json
+          grep -q '"ok":true' backup.json && grep -q '"integrity":"ok"' backup.json
+          FILE=$(node -e "console.log(require('path').basename(JSON.parse(require('fs').readFileSync('backup.json','utf8')).file))")
+          ls -l data/backups
+          docker exec vx node --disable-warning=ExperimentalWarning dist/ops/backup-cli.js --verify "/data/backups/$FILE"
           docker rm -f vx
+          mkdir -p restored && sudo cp "data/backups/$FILE" restored/veltrix.db && sudo chown -R 1000:1000 restored
+          docker run -d --name vx2 -p 8081:8080 -v "$PWD/restored:/data" veltrix:ci
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8081/health >/dev/null && break; sleep 2; done
+          node tools/deploy-check/check.mjs http://127.0.0.1:8081 restored state.json
+      - name: "Bybit report from this runner (real connections; informational)"
+        if: always()
+        run: |
+          sleep 5
+          node tools/deploy-check/check.mjs http://127.0.0.1:8081 bybit | tee bybit-report.txt
+          echo "--- runner location (Bybit restricts some regions):"; curl -s https://ipinfo.io/country || true; echo
+          echo "--- direct REST from the runner:"; curl -s -o /dev/null -w "api.bybit.com kline: %{http_code}\n" "https://api.bybit.com/v5/market/kline?category=spot&symbol=BTCUSDT&interval=60&limit=1" | tee -a bybit-report.txt
+          docker logs vx2 2>&1 | grep -E '"level":"(warn|error)"' | head -20 | tee -a bybit-report.txt || true
+          docker rm -f vx2 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: report-deploy
+          path: |
+            bybit-report.txt
+            backup.json
+      - name: Publish the image to GitHub Packages (private, this repository's owner)
+        if: github.ref == 'refs/heads/veltrix'
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker tag veltrix:ci "$IMAGE:latest"
+          docker tag veltrix:ci "$IMAGE:${GITHUB_SHA::12}"
+          docker push "$IMAGE:latest"
+          docker push "$IMAGE:${GITHUB_SHA::12}"
+          docker tag veltrix:ci veltrix:latest
+          docker save veltrix:latest | gzip > VeltriX-docker-image.tar.gz
+          ls -l VeltriX-docker-image.tar.gz
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/veltrix'
+        with:
+          name: VeltriX-docker
+          path: VeltriX-docker-image.tar.gz
+
+  web-archive:
+    needs: website
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - uses: actions/download-artifact@v4
+        with:
+          name: VeltriX-web
+      - name: "Deploy the downloaded website archive next to the server and check it"
+        run: |
+          mkdir site && unzip -q VeltriX-web.zip -d site && ls site
+          npm ci --prefix backend && npm run build --prefix backend
+          cd backend
+          NODE_ENV=production EMAIL_VERIFICATION=off HOST=127.0.0.1 PORT=8090 WEB_DIST_DIR=../site DATABASE_PATH=/tmp/vx.db \
+            node --disable-warning=ExperimentalWarning dist/main.js > /tmp/server.log 2>&1 &
+          cd ..
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8090/health >/dev/null && break; sleep 1; done
+          node tools/deploy-check/check.mjs http://127.0.0.1:8090 first state.json
 
   android:
     needs: verify

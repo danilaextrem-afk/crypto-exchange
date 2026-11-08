@@ -76,7 +76,12 @@ export class StaticSite {
       return 400;
     }
     const file = this.resolveFile(decoded);
-    let target = file === null ? null : await this.existing(file);
+    if (file === null) {
+      // Dot files (.env, .git) and paths outside the build folder: a plain 404, never the app shell.
+      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8', ...SECURITY_HEADERS }).end('Not found');
+      return 404;
+    }
+    let target = await this.existing(file);
     // Client-side routes (/trade, /coin/bitcoin …) have no file: the app shell answers them.
     // A missing file WITH an extension is a real 404 (a broken asset must not get HTML).
     if (target === null && extname(decoded) === '') target = await this.existing(join(this.root, 'index.html'));

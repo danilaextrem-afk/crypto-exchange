@@ -1,0 +1,100 @@
+import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
+import { backup, DatabaseSync } from 'node:sqlite';
+
+/**
+ * Database backups (Phase 6). SQLite's online backup API copies a CONSISTENT snapshot while the
+ * server keeps running (WAL mode: readers and writers are not blocked). Every copy is checked
+ * before it counts: integrity_check = ok, the migrations table is present, row counts are read.
+ * A copy that fails the check is deleted, never kept as a "backup".
+ */
+export interface BackupReport {
+  readonly file: string;
+  readonly bytes: number;
+  readonly integrity: 'ok';
+  readonly schemaVersion: number;
+  readonly users: number;
+  readonly orders: number;
+  readonly createdAt: string;
+  /** Older backups removed by rotation. */
+  readonly removed: string[];
+}
+
+export interface VerifyReport {
+  readonly integrity: 'ok';
+  readonly schemaVersion: number;
+  readonly users: number;
+  readonly orders: number;
+}
+
+const NAME_RE = /^veltrix-\d{8}-\d{6}\.db$/;
+
+function stamp(date: Date): string {
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${date.getUTCFullYear()}${p(date.getUTCMonth() + 1)}${p(date.getUTCDate())}-${p(date.getUTCHours())}${p(date.getUTCMinutes())}${p(date.getUTCSeconds())}`;
+}
+
+/** Opens a database file read-only and checks it is a whole, usable VeltriX database. */
+export function verifyBackup(file: string): VerifyReport {
+  if (!existsSync(file)) throw new Error(`no such file: ${file}`);
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    const integrity = db.prepare('PRAGMA integrity_check').all() as Array<{ integrity_check: string }>;
+    if (integrity.length !== 1 || integrity[0]?.integrity_check !== 'ok') throw new Error(`integrity_check failed: ${JSON.stringify(integrity.slice(0, 3))}`);
+    const version = db.prepare('SELECT MAX(version) AS v FROM schema_migrations').get() as { v: number | null } | undefined;
+    if (version?.v === null || version?.v === undefined) throw new Error('not a VeltriX database: no applied migrations');
+    const count = (table: string) => Number((db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n);
+    return { integrity: 'ok', schemaVersion: Number(version.v), users: count('users'), orders: count('demo_orders') };
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Copies `databasePath` to `<outDir>/veltrix-YYYYMMDD-HHMMSS.db` (UTC), verifies the copy and keeps
+ * the newest `keep` backups. The copy is written under a temporary name and renamed only after the
+ * check, so a half-written file never looks like a backup. Files are readable by the owner only.
+ */
+export async function backupDatabase(databasePath: string, outDir: string, keep = 14, now = new Date()): Promise<BackupReport> {
+  if (databasePath === ':memory:') throw new Error('DATABASE_PATH=:memory: has nothing to back up');
+  if (!existsSync(databasePath)) throw new Error(`database not found: ${databasePath}`);
+  if (!Number.isInteger(keep) || keep < 1) throw new Error('keep must be a positive integer');
+  mkdirSync(outDir, { recursive: true, mode: 0o700 });
+  const target = join(outDir, `veltrix-${stamp(now)}.db`);
+  if (resolve(target) === resolve(databasePath)) throw new Error('backup target equals the database');
+  const temp = `${target}.partial`;
+  rmSync(temp, { force: true });
+  let report: VerifyReport;
+  try {
+    const source = new DatabaseSync(databasePath, { readOnly: true });
+    try {
+      await backup(source, temp);
+    } finally {
+      source.close();
+    }
+    // The copy inherits WAL mode; switch it to a single self-contained file (no -wal/-shm beside it).
+    const copy = new DatabaseSync(temp);
+    try {
+      copy.exec('PRAGMA journal_mode = DELETE');
+    } finally {
+      copy.close();
+    }
+    report = verifyBackup(temp);
+  } catch (error) {
+    for (const f of [temp, `${temp}-wal`, `${temp}-shm`, `${temp}-journal`]) rmSync(f, { force: true });
+    throw error;
+  }
+  chmodSync(temp, 0o600);
+  renameSync(temp, target);
+  const backups = readdirSync(outDir)
+    .filter((name) => NAME_RE.test(name))
+    .sort();
+  const removed = backups.slice(0, Math.max(0, backups.length - keep));
+  for (const name of removed) rmSync(join(outDir, name), { force: true });
+  return { file: target, bytes: statSync(target).size, ...report, createdAt: now.toISOString(), removed };
+}
+
+/** Restores is deliberately a manual step (stop the server, copy, start): see docs/DEPLOY.md. */
+export function describeRestore(file: string, databasePath: string): string {
+  return `Stop the server, then: cp ${basename(file)} ${databasePath} (in ${dirname(file)}), remove ${databasePath}-wal and ${databasePath}-shm if present, start the server.`;
+}

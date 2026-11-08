@@ -120,6 +120,7 @@ describe('Phase 6: the website on the same server', () => {
       const res = await fetch(`${stack.base}${path}`);
       const text = await res.text();
       assert.ok(!text.includes('SECRET=1') && !text.includes('outside'), `${path} leaked`);
+      assert.equal(res.status, 404, `${path} must be 404`);
     }
     assert.equal((await fetch(`${stack.base}/`, { method: 'POST' })).status, 405);
   });
