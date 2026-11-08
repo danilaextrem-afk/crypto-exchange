@@ -188,6 +188,8 @@ export interface AiConfig {
   readonly model: string | undefined;
   readonly baseUrl: string;
   readonly maxOutputTokens: number;
+  /** For reasoning models (Groq gpt-oss, Qwen 3): how much to think before answering. 'default' = not sent. */
+  readonly reasoningEffort: 'default' | 'none' | 'low' | 'medium' | 'high';
   readonly temperature: number;
   /** Total time for one answer, retries included. */
   readonly timeoutMs: number;
@@ -554,6 +556,7 @@ export function loadConfig(env: Env): AppConfig {
     model: aiModel,
     baseUrl: aiBaseUrl,
     maxOutputTokens: r.int('AI_MAX_OUTPUT_TOKENS', 800, 50, 8_000),
+    reasoningEffort: r.oneOf('AI_REASONING_EFFORT', 'default', ['default', 'none', 'low', 'medium', 'high'] as const),
     temperature: Number(r.dec('AI_TEMPERATURE', '0.3', '0', '1').toString()),
     timeoutMs: r.int('AI_TIMEOUT_MS', 30_000, 1_000, 120_000),
     maxRetries: r.int('AI_MAX_RETRIES', 1, 0, 3),

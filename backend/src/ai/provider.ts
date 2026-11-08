@@ -179,13 +179,16 @@ export class OpenAiCompatibleProvider implements AiProvider {
   private readonly baseUrl: string;
   private readonly apiKey: string | undefined;
   private readonly now: () => number;
+  private readonly reasoningEffort: string | undefined;
 
-  constructor(options: { http: OutboundHttp; baseUrl: string; apiKey: string | undefined; model: string; now?: () => number }) {
+  constructor(options: { http: OutboundHttp; baseUrl: string; apiKey: string | undefined; model: string; now?: () => number; reasoningEffort?: string }) {
     this.http = options.http;
     this.baseUrl = options.baseUrl;
     this.apiKey = options.apiKey;
     this.model = options.model;
     this.now = options.now ?? Date.now;
+    // Only sent when configured: providers without reasoning models may reject the field.
+    this.reasoningEffort = options.reasoningEffort === undefined || options.reasoningEffort === 'default' ? undefined : options.reasoningEffort;
   }
 
   async complete(request: AiRequest): Promise<AiResponse> {
@@ -199,6 +202,7 @@ export class OpenAiCompatibleProvider implements AiProvider {
         model: this.model,
         max_tokens: request.maxTokens,
         temperature: request.temperature,
+        ...(this.reasoningEffort === undefined ? {} : { reasoning_effort: this.reasoningEffort }),
         messages: [{ role: 'system', content: request.system }, ...request.messages],
       },
       request.timeoutMs,
@@ -279,7 +283,7 @@ export class RetryingProvider implements AiProvider {
 }
 
 export function createAiProvider(
-  config: { provider: 'none' | 'anthropic' | 'openai_compatible'; apiKey: string | undefined; model: string | undefined; baseUrl: string; maxRetries: number },
+  config: { provider: 'none' | 'anthropic' | 'openai_compatible'; apiKey: string | undefined; model: string | undefined; baseUrl: string; maxRetries: number; reasoningEffort?: string },
   http: OutboundHttp,
   clock: Clock,
 ): AiProvider | null {
@@ -288,7 +292,7 @@ export function createAiProvider(
   if (config.provider === 'anthropic' && config.apiKey !== undefined) {
     provider = new AnthropicProvider({ http, baseUrl: config.baseUrl, apiKey: config.apiKey, model: config.model, now: () => clock.now() });
   } else if (config.provider === 'openai_compatible') {
-    provider = new OpenAiCompatibleProvider({ http, baseUrl: config.baseUrl, apiKey: config.apiKey, model: config.model, now: () => clock.now() });
+    provider = new OpenAiCompatibleProvider({ http, baseUrl: config.baseUrl, apiKey: config.apiKey, model: config.model, now: () => clock.now(), reasoningEffort: config.reasoningEffort });
   }
   return provider === null ? null : new RetryingProvider(provider, { maxRetries: config.maxRetries, clock });
 }

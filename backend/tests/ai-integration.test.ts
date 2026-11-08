@@ -149,6 +149,19 @@ describe('AI with a MOCKED provider: successful answers', () => {
     assert.deepEqual(sent?.body.messages.at(-1), { role: 'user', content: 'Как сменить пароль?' });
   });
 
+  it('reasoning models: AI_REASONING_EFFORT is sent only when set (Groq gpt-oss / Qwen 3)', async () => {
+    const s = await aiStack((url) => ({ AI_PROVIDER: 'openai_compatible', AI_MODEL: 'openai/gpt-oss-120b', AI_BASE_URL: `${url}/v1`, AI_REASONING_EFFORT: 'low' }));
+    const user = await register(s.stack);
+    const id = await conversation(s, user, 'support');
+    assert.equal((await send(s, user, id, 'Как сменить пароль?')).status, 201);
+    assert.equal(s.mock.requests[0]?.body.reasoning_effort, 'low');
+    const plain = await aiStack((url) => ({ AI_PROVIDER: 'openai_compatible', AI_MODEL: 'mock-model-1', AI_BASE_URL: `${url}/v1` }));
+    const other = await register(plain.stack);
+    const id2 = await conversation(plain, other, 'support');
+    assert.equal((await send(plain, other, id2, 'Как сменить пароль?')).status, 201);
+    assert.equal('reasoning_effort' in (plain.mock.requests[0]?.body ?? {}), false);
+  });
+
   it('a local model on this machine works without a key (no Authorization header at all)', async () => {
     const s = await aiStack((url) => ({ AI_PROVIDER: 'openai_compatible', AI_API_KEY: '', AI_MODEL: 'llama3.1:8b', AI_BASE_URL: `${url}/v1` }));
     const user = await register(s.stack);
