@@ -105,6 +105,7 @@ ESLINT_PATH=/путь/к/node_modules/eslint node tools/lint/run.mjs      # ESLi
 | [docs/PHASE-5-REPORT.md](docs/PHASE-5-REPORT.md) | Phase 5 M2–M3: лимитные заявки, статистика 24 ч, лента сделок, масштаб графика; сборка Android |
 | [docs/PHASE-6-WEBSITE.md](docs/PHASE-6-WEBSITE.md) | Phase 6: сайт биржи на общем сервере, cookie-сессии, адаптивная раскладка, проверка настоящей веб-сборки |
 | [docs/DEPLOY.md](docs/DEPLOY.md) | Развёртывание: Docker-образ сервер + сайт, https, секреты |
+| [docs/PHASE-6-FINAL-REPORT.md](docs/PHASE-6-FINAL-REPORT.md) | Phase 6: итог — ссылки на артефакты, все проверки, Bybit, ИИ |
 | [docs/REAL-AI-TEST-RESULTS.md](docs/REAL-AI-TEST-RESULTS.md) | Проверки AI: имитация и настоящий провайдер (настоящий — не выполнен, нет ключа) |
 | [docs/SECURITY-REVIEW.md](docs/SECURITY-REVIEW.md) | Проверка безопасности Phase 3 и оставшиеся риски |
 | [docs/MOBILE-RELEASE-REPORT.md](docs/MOBILE-RELEASE-REPORT.md) | Проверка мобильного релиза: что собрано и что нет |
