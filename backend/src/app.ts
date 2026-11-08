@@ -11,6 +11,8 @@ import { WatchlistService } from './watchlist/watchlist-service.ts';
 import { CandleService } from './market-data/candles.ts';
 import { StaticSite } from './api/static-site.ts';
 import { backupDatabase } from './ops/backup.ts';
+import { GithubReleaseStore, RemoteBackup, remoteBackupRules } from './ops/remote-backup.ts';
+import type { SnapshotStore } from './ops/remote-backup.ts';
 import { MarketStatsService } from './market-data/market-stats.ts';
 import type { AiProvider } from './ai/provider.ts';
 import { SupportService } from './ai/support-service.ts';
@@ -45,6 +47,8 @@ export interface AppDeps {
   readonly fetchImpl?: FetchLike;
   /** Overrides the provider built from AI_PROVIDER (tests use a fake). */
   readonly aiProvider?: AiProvider | null;
+  /** Overrides the off-site snapshot store built from REMOTE_BACKUP (tests use an in-memory one). */
+  readonly snapshotStore?: SnapshotStore;
 }
 
 export interface App {
@@ -63,6 +67,8 @@ export interface App {
   readonly watchlist: WatchlistService;
   readonly support: SupportService;
   readonly wsApi: WsApiServer;
+  /** Off-site snapshots (REMOTE_BACKUP=github), or null when off. */
+  readonly remoteBackup: RemoteBackup | null;
   /** Starts market feeds, background jobs and the HTTP/WebSocket server. Resolves with the bound port. */
   start(): Promise<{ port: number; host: string }>;
   stop(): Promise<void>;
@@ -80,6 +86,7 @@ export function outboundRules(config: AppConfig): OutboundRule[] {
     const hook = new URL(config.support.webhookUrl);
     rules.push({ origin: hook.origin, methods: ['POST'], pathPrefixes: [hook.pathname] });
   }
+  rules.push(...remoteBackupRules(config.remoteBackup));
   if (config.email.provider === 'resend') rules.push({ origin: new URL(RESEND_URL).origin, methods: ['POST'], pathPrefixes: [new URL(RESEND_URL).pathname] });
   if (config.email.provider === 'webhook' && config.email.webhookUrl !== undefined) {
     const relay = new URL(config.email.webhookUrl);
@@ -89,6 +96,26 @@ export function outboundRules(config: AppConfig): OutboundRule[] {
 }
 
 
+/** The off-site snapshot service for this configuration, or null when REMOTE_BACKUP=off. */
+export function createRemoteBackup(config: AppConfig, logger: Logger, http: OutboundHttp, store?: SnapshotStore): RemoteBackup | null {
+  const rb = config.remoteBackup;
+  if (rb.provider === 'off' || rb.key === undefined) return null;
+  const snapshots = store ?? (rb.repo !== undefined && rb.token !== undefined ? new GithubReleaseStore({ http, repo: rb.repo, token: rb.token, tag: rb.tag }) : null);
+  if (snapshots === null) return null;
+  return new RemoteBackup({ store: snapshots, key: rb.key, databasePath: config.databasePath, keep: rb.keep, logger });
+}
+
+/**
+ * Runs BEFORE createApp: on hosting without a persistent disk the database file is gone after a
+ * restart, so the newest off-site snapshot is put back first. Throws (the server must not start
+ * empty) when snapshots exist but none can be restored.
+ */
+export async function prepareDatabase(config: AppConfig, deps: Pick<AppDeps, 'logger' | 'fetchImpl' | 'snapshotStore'> = {}): Promise<void> {
+  const logger = deps.logger ?? createLogger({ level: config.logLevel });
+  const http = new OutboundHttp({ rules: remoteBackupRules(config.remoteBackup), timeoutMs: 30_000, maxBytes: 5 * 1024 * 1024, ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) });
+  await createRemoteBackup(config, logger, http, deps.snapshotStore)?.restoreIfMissing();
+}
+
 /** Wires every module together. Nothing here talks to an exchange's trading API. */
 export function createApp(config: AppConfig, deps: AppDeps = {}): App {
   const clock = deps.clock ?? systemClock;
@@ -96,6 +123,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
   const ids = deps.idFactory ? { idFactory: deps.idFactory } : {};
   const http = new OutboundHttp({ rules: outboundRules(config), timeoutMs: 10_000, maxBytes: 5 * 1024 * 1024, ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) });
   const db = openDatabase(config.databasePath);
+  const remoteBackup = createRemoteBackup(config, logger, http, deps.snapshotStore);
 
   const hub = new MarketHub({ config, clock, logger, http, ...(deps.wsFactory ? { wsFactory: deps.wsFactory } : {}) });
   const notifications = new NotificationsService({ db, clock, ...ids });
@@ -254,6 +282,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
   let snapshotTimer: unknown = null;
   let matchTimer: unknown = null;
   let backupTimer: unknown = null;
+  let remoteTimer: unknown = null;
 
   return {
     server,
@@ -271,6 +300,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
     audit,
     watchlist,
     wsApi,
+    remoteBackup,
     async start() {
       if (started) throw new Error('App already started');
       started = true;
@@ -300,6 +330,12 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
         };
         backupTimer = clock.setInterval(runBackup, config.backup.intervalHours * 3_600_000);
       }
+      // Off-site snapshots: only when the data changed; a failure is logged and retried next time.
+      if (remoteBackup !== null) {
+        remoteTimer = clock.setInterval(() => {
+          remoteBackup.push('interval').catch(() => undefined);
+        }, config.remoteBackup.intervalMin * 60_000);
+      }
       // DEMO limit orders: compared with the live VeltriX price every DEMO_LIMIT_CHECK_MS.
       matchTimer = clock.setInterval(() => {
         try {
@@ -328,6 +364,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
       if (snapshotTimer !== null) clock.clearInterval(snapshotTimer);
       if (matchTimer !== null) clock.clearInterval(matchTimer);
       if (backupTimer !== null) clock.clearInterval(backupTimer);
+      if (remoteTimer !== null) clock.clearInterval(remoteTimer);
       alertMonitor.stop();
       wsApi.stop();
       hub.stop();
@@ -335,6 +372,10 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
         server.close(() => resolve());
         server.closeAllConnections();
       });
+      // The last word before the container disappears: nothing written after this point is lost.
+      if (remoteBackup !== null) {
+        await Promise.race([remoteBackup.push('shutdown').catch(() => undefined), new Promise((resolve) => setTimeout(resolve, 20_000))]);
+      }
       db.close();
       logger.info('VeltriX backend stopped');
     },

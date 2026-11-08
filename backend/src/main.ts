@@ -1,4 +1,4 @@
-import { createApp } from './app.ts';
+import { createApp, prepareDatabase } from './app.ts';
 import { ConfigError } from './common/errors.ts';
 import { createLogger } from './common/logger.ts';
 import { loadConfig } from './config/config.ts';
@@ -19,6 +19,7 @@ async function main(): Promise<void> {
   }
 
   const logger = createLogger({ level: config.logLevel });
+  await prepareDatabase(config, { logger });
   const app = createApp(config, { logger });
 
   process.on('unhandledRejection', (reason) => logger.error('Unhandled promise rejection', { error: reason }));
@@ -32,7 +33,8 @@ async function main(): Promise<void> {
     if (stopping) return;
     stopping = true;
     logger.info('Shutting down', { signal });
-    const force = setTimeout(() => process.exit(1), 10_000);
+    // Room for the final off-site snapshot (REMOTE_BACKUP); platforms allow about 30 s after SIGTERM.
+    const force = setTimeout(() => process.exit(1), config.remoteBackup.provider === 'off' ? 10_000 : 25_000);
     force.unref();
     app
       .stop()

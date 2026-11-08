@@ -92,7 +92,7 @@ before(async () => {
     });
   });
   await new Promise<void>((r) => inbox.listen(0, '127.0.0.1', () => r()));
-  fake = new FakeBybitServer({ deltaIntervalMs: 200 });
+  fake = new FakeBybitServer({ deltaIntervalMs: 200, symbols: { BTCUSDT: { price: 60_000, step: 0.5 }, ETHUSDT: { price: 3_000, step: 0.05 } } });
   const feed = await fake.start();
   const config = loadConfig({
     ...process.env,

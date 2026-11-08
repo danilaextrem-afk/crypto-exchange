@@ -86,6 +86,7 @@ jobs:
           path: |
             tools/web-site/screens
             tools/web-preview/screens
+          retention-days: 14
       - name: Package the production website
         run: |
           cd tools/web-site/dist && zip -qr ../../../VeltriX-web.zip . && cd - && ls -l VeltriX-web.zip
@@ -94,6 +95,7 @@ jobs:
           name: VeltriX-web
           path: VeltriX-web.zip
 
+          retention-days: 14
   docker:
     needs: verify
     runs-on: ubuntu-latest
@@ -161,23 +163,31 @@ jobs:
           path: |
             bybit-report.txt
             backup.json
+          retention-days: 14
       - name: Publish the image to GitHub Packages (private, this repository's owner)
         if: github.ref == 'refs/heads/veltrix'
         run: |
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           docker tag veltrix:ci "$IMAGE:latest"
-          docker tag veltrix:ci "$IMAGE:${GITHUB_SHA::12}"
           docker push "$IMAGE:latest"
-          docker push "$IMAGE:${GITHUB_SHA::12}"
           docker tag veltrix:ci veltrix:latest
           docker save veltrix:latest | gzip > VeltriX-docker-image.tar.gz
           ls -l VeltriX-docker-image.tar.gz
+      - name: Keep GitHub Packages within the free 500 MB (only the 2 newest image versions)
+        if: github.ref == 'refs/heads/veltrix'
+        continue-on-error: true
+        uses: actions/delete-package-versions@v5
+        with:
+          package-name: veltrix
+          package-type: container
+          min-versions-to-keep: 2
       - uses: actions/upload-artifact@v4
         if: github.ref == 'refs/heads/veltrix'
         with:
           name: VeltriX-docker
           path: VeltriX-docker-image.tar.gz
 
+          retention-days: 14
   ai-live:
     # REAL model answers for AI Assistant and AI Support. The key lives ONLY in the repository secret
     # VELTRIX_AI_API_KEY (Settings → Secrets and variables → Actions); the app and the site never see it.
@@ -229,6 +239,7 @@ jobs:
             free-models.txt
           if-no-files-found: ignore
 
+          retention-days: 14
   web-archive:
     needs: website
     runs-on: ubuntu-latest
@@ -334,11 +345,13 @@ jobs:
         with:
           name: VeltriX-apk
           path: VeltriX.apk
+          retention-days: 14
       - uses: actions/upload-artifact@v4
         with:
           name: VeltriX-aab
           path: VeltriX.aab
 
+          retention-days: 14
   smoke:
     needs: android
     runs-on: ubuntu-latest
@@ -386,3 +399,5 @@ jobs:
           path: |
             launch.png
             logcat.txt
+
+          retention-days: 14

@@ -8,7 +8,7 @@
  * Redirects are refused (they could leave the allow-list), bodies are size-capped, and every request
  * has a timeout.
  */
-export type OutboundMethod = 'GET' | 'POST';
+export type OutboundMethod = 'GET' | 'POST' | 'DELETE';
 
 export interface OutboundRule {
   /** Scheme + host [+ port], e.g. "https://example.com". */
@@ -90,15 +90,24 @@ export class OutboundHttp {
   async request(
     method: OutboundMethod,
     url: string,
-    init: { readonly headers?: Record<string, string>; readonly body?: string; readonly timeoutMs?: number } = {},
+    init: {
+      readonly headers?: Record<string, string>;
+      readonly body?: string;
+      readonly timeoutMs?: number;
+      /** Larger cap for one request (e.g. a database snapshot); never above what the caller expects. */
+      readonly maxBytes?: number;
+      /** 'manual' returns a 3xx as is (with its Location) so the caller can check the target against the allow-list. */
+      readonly redirect?: 'error' | 'manual';
+    } = {},
   ): Promise<OutboundResponse> {
     if (!this.isAllowed(method, url)) throw new OutboundBlockedError(method, url);
+    const maxBytes = init.maxBytes ?? this.maxBytes;
     const timeout = AbortSignal.timeout(init.timeoutMs ?? this.timeoutMs);
     let response: Response;
     try {
       response = await this.fetchImpl(url, {
         method,
-        redirect: 'error',
+        redirect: init.redirect ?? 'error',
         signal: timeout,
         headers: { 'user-agent': 'VeltriX-backend/1.0', ...init.headers },
         ...(init.body !== undefined ? { body: init.body } : {}),
@@ -108,7 +117,7 @@ export class OutboundHttp {
       throw new OutboundError('network', `Request failed: ${method} ${safeUrl(url)} (${error instanceof Error ? error.message : 'network error'})`);
     }
     const declared = Number(response.headers.get('content-length') ?? '0');
-    if (Number.isFinite(declared) && declared > this.maxBytes) {
+    if (Number.isFinite(declared) && declared > maxBytes) {
       await response.body?.cancel();
       throw new OutboundError('too-large', `Response too large: ${safeUrl(url)}`);
     }
@@ -118,7 +127,7 @@ export class OutboundHttp {
       if (response.body !== null) {
         for await (const chunk of response.body) {
           size += chunk.byteLength;
-          if (size > this.maxBytes) {
+          if (size > maxBytes) {
             throw new OutboundError('too-large', `Response too large: ${safeUrl(url)}`);
           }
           chunks.push(chunk);

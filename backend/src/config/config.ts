@@ -1,3 +1,4 @@
+import type { RemoteBackupConfig } from '../ops/remote-backup.ts';
 import type { JitterMode } from '../common/backoff.ts';
 import { Decimal } from '../common/decimal.ts';
 import { ConfigError } from '../common/errors.ts';
@@ -243,6 +244,8 @@ export interface AppConfig {
   readonly databasePath: string;
   /** Phase 6: automatic verified database backups (intervalHours 0 = off). */
   readonly backup: { readonly intervalHours: number; readonly dir: string; readonly keep: number };
+  /** Off-site encrypted snapshots for hosting without a persistent disk (src/ops/remote-backup.ts). */
+  readonly remoteBackup: RemoteBackupConfig;
   /** Feed settings; `symbol`/`baseAsset` are those of the first (default) pair. */
   readonly market: MarketConfig;
   readonly markets: MarketsConfig;
@@ -624,8 +627,23 @@ export function loadConfig(env: Env): AppConfig {
 
   const backup = { intervalHours: r.int('BACKUP_INTERVAL_HOURS', 0, 0, 168), dir: r.str('BACKUP_DIR', './data/backups'), keep: r.int('BACKUP_KEEP', 14, 1, 1000) };
   if (backup.intervalHours > 0 && databasePath === ':memory:') r.problems.push('BACKUP_INTERVAL_HOURS needs a database file (DATABASE_PATH is :memory:)');
+  const remoteBackup: RemoteBackupConfig = {
+    provider: r.oneOf('REMOTE_BACKUP', 'off', ['off', 'github'] as const),
+    repo: r.optionalStr('REMOTE_BACKUP_REPO'),
+    token: r.optionalStr('REMOTE_BACKUP_TOKEN'),
+    key: r.optionalStr('REMOTE_BACKUP_KEY'),
+    tag: r.str('REMOTE_BACKUP_TAG', 'veltrix-db', /^[A-Za-z0-9._-]{1,100}$/),
+    intervalMin: r.int('REMOTE_BACKUP_INTERVAL_MIN', 5, 1, 1_440),
+    keep: r.int('REMOTE_BACKUP_KEEP', 48, 1, 500),
+  };
+  if (remoteBackup.provider === 'github') {
+    if (remoteBackup.repo === undefined || !/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/.test(remoteBackup.repo)) r.problems.push('REMOTE_BACKUP_REPO must be "owner/repository" (a PRIVATE repository used only for snapshots)');
+    if (remoteBackup.token === undefined || remoteBackup.token.length < 20 || remoteBackup.token.length > 512 || /\s/.test(remoteBackup.token)) r.problems.push('REMOTE_BACKUP_TOKEN must be a GitHub token with "Contents: read and write" on REMOTE_BACKUP_REPO');
+    if (remoteBackup.key === undefined || remoteBackup.key.length < 32) r.problems.push('REMOTE_BACKUP_KEY must be a random secret of at least 32 characters (snapshots are encrypted with it; keep a copy, without it they can not be restored)');
+    if (databasePath === ':memory:') r.problems.push('REMOTE_BACKUP needs a database file (DATABASE_PATH is :memory:)');
+  }
   if (r.problems.length > 0) throw new ConfigError(r.problems);
-  return { nodeEnv, host, port, logLevel, trustProxy, databasePath, backup, market, markets, spread, demo, api, auth, ws, coingecko, alerts, ai, support, email, ops };
+  return { nodeEnv, host, port, logLevel, trustProxy, databasePath, backup, remoteBackup, market, markets, spread, demo, api, auth, ws, coingecko, alerts, ai, support, email, ops };
 }
 
 function toNumber(value: Decimal | undefined): number | null {
@@ -643,6 +661,7 @@ export function toSafeSummary(config: AppConfig): Record<string, unknown> {
     depth: config.market.depth,
     database: config.databasePath === ':memory:' ? ':memory:' : 'file',
     backups: config.backup.intervalHours > 0 ? `every ${config.backup.intervalHours} h, keep ${config.backup.keep}` : 'off',
+    remoteBackup: config.remoteBackup.provider === 'off' ? 'off' : `${config.remoteBackup.provider} ${config.remoteBackup.repo ?? ''}, every ${config.remoteBackup.intervalMin} min, keep ${config.remoteBackup.keep}`,
     spread: { bidPercent: config.spread.bidPercent.toString(), askPercent: config.spread.askPercent.toString() },
     demoFeePercent: config.demo.feePercent.toString(),
     coingeckoKeyConfigured: config.coingecko.apiKey !== undefined,
