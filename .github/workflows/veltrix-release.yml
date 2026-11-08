@@ -1,13 +1,13 @@
 name: VeltriX — publish APK as a release
 
-# Push a tag veltrix-v* → takes the APK and AAB of the latest SUCCESSFUL run of
+# Publish a release whose tag starts with veltrix-v → takes the APK and AAB of the latest SUCCESSFUL run of
 # "VeltriX — tests, Android APK/AAB, emulator smoke test" on branch veltrix (tests passed,
 # launched on the emulator) and publishes them as a release of this private repository,
 # so the APK can be downloaded on a phone as one file. Nothing is rebuilt here.
 
 on:
-  push:
-    tags: ["veltrix-v*"]
+  release:
+    types: [published]
 
 permissions:
   contents: write
@@ -15,6 +15,7 @@ permissions:
 
 jobs:
   release:
+    if: startsWith(github.event.release.tag_name, 'veltrix-v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -39,7 +40,8 @@ jobs:
           sha256sum VeltriX.apk VeltriX.aab | tee SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
         with:
-          name: VeltriX ${{ github.ref_name }} (DEMO)
+          tag_name: ${{ github.event.release.tag_name }}
+          name: VeltriX ${{ github.event.release.tag_name }} (DEMO)
           prerelease: true
           body: |
             VeltriX — DEMO crypto exchange app for Android (no real money).
