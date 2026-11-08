@@ -1,0 +1,144 @@
+import { useState } from 'react';
+import { Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+
+import { describeError } from '../api/client';
+import type { DemoPortfolio as Portfolio, PortfolioPosition } from '../api/contracts';
+import { api } from '../api/runtime';
+import { useSettings } from '../auth/AuthProvider';
+import { Button, DemoBadge, ErrorState, LoadingState } from '../components';
+import { colors, numeric, spacing, typography } from '../theme';
+import { Amount, Banner, Card, KeyValue, Pill, SectionLabel } from '../ui/kit';
+import { AllocationCard } from './AllocationCard';
+import { ValueHistoryCard } from './ValueHistoryCard';
+import { formatAsset, formatDecimal, formatSigned, formatSignedPercent, formatUsdt, signOf } from './format';
+import { useRemote } from './hooks';
+
+const toneOf = (value: string | null): 'positive' | 'negative' | 'default' => (signOf(value) > 0 ? 'positive' : signOf(value) < 0 ? 'negative' : 'default');
+const colorOf = (value: string | null) => (signOf(value) > 0 ? colors.positive : signOf(value) < 0 ? colors.negative : colors.textSecondary);
+
+function PositionRow({ p, hidden, onTrade }: { p: PortfolioPosition; hidden: boolean; onTrade: (symbol: string) => void }) {
+  const closed = p.quantity === '0';
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel={`Позиция ${p.asset}`} disabled={p.symbol === null} onPress={() => p.symbol !== null && onTrade(p.symbol)} style={styles.position}>
+      <View style={styles.flex}>
+        <View style={styles.inline}>
+          <Text style={[typography.heading, styles.text]}>{p.asset}</Text>
+          {closed ? <Pill label="Закрыта" /> : p.priceStatus === 'unavailable' ? <Pill label="Нет цены" tone="warning" /> : null}
+        </View>
+        <Text style={[typography.caption, styles.muted]}>
+          {closed ? 'Реализовано' : `${hidden ? '••••' : formatAsset(p.quantity, p.asset)} · средняя ${formatDecimal(p.averageCost, 2, 2)}`}
+        </Text>
+      </View>
+      <View style={styles.right}>
+        {closed ? (
+          <Text style={[typography.bodyStrong, numeric, { color: colorOf(p.realizedPnl) }]}>{hidden ? '••••' : formatSigned(p.realizedPnl)}</Text>
+        ) : (
+          <>
+            <Text style={[typography.bodyStrong, numeric, styles.text]}>{hidden ? '••••' : formatDecimal(p.marketValue, 2, 2)}</Text>
+            <Text style={[typography.caption, numeric, { color: colorOf(p.unrealizedPnl) }]}>
+              {p.unrealizedPnl === null ? 'нет живой цены' : hidden ? '••••' : `${formatSigned(p.unrealizedPnl)} (${formatSignedPercent(p.unrealizedPnlPercent)})`}
+            </Text>
+          </>
+        )}
+      </View>
+    </Pressable>
+  );
+}
+
+/** "Демо-счёт" section of the Portfolio tab: value, P&L and positions of the DEMO account. */
+export function DemoPortfolio({ onTrade, onOpenHistory }: { onTrade: (symbol?: string) => void; onOpenHistory: () => void }) {
+  const settings = useSettings();
+  const hidden = settings.hideBalances;
+  const portfolio = useRemote<Portfolio>(() => api.portfolio(), []);
+  const [resetting, setResetting] = useState(false);
+
+  const reset = () =>
+    Alert.alert('Сбросить демо-счёт?', 'История, позиции и балансы будут удалены, начальный баланс зачислится заново. Отменить нельзя.', [
+      { text: 'Отмена', style: 'cancel' },
+      {
+        text: 'Сбросить',
+        style: 'destructive',
+        onPress: () => {
+          setResetting(true);
+          api
+            .resetAccount()
+            .then(() => portfolio.reload())
+            .catch((error: unknown) => Alert.alert('Не удалось сбросить', describeError(error)))
+            .finally(() => setResetting(false));
+        },
+      },
+    ]);
+
+  if (portfolio.loading && portfolio.data === null) return <LoadingState message="Считаем портфель…" />;
+  if (portfolio.data === null) return <ErrorState message={describeError(portfolio.error)} onRetry={() => void portfolio.reload()} />;
+  const p = portfolio.data;
+  const open = p.positions.filter((x) => x.quantity !== '0');
+  const closed = p.positions.filter((x) => x.quantity === '0');
+
+  return (
+    <ScrollView contentContainerStyle={styles.content} refreshControl={<RefreshControl tintColor={colors.accent} refreshing={portfolio.refreshing} onRefresh={() => void portfolio.reload()} />}>
+      <Card accent>
+        <View style={styles.between}>
+          <Text style={[typography.label, styles.muted]}>Стоимость демо-счёта</Text>
+          <DemoBadge />
+        </View>
+        <Amount text={p.totals.equity === null ? '—' : formatDecimal(p.totals.equity, 2, 2)} suffix={p.quoteAsset} size="hero" hidden={hidden} />
+        <Text style={[typography.bodyStrong, numeric, { color: colorOf(p.totals.totalPnl) }]}>
+          {p.totals.totalPnl === null ? 'Итог недоступен: нет живой цены по одной из позиций' : hidden ? '••••' : `${formatSigned(p.totals.totalPnl)} ${p.quoteAsset} · ${formatSignedPercent(p.totals.totalPnlPercent)} с начала`}
+        </Text>
+        <View style={styles.kvRow}>
+          <KeyValue label="Свободно" value={hidden ? '••••' : formatDecimal(p.cash, 2, 2)} />
+          <KeyValue label="В позициях" value={hidden ? '••••' : p.totals.positionsValue === null ? '—' : formatDecimal(p.totals.positionsValue, 2, 2)} />
+        </View>
+        <View style={styles.kvRow}>
+          <KeyValue label="Нереализовано" value={hidden ? '••••' : p.totals.unrealizedPnl === null ? '—' : formatSigned(p.totals.unrealizedPnl)} tone={toneOf(p.totals.unrealizedPnl) === 'default' ? 'default' : toneOf(p.totals.unrealizedPnl)} />
+          <KeyValue label="Реализовано" value={hidden ? '••••' : formatSigned(p.totals.realizedPnl)} tone={toneOf(p.totals.realizedPnl) === 'default' ? 'default' : toneOf(p.totals.realizedPnl)} />
+        </View>
+        <Text style={[typography.caption, styles.faint]}>Начальный баланс {formatUsdt(p.initialBalance)} · комиссии {formatUsdt(p.totals.feesPaid, 4)}</Text>
+      </Card>
+      {!p.pricesComplete ? <View style={styles.gap}><Banner tone="warning" title="Не все цены доступны" message="Стоимость позиций без живой котировки не оценивается — мы не подставляем цены." /></View> : null}
+
+      <ValueHistoryCard hidden={hidden} quoteAsset={p.quoteAsset} />
+      <AllocationCard analytics={p.analytics} hidden={hidden} />
+
+      <SectionLabel>Позиции</SectionLabel>
+      {open.length === 0 ? (
+        <Card>
+          <Text style={[typography.body, styles.muted]}>Открытых позиций нет. Всё на счёте — в {p.quoteAsset}.</Text>
+          <Button label="Перейти к торговле" compact onPress={() => onTrade()} style={styles.gap} />
+        </Card>
+      ) : (
+        <Card>{open.map((x) => <PositionRow key={x.asset} p={x} hidden={hidden} onTrade={onTrade} />)}</Card>
+      )}
+      {closed.length > 0 ? (
+        <>
+          <SectionLabel>Закрытые позиции</SectionLabel>
+          <Card>{closed.map((x) => <PositionRow key={x.asset} p={x} hidden={hidden} onTrade={onTrade} />)}</Card>
+        </>
+      ) : null}
+
+      <View style={styles.actions}>
+        <Button label="История операций" variant="secondary" onPress={onOpenHistory} />
+        <Button label="Сбросить демо-счёт" variant="danger" loading={resetting} onPress={reset} />
+      </View>
+      <Text style={[typography.caption, styles.faint]}>
+        Позиции оцениваются по цене продажи VeltriX (что вы получили бы, продав сейчас), без комиссии будущей продажи. Средняя цена включает комиссию покупки.
+      </Text>
+    </ScrollView>
+  );
+}
+
+const styles = StyleSheet.create({
+  content: { padding: spacing.lg, paddingBottom: spacing.xxxl },
+  flex: { flex: 1 },
+  between: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: spacing.sm },
+  inline: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  text: { color: colors.textPrimary },
+  muted: { color: colors.textSecondary },
+  faint: { color: colors.textTertiary, marginTop: spacing.sm },
+  kvRow: { flexDirection: 'row', gap: spacing.lg, marginTop: spacing.md },
+  gap: { marginTop: spacing.md },
+  position: { flexDirection: 'row', alignItems: 'center', paddingVertical: spacing.md, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border, gap: spacing.md },
+  right: { alignItems: 'flex-end', gap: 2 },
+  actions: { gap: spacing.sm, marginTop: spacing.xl },
+});

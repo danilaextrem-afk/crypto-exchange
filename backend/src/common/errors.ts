@@ -1,0 +1,61 @@
+/** Stable, documented error codes. Clients may switch on `code`; `message` is for humans/logs. */
+export const ErrorCodes = {
+  INVALID_REQUEST: 'INVALID_REQUEST',
+  INVALID_QUANTITY: 'INVALID_QUANTITY',
+  /** Limit price not positive, off the tick grid, or too far from the market. */
+  INVALID_PRICE: 'INVALID_PRICE',
+  /** Cancel of an order that is already filled, cancelled or rejected. */
+  ORDER_NOT_OPEN: 'ORDER_NOT_OPEN',
+  UNAUTHORIZED: 'UNAUTHORIZED',
+  INVALID_CREDENTIALS: 'INVALID_CREDENTIALS',
+  EMAIL_TAKEN: 'EMAIL_TAKEN',
+  WEAK_PASSWORD: 'WEAK_PASSWORD',
+  UNKNOWN_SYMBOL: 'UNKNOWN_SYMBOL',
+  LIMIT_REACHED: 'LIMIT_REACHED',
+  UPSTREAM_UNAVAILABLE: 'UPSTREAM_UNAVAILABLE',
+  AI_UNAVAILABLE: 'AI_UNAVAILABLE',
+  AI_LIMIT_REACHED: 'AI_LIMIT_REACHED',
+  FEATURE_DISABLED: 'FEATURE_DISABLED',
+  NOT_FOUND: 'NOT_FOUND',
+  METHOD_NOT_ALLOWED: 'METHOD_NOT_ALLOWED',
+  PAYLOAD_TOO_LARGE: 'PAYLOAD_TOO_LARGE',
+  UNSUPPORTED_MEDIA_TYPE: 'UNSUPPORTED_MEDIA_TYPE',
+  RATE_LIMITED: 'RATE_LIMITED',
+  IDEMPOTENCY_CONFLICT: 'IDEMPOTENCY_CONFLICT',
+  MARKET_DATA_UNAVAILABLE: 'MARKET_DATA_UNAVAILABLE',
+  QUOTE_UNAVAILABLE: 'QUOTE_UNAVAILABLE',
+  EMAIL_NOT_VERIFIED: 'EMAIL_NOT_VERIFIED',
+  VERIFICATION_CODE_INVALID: 'VERIFICATION_CODE_INVALID',
+  VERIFICATION_CODE_EXPIRED: 'VERIFICATION_CODE_EXPIRED',
+  INTERNAL_ERROR: 'INTERNAL_ERROR',
+} as const;
+
+export type ErrorCode = (typeof ErrorCodes)[keyof typeof ErrorCodes];
+
+export class AppError extends Error {
+  readonly code: ErrorCode;
+  readonly httpStatus: number;
+  readonly details: Readonly<Record<string, unknown>> | undefined;
+
+  constructor(code: ErrorCode, message: string, httpStatus: number, details?: Record<string, unknown>) {
+    super(message);
+    this.name = 'AppError';
+    this.code = code;
+    this.httpStatus = httpStatus;
+    this.details = details;
+  }
+}
+
+export function isAppError(value: unknown): value is AppError {
+  return value instanceof AppError;
+}
+
+/** Thrown by loadConfig when the environment is invalid. Lists every problem at once. */
+export class ConfigError extends Error {
+  readonly problems: readonly string[];
+  constructor(problems: readonly string[]) {
+    super(`Invalid configuration:\n - ${problems.join('\n - ')}`);
+    this.name = 'ConfigError';
+    this.problems = problems;
+  }
+}

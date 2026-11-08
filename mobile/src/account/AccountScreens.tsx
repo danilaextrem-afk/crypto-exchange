@@ -1,0 +1,245 @@
+import Constants from 'expo-constants';
+import { useState } from 'react';
+import { Alert, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
+
+import { describeError } from '../api/client';
+import { backend } from '../api/config';
+import { useAuth } from '../auth/AuthProvider';
+import { passwordHint } from '../auth/AuthScreens';
+import { EmailVerificationCard } from '../auth/EmailVerification';
+import { Button, DemoBadge } from '../components';
+import { useNotificationsBadge } from '../notifications/NotificationsProvider';
+import { colors, radius, spacing, typography } from '../theme';
+import { formatDateTime } from '../trading/format';
+import { Banner, Card, Divider, ListRow, SectionLabel, TextField, ToggleRow } from '../ui/kit';
+
+export interface ProfileNavigation {
+  openSettings(): void;
+  openNotifications(): void;
+  openAssistant(): void;
+  openSupport(): void;
+  openHistory(): void;
+  openAlerts(): void;
+}
+
+/** Profile tab: who you are, where things are, and how to leave. */
+export function ProfileScreen({ nav }: { nav: ProfileNavigation }) {
+  const { state, updateProfile, signOut, signOutEverywhere, deleteAccount } = useAuth();
+  const { unreadCount } = useNotificationsBadge();
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState('');
+  const [deleting, setDeleting] = useState(false);
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  if (state.status !== 'signedIn') return null;
+  const { user } = state;
+
+  const run = async (key: string, action: () => Promise<void>) => {
+    setBusy(key);
+    setError(null);
+    try {
+      await action();
+    } catch (e) {
+      setError(describeError(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+        <Text accessibilityRole="header" style={[typography.title, styles.text]}>
+          Профиль
+        </Text>
+        <Card style={styles.identity}>
+          <View style={styles.avatar}>
+            <Text style={styles.avatarText}>{(user.displayName[0] ?? '?').toUpperCase()}</Text>
+          </View>
+          <View style={styles.flex}>
+            <Text style={[typography.heading, styles.text]} numberOfLines={1}>
+              {user.displayName}
+            </Text>
+            <Text style={[typography.caption, styles.muted]} numberOfLines={1}>
+              {user.email}
+              {user.emailVerified ? ' · подтверждена' : ''}
+            </Text>
+            <Text style={[typography.caption, styles.faint]}>С нами с {formatDateTime(user.createdAt)}</Text>
+          </View>
+          <DemoBadge />
+        </Card>
+        {user.emailVerificationRequired ? (
+          <View style={styles.gapTop}>
+            <EmailVerificationCard compact />
+          </View>
+        ) : null}
+        {editing ? (
+          <Card style={styles.gapTop}>
+            <TextField label="Имя" value={name} onChangeText={setName} maxLength={40} autoFocus />
+            <View style={styles.row}>
+              <Button label="Отмена" variant="ghost" compact onPress={() => setEditing(false)} style={styles.flex} />
+              <Button
+                label="Сохранить"
+                compact
+                disabled={name.trim() === ''}
+                loading={busy === 'name'}
+                onPress={() => void run('name', async () => {
+                  await updateProfile(name.trim());
+                  setEditing(false);
+                })}
+                style={styles.flex}
+              />
+            </View>
+          </Card>
+        ) : null}
+        {error !== null ? <View style={styles.gapTop}><Banner tone="error" title={error} /></View> : null}
+
+        <SectionLabel>Разделы</SectionLabel>
+        <Card style={styles.list}>
+          <ListRow icon="notifications-none" title="Уведомления" subtitle={unreadCount > 0 ? `Непрочитанных: ${unreadCount}` : 'Сделки, оповещения, безопасность'} onPress={nav.openNotifications} />
+          <Divider />
+          <ListRow icon="receipt" title="История операций" subtitle="Заявки и движения средств" onPress={nav.openHistory} />
+          <Divider />
+          <ListRow icon="notifications-active" title="Ценовые оповещения" subtitle="Проверяются на сервере" onPress={nav.openAlerts} />
+          <Divider />
+          <ListRow icon="lightbulb-outline" title="AI Assistant" subtitle="Вопросы о рынке и портфеле" onPress={nav.openAssistant} />
+          <Divider />
+          <ListRow icon="headset-mic" title="Поддержка" subtitle="Справка, AI Support, обращения" onPress={nav.openSupport} />
+          <Divider />
+          <ListRow icon="tune" title="Настройки" subtitle="Приватность, уведомления, пароль" onPress={nav.openSettings} />
+        </Card>
+
+        <SectionLabel>Аккаунт</SectionLabel>
+        <Card style={styles.list}>
+          <ListRow
+            icon="edit"
+            title="Изменить имя"
+            onPress={() => {
+              setName(user.displayName);
+              setEditing(true);
+            }}
+          />
+          <Divider />
+          <ListRow icon="exit-to-app" title="Выйти" onPress={() => void run('out', signOut)} right={busy === 'out' ? <Text style={styles.muted}>…</Text> : undefined} />
+          <Divider />
+          <ListRow
+            icon="devices"
+            title="Выйти на всех устройствах"
+            subtitle="Завершит все сеансы, включая этот"
+            onPress={() =>
+              Alert.alert('Выйти на всех устройствах?', 'Все сеансы будут завершены. Войти можно будет снова с паролем.', [
+                { text: 'Отмена', style: 'cancel' },
+                { text: 'Выйти везде', style: 'destructive', onPress: () => void run('all', signOutEverywhere) },
+              ])
+            }
+          />
+          <Divider />
+          <ListRow icon="delete-forever" title="Удалить аккаунт" subtitle="Безвозвратно, со всеми данными" danger onPress={() => setDeleting((v) => !v)} />
+          {deleting ? (
+            <View style={styles.danger}>
+              <Text style={[typography.caption, styles.muted]}>
+                Будут удалены аккаунт, демо-счёт, история, оповещения, уведомления, диалоги с AI и обращения. Отменить нельзя. Подтвердите паролем.
+              </Text>
+              <TextField label="Пароль" value={password} onChangeText={setPassword} secure autoComplete="password" />
+              <Button label="Удалить навсегда" variant="danger" disabled={password === ''} loading={busy === 'delete'} onPress={() => void run('delete', () => deleteAccount(password))} />
+            </View>
+          ) : null}
+        </Card>
+      </ScrollView>
+    </KeyboardAvoidingView>
+  );
+}
+
+/** Settings: every switch changes real behaviour (see backend docs/API.md). */
+export function SettingsScreen() {
+  const { state, updateSettings, changePassword, config } = useAuth();
+  const [error, setError] = useState<string | null>(null);
+  const [current, setCurrent] = useState('');
+  const [next, setNext] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState(false);
+  const [touched, setTouched] = useState(false);
+  if (state.status !== 'signedIn') return null;
+  const { settings, user } = state;
+  const toggle = (key: keyof typeof settings) => (value: boolean) => {
+    setError(null);
+    updateSettings({ [key]: value }).catch((e: unknown) => setError(describeError(e)));
+  };
+  const hint = passwordHint(next, user.email);
+
+  return (
+    <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+        {error !== null ? <Banner tone="error" title="Настройка не сохранена" message={error} /> : null}
+        <SectionLabel>Приватность и торговля</SectionLabel>
+        <Card style={styles.list}>
+          <ToggleRow title="Скрывать суммы" subtitle="Балансы и P&L заменяются точками" value={settings.hideBalances} onChange={toggle('hideBalances')} />
+          <Divider />
+          <ToggleRow title="Подтверждать заявки" subtitle="Спрашивать перед отправкой демо-заявки" value={settings.confirmOrders} onChange={toggle('confirmOrders')} />
+        </Card>
+        <SectionLabel>Уведомления</SectionLabel>
+        <Card style={styles.list}>
+          <ToggleRow title="Об исполнении заявок" subtitle="Сервер добавит уведомление о каждой сделке" value={settings.notifyOrderFills} onChange={toggle('notifyOrderFills')} />
+          <Divider />
+          <ToggleRow title="Системные уведомления" subtitle="Показывать новые уведомления на телефоне, пока приложение открыто" value={settings.deviceNotifications} onChange={toggle('deviceNotifications')} />
+        </Card>
+
+        <SectionLabel>Смена пароля</SectionLabel>
+        <Card>
+          {done ? <View style={styles.gapBottom}><Banner tone="info" title="Пароль изменён" message="Сеансы на других устройствах завершены." /></View> : null}
+          <TextField label="Текущий пароль" value={current} onChangeText={setCurrent} secure autoComplete="password" />
+          <TextField label="Новый пароль" value={next} onChangeText={setNext} secure autoComplete="new-password" error={touched ? hint : null} hint="8+ символов, буква и цифра" />
+          <Button
+            label="Сменить пароль"
+            variant="secondary"
+            loading={busy}
+            disabled={current === '' || next === ''}
+            onPress={() => {
+              setTouched(true);
+              if (hint !== null) return;
+              setBusy(true);
+              setError(null);
+              setDone(false);
+              changePassword(current, next)
+                .then(() => {
+                  setDone(true);
+                  setCurrent('');
+                  setNext('');
+                  setTouched(false);
+                })
+                .catch((e: unknown) => setError(describeError(e)))
+                .finally(() => setBusy(false));
+            }}
+          />
+        </Card>
+
+        <SectionLabel>О приложении</SectionLabel>
+        <Card style={styles.list}>
+          <ListRow title="Версия" right={<Text style={styles.muted}>{Constants.expoConfig?.version ?? '1.0.0'}</Text>} />
+          <Divider />
+          <ListRow title="Сервер" subtitle={backend?.apiUrl ?? 'не настроен'} />
+          <Divider />
+          <ListRow title="Рыночные данные" right={<Text style={{ color: config?.dataMode === 'simulated' ? colors.warning : colors.accent }}>{config === null ? '—' : config.dataMode === 'simulated' ? 'Симуляция' : 'Bybit + CoinGecko'}</Text>} />
+        </Card>
+        <Text style={[typography.caption, styles.faint]}>Все сделки в VeltriX — DEMO, с виртуальными средствами. Реальные ордера и вывод средств не поддерживаются.</Text>
+      </ScrollView>
+    </KeyboardAvoidingView>
+  );
+}
+
+const styles = StyleSheet.create({
+  flex: { flex: 1 },
+  content: { padding: spacing.lg, paddingBottom: spacing.xxxl },
+  text: { color: colors.textPrimary },
+  muted: { color: colors.textSecondary },
+  faint: { color: colors.textTertiary, marginTop: spacing.lg },
+  identity: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, marginTop: spacing.lg },
+  avatar: { width: 52, height: 52, borderRadius: radius.pill, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' },
+  avatarText: { fontSize: 22, fontWeight: '900', color: colors.textOnAccent },
+  list: { paddingVertical: spacing.xs },
+  row: { flexDirection: 'row', gap: spacing.sm },
+  gapTop: { marginTop: spacing.md },
+  gapBottom: { marginBottom: spacing.md },
+  danger: { gap: spacing.md, paddingVertical: spacing.md },
+});

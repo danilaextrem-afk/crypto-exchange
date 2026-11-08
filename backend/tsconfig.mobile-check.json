@@ -1,0 +1,26 @@
+// Type-checks the React-Native-free part of the mobile app the way Metro resolves it (bundler mode),
+// together with the test that runs it against the real backend.
+{
+  "compilerOptions": {
+    "target": "es2022",
+    "lib": ["es2023", "dom"],
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "types": ["node"],
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "allowImportingTsExtensions": true,
+    "skipLibCheck": true,
+    "noEmit": true
+  },
+  "files": [
+    "../mobile/src/api/contracts.ts",
+    "../mobile/src/api/config.ts",
+    "../mobile/src/api/client.ts",
+    "../mobile/src/api/marketStream.ts",
+    "../mobile/src/trading/format.ts",
+    "tests/mobile-client.test.ts"
+  ]
+}

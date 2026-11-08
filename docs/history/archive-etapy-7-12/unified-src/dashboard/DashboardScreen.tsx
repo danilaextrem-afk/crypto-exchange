@@ -1,0 +1,292 @@
+import { ActivityIndicator, Platform, Pressable, RefreshControl, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { useMemo } from 'react';
+
+import { CoinSection } from './components/CoinSection';
+import { QuickAction, QuickActions } from './components/QuickActions';
+import { StatCard } from './components/StatCard';
+import { StatusBanner } from './components/StatusBanner';
+import { createCoinGeckoDataSource } from './coingeckoDataSource';
+import { describeError } from './errors';
+import { NO_DATA, formatCompactUsd, formatPlainPercent, formatTime } from './format';
+import { selectGainers, selectLosers, selectPopular } from './selectors';
+import { dashboardColors, dashboardRadius, dashboardSpacing } from './theme';
+import type { DashboardDataSource } from './types';
+import { useDashboardData } from './useDashboardData';
+
+export interface DashboardScreenProps {
+  /** Свой источник данных (обёртка над существующим API-клиентом). По умолчанию — публичный CoinGecko API. */
+  dataSource?: DashboardDataSource;
+  /**
+   * id избранных монет (CoinGecko id, например 'bitcoin'). Не передан — блок избранного не показывается.
+   * Пустой массив — показывается подсказка «пока нет избранных».
+   */
+  favoriteIds?: readonly string[];
+  /** Открыть экран монеты. */
+  onOpenCoin?: (coinId: string) => void;
+  onOpenMarket?: () => void;
+  onOpenFavorites?: () => void;
+  onOpenPortfolio?: () => void;
+  onOpenConverter?: () => void;
+  onOpenAlerts?: () => void;
+  /** Сколько популярных монет показать (по умолчанию 8). */
+  popularCount?: number;
+  /** Сколько лидеров роста и падения показать (по умолчанию 5). */
+  moversCount?: number;
+  /** Верхний отступ под статус-бар. По умолчанию на Android берётся высота StatusBar, на iOS 0 (используйте свой SafeArea). */
+  topInset?: number;
+}
+
+const MAX_CONTENT_WIDTH = 760;
+const H_PADDING = dashboardSpacing.lg;
+
+let defaultSource: DashboardDataSource | null = null;
+function getDefaultSource(): DashboardDataSource {
+  if (defaultSource === null) defaultSource = createCoinGeckoDataSource();
+  return defaultSource;
+}
+
+/** Главный экран VeltriX: обзор рынка, популярные монеты, лидеры роста и падения, избранное, быстрые переходы. */
+export default function DashboardScreen({
+  dataSource,
+  favoriteIds,
+  onOpenCoin,
+  onOpenMarket,
+  onOpenFavorites,
+  onOpenPortfolio,
+  onOpenConverter,
+  onOpenAlerts,
+  popularCount = 8,
+  moversCount = 5,
+  topInset,
+}: DashboardScreenProps) {
+  const source = dataSource ?? getDefaultSource();
+  const data = useDashboardData(source, favoriteIds);
+  const { width } = useWindowDimensions();
+
+  const contentWidth = Math.min(width, MAX_CONTENT_WIDTH) - H_PADDING * 2;
+  const wide = width >= 700;
+  const statColumns = contentWidth >= 330 ? 2 : 1;
+  const statWidth = Math.floor((contentWidth - dashboardSpacing.sm * (statColumns - 1)) / statColumns);
+  const actionColumns = contentWidth >= 520 ? 5 : contentWidth >= 330 ? 3 : 2;
+  const paddingTop = topInset ?? (Platform.OS === 'android' ? StatusBar.currentHeight ?? 0 : 0);
+
+  const popular = useMemo(() => selectPopular(data.coins, popularCount), [data.coins, popularCount]);
+  const gainers = useMemo(() => selectGainers(data.coins, moversCount), [data.coins, moversCount]);
+  const losers = useMemo(() => selectLosers(data.coins, moversCount), [data.coins, moversCount]);
+
+  const actions: QuickAction[] = [
+    { key: 'market', label: 'Рынок', glyph: '📊', onPress: onOpenMarket },
+    { key: 'favorites', label: 'Избранное', glyph: '⭐', onPress: onOpenFavorites },
+    { key: 'portfolio', label: 'Портфель', glyph: '💼', onPress: onOpenPortfolio },
+    { key: 'converter', label: 'Конвертер', glyph: '🔁', onPress: onOpenConverter },
+    { key: 'alerts', label: 'Уведомления', glyph: '🔔', onPress: onOpenAlerts },
+  ];
+
+  const staleNotes: string[] = [];
+  if (data.globalStale && data.globalAt !== null) {
+    staleNotes.push(`показатели рынка — от ${formatTime(data.globalAt)}`);
+  }
+  if (data.coinsStale && data.coinsAt !== null) {
+    staleNotes.push(`цены монет — от ${formatTime(data.coinsAt)}`);
+  }
+  const partialErrorKind = data.status === 'ready' ? data.coinsError ?? data.globalError : null;
+  const failedParts: string[] = [];
+  if (data.status === 'ready') {
+    if (data.globalError !== null) failedParts.push('показатели рынка');
+    if (data.coinsError !== null) failedParts.push('список монет');
+  }
+
+  const coinsLoadedEmpty = data.coinsAt !== null && data.coins.length === 0;
+  const movers = (
+    <View style={[styles.moversRow, wide && styles.moversRowWide]}>
+      <View style={wide ? styles.moversColWide : undefined}>
+        <CoinSection
+          title="Лидеры роста"
+          subtitle="Среди топ-100 по капитализации, 24 ч"
+          coins={gainers}
+          onOpenCoin={onOpenCoin}
+          emptyText={data.coinsAt === null ? NO_DATA : 'Среди загруженных монет нет растущих.'}
+        />
+      </View>
+      <View style={wide ? styles.moversColWide : styles.moversGap}>
+        <CoinSection
+          title="Лидеры падения"
+          subtitle="Среди топ-100 по капитализации, 24 ч"
+          coins={losers}
+          onOpenCoin={onOpenCoin}
+          emptyText={data.coinsAt === null ? NO_DATA : 'Среди загруженных монет нет падающих.'}
+        />
+      </View>
+    </View>
+  );
+
+  return (
+    <ScrollView
+      style={styles.screen}
+      contentContainerStyle={[styles.content, { paddingTop: paddingTop + dashboardSpacing.lg }]}
+      refreshControl={
+        <RefreshControl
+          refreshing={data.refreshing && data.status !== 'loading'}
+          onRefresh={data.refresh}
+          tintColor={dashboardColors.accent}
+          colors={[dashboardColors.accent]}
+          progressBackgroundColor={dashboardColors.surface}
+        />
+      }
+    >
+      <View style={styles.column}>
+        <View style={styles.titleRow}>
+          <View>
+            <Text style={styles.brand}>
+              Veltri<Text style={styles.brandAccent}>X</Text>
+            </Text>
+            <Text style={styles.tagline}>Обзор крипторынка</Text>
+          </View>
+          <View style={styles.updated}>
+            <Text style={styles.updatedText}>
+              {data.lastUpdatedAt === null ? 'Ещё не обновлялось' : `Обновлено ${formatTime(data.lastUpdatedAt)}`}
+            </Text>
+            <Text style={styles.sourceText}>Данные: CoinGecko</Text>
+          </View>
+        </View>
+
+        {data.status === 'loading' ? (
+          <View style={styles.centerBox}>
+            <ActivityIndicator color={dashboardColors.accent} />
+            <Text style={styles.centerText}>Загружаем данные рынка…</Text>
+          </View>
+        ) : null}
+
+        {data.status === 'error' ? (
+          <View style={styles.centerBox}>
+            <Text style={styles.errorTitle}>Данные временно недоступны</Text>
+            <Text style={styles.centerText}>{describeError(data.coinsError ?? data.globalError ?? 'unknown')}</Text>
+            <Pressable accessibilityRole="button" onPress={data.refresh} style={styles.retry}>
+              <Text style={styles.retryText}>Повторить</Text>
+            </Pressable>
+          </View>
+        ) : null}
+
+        {data.status === 'ready' ? (
+          <View style={styles.sections}>
+            {failedParts.length > 0 && partialErrorKind !== null ? (
+              <StatusBanner
+                message={`Не удалось обновить: ${failedParts.join(', ')}. ${describeError(partialErrorKind)}${
+                  staleNotes.length > 0 ? ` Пока показаны более старые данные (${staleNotes.join('; ')}).` : ''
+                }`}
+                actionLabel="Повторить"
+                onAction={data.refresh}
+              />
+            ) : null}
+
+            <View style={styles.statsGrid}>
+              <StatCard
+                label="КАПИТАЛИЗАЦИЯ РЫНКА"
+                value={formatCompactUsd(data.global?.totalMarketCapUsd)}
+                changePercent={data.global === null ? undefined : data.global.marketCapChange24hPercent}
+                hint={data.global === null ? 'Нет данных' : undefined}
+                width={statWidth}
+              />
+              <StatCard
+                label="ОБЪЁМ ЗА 24 Ч"
+                value={formatCompactUsd(data.global?.totalVolume24hUsd)}
+                hint={data.global === null ? 'Нет данных' : 'Все торговые пары'}
+                width={statWidth}
+              />
+              <StatCard
+                label="ДОМИНИРОВАНИЕ BTC"
+                value={formatPlainPercent(data.global?.btcDominancePercent)}
+                hint={data.global === null ? 'Нет данных' : 'Доля в общей капитализации'}
+                width={statWidth}
+              />
+            </View>
+
+            <QuickActions actions={actions} columns={actionColumns} containerWidth={contentWidth} />
+
+            {favoriteIds !== undefined ? (
+              <CoinSection
+                title="Избранное"
+                coins={data.favorites}
+                onOpenCoin={onOpenCoin}
+                actionLabel={onOpenFavorites ? 'Все' : undefined}
+                onAction={onOpenFavorites}
+                emptyText={
+                  favoriteIds.length === 0
+                    ? 'Пока нет избранных монет. Добавьте их на экране монеты.'
+                    : data.favoritesLoading
+                      ? 'Загружаем избранное…'
+                      : 'Нет данных по избранным монетам.'
+                }
+                footer={
+                  data.favoritesMissingIds.length > 0 && favoriteIds.length > 0 ? (
+                    <Text style={styles.footnote}>
+                      {data.favoritesError !== null
+                        ? `Не удалось загрузить: ${data.favoritesMissingIds.length}. ${describeError(data.favoritesError)}`
+                        : `Нет данных для монет: ${data.favoritesMissingIds.length}.`}
+                    </Text>
+                  ) : null
+                }
+              />
+            ) : null}
+
+            <CoinSection
+              title="Популярные монеты"
+              subtitle="Крупнейшие по рыночной капитализации"
+              coins={popular}
+              onOpenCoin={onOpenCoin}
+              actionLabel={onOpenMarket ? 'Весь рынок' : undefined}
+              onAction={onOpenMarket}
+              emptyText={coinsLoadedEmpty ? 'Сервис не вернул список монет.' : 'Нет данных. Потяните вниз, чтобы обновить.'}
+            />
+
+            {movers}
+
+            <Text style={styles.disclaimer}>
+              Цены и показатели предоставлены CoinGecko и могут отставать от биржевых. Это не инвестиционная рекомендация.
+            </Text>
+          </View>
+        ) : null}
+      </View>
+    </ScrollView>
+  );
+}
+
+const styles = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: dashboardColors.background },
+  content: { paddingHorizontal: H_PADDING, paddingBottom: dashboardSpacing.xxl, alignItems: 'center' },
+  column: { width: '100%', maxWidth: MAX_CONTENT_WIDTH },
+  titleRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', marginBottom: dashboardSpacing.lg },
+  brand: { color: dashboardColors.textPrimary, fontSize: 30, fontWeight: '900', letterSpacing: 0.5 },
+  brandAccent: { color: dashboardColors.accent },
+  tagline: { color: dashboardColors.textSecondary, fontSize: 13, marginTop: 2 },
+  updated: { alignItems: 'flex-end' },
+  updatedText: { color: dashboardColors.textSecondary, fontSize: 12 },
+  sourceText: { color: dashboardColors.textDisabled, fontSize: 11, marginTop: 2 },
+  sections: { gap: dashboardSpacing.lg },
+  statsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: dashboardSpacing.sm },
+  moversRow: { gap: dashboardSpacing.lg },
+  moversRowWide: { flexDirection: 'row' },
+  moversColWide: { flex: 1, marginRight: dashboardSpacing.sm },
+  moversGap: {},
+  footnote: { color: dashboardColors.textSecondary, fontSize: 12, paddingBottom: dashboardSpacing.md },
+  disclaimer: { color: dashboardColors.textDisabled, fontSize: 11, textAlign: 'center', lineHeight: 16 },
+  centerBox: {
+    backgroundColor: dashboardColors.surface,
+    borderColor: dashboardColors.border,
+    borderWidth: 1,
+    borderRadius: dashboardRadius.lg,
+    padding: dashboardSpacing.xl,
+    alignItems: 'center',
+    gap: dashboardSpacing.sm,
+  },
+  centerText: { color: dashboardColors.textSecondary, fontSize: 14, textAlign: 'center' },
+  errorTitle: { color: dashboardColors.textPrimary, fontSize: 17, fontWeight: '800' },
+  retry: {
+    marginTop: dashboardSpacing.sm,
+    backgroundColor: dashboardColors.surfaceElevated,
+    borderRadius: dashboardRadius.pill,
+    paddingHorizontal: dashboardSpacing.xl,
+    paddingVertical: dashboardSpacing.md,
+  },
+  retryText: { color: dashboardColors.textPrimary, fontWeight: '800' },
+});

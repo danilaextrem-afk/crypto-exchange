@@ -1,0 +1,466 @@
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import { useEffect, useMemo, useState } from 'react';
+import { FlatList, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import type { AiFeedback, AiMessageView, AiProduct, AiStatus, HelpArticleSummary } from '../api/contracts';
+import { api } from '../api/runtime';
+import { Button } from '../components';
+import { colors, radius, sizes, spacing, typography } from '../theme';
+import { useNow } from '../trading/hooks';
+import { Banner } from '../ui/kit';
+import { tapHaptic } from '../ui/motion';
+import { chatItems, isSending, ticketDraftFromChat } from './chatState';
+import type { ChatItem, PendingMessage } from './chatState';
+import { clock, Mono, MONO, TypingDots, useKeyboardVisible } from './terminal';
+import type { Chat } from './useChat';
+
+export interface ChatHero {
+  readonly eyebrow: string;
+  readonly title: string;
+  readonly text: string;
+  readonly scope: readonly string[];
+  readonly suggestionsLabel: string;
+  readonly suggestions: readonly string[];
+}
+
+interface Props {
+  readonly product: AiProduct;
+  readonly chat: Chat;
+  readonly status: AiStatus;
+  readonly hero: ChatHero;
+  readonly disclaimer: string;
+  /** Text to put into the composer once (e.g. «What does this error mean?» from another screen). */
+  readonly draft?: string | undefined;
+  readonly onOpenArticle?: (id: string) => void;
+  /** Support only: hand the question to a person (opens a ticket draft). */
+  readonly onEscalate?: (draft: { subject: string; message: string }) => void;
+}
+
+/** The accent rule of each speaker: lime = Assistant, ice white = Support, amber = help-center fallback. */
+const ruleColor = (product: AiProduct, message: AiMessageView): string =>
+  message.source === 'fallback' ? colors.warning : product === 'assistant' ? colors.accent : colors.textPrimary;
+
+export function ChatThread({ product, chat, status, hero, disclaimer, draft, onOpenArticle, onEscalate }: Props) {
+  const [text, setText] = useState(draft ?? '');
+  useEffect(() => {
+    if (draft !== undefined && draft !== '') setText(draft);
+  }, [draft]);
+  // A question put in by another screen or by a link: say so until the user sends or edits it.
+  // A link can carry any text; the user reads it first, and nothing is sent without a tap.
+  const prefilled = draft !== undefined && draft !== '' && text === draft;
+  const items = useMemo(() => chatItems(chat.state), [chat.state]);
+  const sending = isSending(chat.state);
+  const insets = useSafeAreaInsets();
+  const keyboard = useKeyboardVisible();
+  const max = status.limits.maxInputChars;
+  const length = [...text].length;
+  const canSend = text.trim() !== '' && !sending && length <= max;
+  const submit = (value: string) => {
+    if (value.trim() === '' || sending) return;
+    chat.send(value);
+    setText('');
+  };
+
+  const renderItem = ({ item }: { item: ChatItem }) => {
+    if (item.kind === 'typing') return <TypingRow product={product} startedAt={item.startedAt} />;
+    if (item.kind === 'pending') return <QuestionRow pending={item.pending} chat={chat} />;
+    if (item.message.role === 'user') return <QuestionRow message={item.message} chat={chat} />;
+    const message = item.message;
+    const escalate =
+      product === 'support' && message.escalate && onEscalate !== undefined && item.question !== null
+        ? () => onEscalate(ticketDraftFromChat(item.question ?? '', message.content, chat.state.conversationId, message.articles[0]?.title ?? null))
+        : undefined;
+    return <AnswerCard product={product} message={message} onOpenArticle={onOpenArticle} onEscalate={escalate} />;
+  };
+
+  return (
+    <View style={styles.root}>
+      {chat.notice !== null ? (
+        <View style={styles.notice}>
+          <Banner tone="warning" title={chat.notice} />
+        </View>
+      ) : null}
+      {items.length === 0 ? (
+        <ScrollView contentContainerStyle={styles.heroWrap} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
+          <Hero hero={hero} disabled={sending} onPick={submit} />
+        </ScrollView>
+      ) : (
+        <FlatList
+          inverted
+          data={items}
+          keyExtractor={(item) => item.key}
+          renderItem={renderItem}
+          contentContainerStyle={styles.list}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+        />
+      )}
+      {product === 'support' && onOpenArticle !== undefined ? <LikelyArticles text={text} onOpen={onOpenArticle} /> : null}
+      {prefilled ? (
+        <View style={styles.prefilled} accessibilityRole="alert">
+          <MaterialIcons name="info-outline" size={16} color={colors.textSecondary} />
+          <Text style={[typography.caption, styles.prefilledText]}>
+            Вопрос подставлен автоматически. Прочитайте его перед отправкой. Не вводите пароли, коды и сид-фразы — AI их не спрашивает.
+          </Text>
+        </View>
+      ) : null}
+      <View style={[styles.composer, { paddingBottom: keyboard ? spacing.sm : Math.max(insets.bottom, spacing.sm) }]}>
+        <View style={styles.inputShell}>
+          <TextInput
+            accessibilityLabel="Сообщение"
+            value={text}
+            onChangeText={setText}
+            placeholder={product === 'assistant' ? 'Спросите о рынке или функциях VeltriX…' : 'Опишите, что случилось…'}
+            placeholderTextColor={colors.textTertiary}
+            multiline
+            maxLength={max}
+            style={styles.input}
+            textAlignVertical="top"
+          />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Отправить"
+            accessibilityState={{ disabled: !canSend, busy: sending }}
+            disabled={!canSend}
+            onPress={() => submit(text)}
+            hitSlop={6}
+            style={({ pressed }) => [styles.send, !canSend && styles.sendOff, pressed && canSend && styles.sendPressed]}
+          >
+            <MaterialIcons name="arrow-upward" size={22} color={canSend ? colors.textOnAccent : colors.textDisabled} />
+          </Pressable>
+        </View>
+        <Text style={styles.meta} numberOfLines={2}>
+          {length > max * 0.8 ? `${length}/${max} · ` : ''}
+          {disclaimer}
+        </Text>
+      </View>
+    </View>
+  );
+}
+
+function Hero({ hero, disabled, onPick }: { hero: ChatHero; disabled: boolean; onPick: (text: string) => void }) {
+  return (
+    <View style={styles.hero}>
+      <Mono color={colors.accent}>{hero.eyebrow}</Mono>
+      <Text accessibilityRole="header" style={[typography.display, styles.heroTitle]}>
+        {hero.title}
+      </Text>
+      <Text style={[typography.body, styles.secondary]}>{hero.text}</Text>
+      <View style={styles.scopeRow}>
+        {hero.scope.map((item) => (
+          <View key={item} style={styles.scope}>
+            <Mono color={colors.textSecondary}>{item}</Mono>
+          </View>
+        ))}
+      </View>
+      <Mono style={styles.suggestionsLabel}>{hero.suggestionsLabel}</Mono>
+      {hero.suggestions.map((suggestion, i) => (
+        <Pressable
+          key={suggestion}
+          accessibilityRole="button"
+          accessibilityLabel={suggestion}
+          disabled={disabled}
+          onPress={() => onPick(suggestion)}
+          style={({ pressed }) => [styles.suggestion, pressed && styles.pressed]}
+        >
+          <Text style={styles.suggestionIndex}>{String(i + 1).padStart(2, '0')}</Text>
+          <Text style={[typography.bodyStrong, styles.suggestionText]}>{suggestion}</Text>
+          <MaterialIcons name="north-east" size={18} color={colors.textTertiary} />
+        </Pressable>
+      ))}
+    </View>
+  );
+}
+
+function QuestionRow({ message, pending, chat }: { message?: AiMessageView; pending?: PendingMessage; chat: Chat }) {
+  const failed = pending?.status === 'failed';
+  const label = pending === undefined ? `ВЫ · ${clock(message?.createdAt ?? Date.now())}` : failed ? 'НЕ ОТПРАВЛЕНО' : 'ОТПРАВЛЕНО · ЖДЁМ ОТВЕТ';
+  const error = pending?.error ?? null;
+  return (
+    <View style={styles.question}>
+      <Mono color={failed ? colors.negative : colors.textTertiary} style={styles.questionLabel}>
+        {label}
+      </Mono>
+      <View style={[styles.questionBox, failed && styles.questionFailed]}>
+        <Text selectable style={[typography.body, styles.primary]}>
+          {message?.content ?? pending?.text}
+        </Text>
+      </View>
+      {failed && pending !== undefined ? (
+        <View style={styles.failed}>
+          <Text style={[typography.caption, styles.failedText]}>{error?.message ?? 'Сообщение не отправлено.'}</Text>
+          <View style={styles.failedActions}>
+            {error?.retryable !== false ? <SmallAction label="Повторить" icon="refresh" onPress={() => chat.retry(pending.localId)} /> : null}
+            {error?.newDialog === true ? <SmallAction label="Новый диалог" icon="add" onPress={chat.startNew} /> : null}
+            <SmallAction label="Удалить" icon="close" onPress={() => chat.discard(pending.localId)} />
+          </View>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function SmallAction({ label, icon, onPress }: { label: string; icon: keyof typeof MaterialIcons.glyphMap; onPress: () => void }) {
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} hitSlop={8} style={({ pressed }) => [styles.smallAction, pressed && styles.pressed]}>
+      <MaterialIcons name={icon} size={16} color={colors.textPrimary} />
+      <Text style={[typography.caption, styles.primary]}>{label}</Text>
+    </Pressable>
+  );
+}
+
+function AnswerCard({ product, message, onOpenArticle, onEscalate }: { product: AiProduct; message: AiMessageView; onOpenArticle?: ((id: string) => void) | undefined; onEscalate?: (() => void) | undefined }) {
+  const fallback = message.source === 'fallback';
+  const who = fallback ? 'СПРАВОЧНЫЙ ЦЕНТР' : product === 'assistant' ? 'VELTRIX AI' : 'AI SUPPORT';
+  return (
+    <View style={styles.answer}>
+      <View style={[styles.rule, { backgroundColor: ruleColor(product, message) }]} />
+      <View style={styles.answerBody}>
+        <View style={styles.answerHead}>
+          <Mono color={fallback ? colors.warning : colors.textSecondary}>{who}</Mono>
+          <Mono>{clock(message.createdAt)}</Mono>
+        </View>
+        {fallback ? <Text style={[typography.caption, styles.fallbackNote]}>Справочный центр · AI не ответил</Text> : null}
+        <Text selectable style={[typography.body, styles.primary]}>
+          {message.content}
+        </Text>
+        {message.articles.length > 0 ? (
+          <View style={styles.refs}>
+            <Mono>Справка</Mono>
+            {message.articles.map((article) => (
+              <Pressable
+                key={article.id}
+                accessibilityRole={onOpenArticle !== undefined ? 'button' : undefined}
+                accessibilityLabel={`Статья: ${article.title}`}
+                disabled={onOpenArticle === undefined}
+                onPress={() => onOpenArticle?.(article.id)}
+                style={({ pressed }) => [styles.ref, pressed && styles.pressed]}
+              >
+                <MaterialIcons name="article" size={14} color={colors.textSecondary} />
+                <Text numberOfLines={1} style={[typography.caption, styles.refText]}>
+                  {article.title}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        ) : null}
+        {onEscalate !== undefined ? <Button label="Создать обращение в поддержку" variant="secondary" compact onPress={onEscalate} style={styles.escalate} /> : null}
+        <FeedbackRow message={message} />
+      </View>
+    </View>
+  );
+}
+
+/**
+ * 👍/👎 under an answer: a quality signal for the operator (GET /v1/ops/ai → feedback). Optimistic:
+ * the choice shows at once and is rolled back with a short note if the server did not save it.
+ * Tapping the chosen one again clears it.
+ */
+function FeedbackRow({ message }: { message: AiMessageView }) {
+  const [value, setValue] = useState<AiFeedback | null>(message.feedback ?? null);
+  const [note, setNote] = useState<string | null>(null);
+  const choose = (next: AiFeedback) => {
+    const previous = value;
+    const target = previous === next ? null : next;
+    setValue(target);
+    setNote(null);
+    api.rateAiMessage(message.id, target ?? 'none').catch(() => {
+      setValue(previous);
+      setNote('Оценка не сохранилась — нет связи');
+    });
+  };
+  const button = (kind: AiFeedback, icon: 'thumb-up' | 'thumb-down', outline: 'thumb-up-off-alt' | 'thumb-down-off-alt', label: string) => (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ selected: value === kind }}
+      onPressIn={() => tapHaptic('light')}
+      onPress={() => choose(kind)}
+      hitSlop={8}
+      style={({ pressed }) => [styles.rate, pressed && styles.pressed]}
+    >
+      <MaterialIcons name={value === kind ? icon : outline} size={18} color={value === kind ? colors.textPrimary : colors.textTertiary} />
+    </Pressable>
+  );
+  return (
+    <View style={styles.rateRow}>
+      {button('up', 'thumb-up', 'thumb-up-off-alt', 'Полезный ответ')}
+      {button('down', 'thumb-down', 'thumb-down-off-alt', 'Бесполезный или неверный ответ')}
+      {note !== null ? <Text style={[typography.caption, styles.rateNote]}>{note}</Text> : value !== null ? <Text style={[typography.caption, styles.rateNote]}>Спасибо, учтём</Text> : null}
+    </View>
+  );
+}
+
+function TypingRow({ product, startedAt }: { product: AiProduct; startedAt: number }) {
+  const now = useNow(1_000);
+  const seconds = Math.max(0, Math.floor((now - startedAt) / 1_000));
+  return (
+    <View style={styles.answer} accessibilityLiveRegion="polite">
+      <View style={[styles.rule, { backgroundColor: product === 'assistant' ? colors.accent : colors.textPrimary }]} />
+      <View style={styles.answerBody}>
+        <View style={styles.answerHead}>
+          <Mono color={colors.textSecondary}>{product === 'assistant' ? 'VELTRIX AI · ГОТОВИТ ОТВЕТ' : 'AI SUPPORT · ГОТОВИТ ОТВЕТ'}</Mono>
+          <Mono>{`${seconds} с`}</Mono>
+        </View>
+        <TypingDots color={product === 'assistant' ? colors.accent : colors.textPrimary} />
+        {seconds >= 12 ? (
+          <Text style={[typography.caption, styles.secondary]}>Развёрнутые ответы готовятся до 30 секунд. Ответ сохранится в диалоге, даже если свернуть приложение.</Text>
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
+/** Support: while the user describes a problem, the matching help articles appear above the input. */
+function LikelyArticles({ text, onOpen }: { text: string; onOpen: (id: string) => void }) {
+  const [matches, setMatches] = useState<HelpArticleSummary[]>([]);
+  const query = text.trim();
+  useEffect(() => {
+    if (query.length < 12) {
+      setMatches([]);
+      return;
+    }
+    let alive = true;
+    const timer = setTimeout(() => {
+      api
+        .articles(query.slice(0, 200))
+        .then((found) => {
+          if (alive) setMatches(found.slice(0, 2));
+        })
+        .catch(() => {
+          if (alive) setMatches([]);
+        });
+    }, 450);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [query]);
+  if (matches.length === 0) return null;
+  return (
+    <View style={styles.likely}>
+      <Mono style={styles.likelyLabel}>Похоже на</Mono>
+      <ScrollView horizontal style={styles.likelyList} showsHorizontalScrollIndicator={false} contentContainerStyle={styles.likelyRow} keyboardShouldPersistTaps="handled">
+        {matches.map((m) => (
+          <Pressable key={m.id} accessibilityRole="button" accessibilityLabel={`Статья: ${m.title}`} onPress={() => onOpen(m.id)} style={({ pressed }) => [styles.ref, pressed && styles.pressed]}>
+            <MaterialIcons name="article" size={14} color={colors.textSecondary} />
+            <Text numberOfLines={1} style={[typography.caption, styles.refText]}>
+              {m.title}
+            </Text>
+          </Pressable>
+        ))}
+      </ScrollView>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: { flex: 1 },
+  primary: { color: colors.textPrimary },
+  secondary: { color: colors.textSecondary },
+  pressed: { opacity: 0.72 },
+  notice: { paddingHorizontal: sizes.screenPadding, paddingTop: spacing.sm },
+  heroWrap: { padding: sizes.screenPadding, paddingBottom: spacing.xl, flexGrow: 1, justifyContent: 'flex-end' },
+  hero: { gap: spacing.md },
+  heroTitle: { color: colors.textPrimary },
+  scopeRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs },
+  scope: { borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm, paddingHorizontal: spacing.sm, paddingVertical: spacing.xs },
+  suggestionsLabel: { marginTop: spacing.md },
+  suggestion: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    minHeight: sizes.touchTarget + 8,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.md,
+    borderRadius: radius.md,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  suggestionIndex: { fontFamily: MONO, fontSize: 12, color: colors.accent, letterSpacing: 0.5 },
+  suggestionText: { flex: 1, color: colors.textPrimary },
+  list: { paddingHorizontal: sizes.screenPadding, paddingVertical: spacing.md, gap: spacing.md },
+  question: { alignSelf: 'flex-end', maxWidth: '88%', alignItems: 'flex-end', gap: spacing.xs },
+  questionLabel: { marginRight: spacing.xs },
+  questionBox: {
+    backgroundColor: colors.surfaceHigh,
+    borderRadius: radius.md,
+    borderTopRightRadius: radius.sm / 2,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+  },
+  questionFailed: { borderColor: colors.negative },
+  failed: { alignItems: 'flex-end', gap: spacing.xs },
+  failedText: { color: colors.negative, textAlign: 'right' },
+  failedActions: { flexDirection: 'row', gap: spacing.sm, flexWrap: 'wrap', justifyContent: 'flex-end' },
+  smallAction: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    minHeight: 36,
+    paddingHorizontal: spacing.md,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    backgroundColor: colors.surface,
+  },
+  answer: { flexDirection: 'row', backgroundColor: colors.surface, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, overflow: 'hidden' },
+  rule: { width: 3 },
+  answerBody: { flex: 1, padding: spacing.md, gap: spacing.sm },
+  answerHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing.sm },
+  fallbackNote: { color: colors.warning },
+  refs: { gap: spacing.xs, marginTop: spacing.xs },
+  ref: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    alignSelf: 'flex-start',
+    maxWidth: '100%',
+    minHeight: 32,
+    paddingHorizontal: spacing.sm,
+    borderRadius: radius.sm,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surfaceSunken,
+  },
+  refText: { color: colors.textSecondary, flexShrink: 1 },
+  escalate: { alignSelf: 'flex-start', marginTop: spacing.xs },
+  prefilled: { flexDirection: 'row', gap: spacing.sm, alignItems: 'flex-start', paddingHorizontal: spacing.lg, paddingVertical: spacing.sm, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
+  prefilledText: { flex: 1, color: colors.textSecondary },
+  rateRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, marginTop: spacing.xs },
+  rate: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+  rateNote: { color: colors.textTertiary, marginLeft: spacing.xs },
+  likely: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingHorizontal: sizes.screenPadding, paddingTop: spacing.sm },
+  likelyLabel: { flexShrink: 0 },
+  likelyList: { flex: 1 },
+  likelyRow: { gap: spacing.xs },
+  composer: {
+    paddingHorizontal: sizes.screenPadding,
+    paddingTop: spacing.sm,
+    gap: spacing.xs,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border,
+    backgroundColor: colors.background,
+  },
+  inputShell: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: spacing.sm,
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingLeft: spacing.md,
+    paddingRight: spacing.xs,
+    paddingVertical: spacing.xs,
+  },
+  input: { flex: 1, minHeight: 40, maxHeight: 132, paddingTop: spacing.sm, paddingBottom: spacing.sm, color: colors.textPrimary, fontSize: 15, lineHeight: 21 },
+  send: { width: 44, height: 44, borderRadius: radius.md, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' },
+  sendOff: { backgroundColor: colors.surfaceHigh },
+  sendPressed: { backgroundColor: colors.accentPressed },
+  meta: { fontFamily: MONO, fontSize: 11, lineHeight: 14, letterSpacing: 0.3, color: colors.textTertiary },
+});

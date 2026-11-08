@@ -1,0 +1,504 @@
+/**
+ * Typed client for the VeltriX 1.0 API. One implementation for the whole app; every screen goes
+ * through it. No React Native imports: tested in Node against the real backend
+ * (backend/tests/mobile-client.test.ts).
+ *
+ * Error model: everything that can fail throws ApiError with a stable `code` (server codes plus
+ * NETWORK / TIMEOUT / BAD_RESPONSE / NOT_CONFIGURED); `describeError` turns it into Russian text
+ * for the screen. A 401 UNAUTHORIZED on a signed-in call clears the stored session and calls
+ * `onSessionExpired`, so the app returns to the sign-in screen instead of failing silently.
+ */
+import type {
+  AiConversation,
+  AiConversationDetail,
+  AiFeedback,
+  AiProduct,
+  AiReply,
+  AiStatus,
+  ApiErrorBody,
+  ApiErrorCode,
+  AuthResult,
+  CreateAlertRequest,
+  DemoAccount,
+  DemoBalance,
+  DemoLedgerEntry,
+  DemoOrder,
+  DemoPortfolio,
+  DemoTrade,
+  EmailVerificationView,
+  HelpArticle,
+  HelpArticleSummary,
+  MeView,
+  NotificationList,
+  OrderBookView,
+  CandleInterval,
+  MarketCandles,
+  MarketTicker24h,
+  MarketTrades,
+  Page,
+  PlaceOrderRequest,
+  PlaceOrderResponse,
+  PortfolioHistory,
+  PriceAlertView,
+  PublicConfig,
+  SupportStatus,
+  SupportTicket,
+  TicketCategory,
+  UpdateAlertRequest,
+  UserSettings,
+  WatchlistImportResult,
+  WatchlistView,
+  UserView,
+  VeltrixQuote,
+} from './contracts';
+
+export type ClientErrorCode = ApiErrorCode | 'NETWORK' | 'TIMEOUT' | 'BAD_RESPONSE' | 'NOT_CONFIGURED';
+
+export class ApiError extends Error {
+  readonly code: ClientErrorCode;
+  /** HTTP status, 0 when the server was not reached. */
+  readonly status: number;
+  readonly details: Record<string, unknown> | undefined;
+
+  constructor(code: ClientErrorCode, message: string, status: number, details?: Record<string, unknown>) {
+    super(message);
+    this.name = 'ApiError';
+    this.code = code;
+    this.status = status;
+    this.details = details;
+  }
+
+  /** The server was not reached at all (offline, DNS, timeout): show the offline state. */
+  get isOffline(): boolean {
+    return this.code === 'NETWORK' || this.code === 'TIMEOUT';
+  }
+}
+
+/** Where the session token lives. In the app: the device's secure storage. */
+export interface TokenStore {
+  load(): Promise<string | null>;
+  save(token: string): Promise<void>;
+  clear(): Promise<void>;
+}
+
+export function createMemoryTokenStore(initial: string | null = null): TokenStore {
+  let token = initial;
+  return {
+    load: async () => token,
+    save: async (value) => {
+      token = value;
+    },
+    clear: async () => {
+      token = null;
+    },
+  };
+}
+
+export interface VeltrixApiOptions {
+  /** e.g. https://api.example.com (no trailing "/"); null = not configured. */
+  readonly baseUrl: string | null;
+  readonly tokens: TokenStore;
+  readonly timeoutMs?: number;
+  readonly fetchImpl?: typeof fetch;
+  readonly onSessionExpired?: () => void;
+  /** Sent as X-VeltriX-Client, shown in the list of sessions. */
+  readonly clientName?: string;
+}
+
+/** Idempotency key for an order: a retry after a lost answer can never execute twice. */
+export function newClientOrderId(now: number = Date.now(), random: () => number = Math.random): string {
+  const part = () => Math.floor(random() * 0xffffffff).toString(36).padStart(7, '0');
+  return `vx-${now.toString(36)}-${part()}${part()}`;
+}
+
+const MESSAGES: Partial<Record<ClientErrorCode, string>> = {
+  NETWORK: 'Нет связи с сервером VeltriX. Проверьте интернет.',
+  TIMEOUT: 'Сервер VeltriX не ответил вовремя. Попробуйте ещё раз.',
+  BAD_RESPONSE: 'Сервер прислал непонятный ответ.',
+  NOT_CONFIGURED: 'Адрес сервера VeltriX не задан (EXPO_PUBLIC_VELTRIX_API_URL).',
+  RATE_LIMITED: 'Слишком много запросов. Подождите немного.',
+  MARKET_DATA_UNAVAILABLE: 'Рыночные данные сейчас недоступны — заявка не принята.',
+  QUOTE_UNAVAILABLE: 'Котировка сейчас недоступна.',
+  UPSTREAM_UNAVAILABLE: 'Источник рыночных данных временно недоступен.',
+  UNAUTHORIZED: 'Сеанс завершён. Войдите снова.',
+  IDEMPOTENCY_CONFLICT: 'Эта заявка уже была отправлена с другими параметрами.',
+  AI_UNAVAILABLE: 'AI сейчас недоступен.',
+  EMAIL_NOT_VERIFIED: 'Подтвердите почту, чтобы пользоваться AI.',
+  INTERNAL_ERROR: 'Ошибка на сервере. Попробуйте позже.',
+};
+
+/** Human-readable text for the screen. Server messages for validation errors are already Russian or precise. */
+export function describeError(error: unknown): string {
+  if (error instanceof ApiError) return MESSAGES[error.code] ?? error.message;
+  return 'Что-то пошло не так. Попробуйте ещё раз.';
+}
+
+function isErrorBody(value: unknown): value is ApiErrorBody {
+  if (typeof value !== 'object' || value === null) return false;
+  const record = value as { ok?: unknown; error?: unknown };
+  return record.ok === false && typeof record.error === 'object' && record.error !== null;
+}
+
+type Method = 'GET' | 'POST' | 'PATCH' | 'DELETE';
+
+interface CallOptions {
+  readonly body?: unknown;
+  /** Default true: send the session token. */
+  readonly auth?: boolean;
+  readonly signal?: AbortSignal;
+  /** Overrides the client timeout for one call (AI answers may take longer). */
+  readonly timeoutMs?: number;
+}
+
+export interface ListQuery {
+  readonly limit?: number;
+  readonly before?: string | null;
+  readonly symbol?: string | null;
+}
+
+function query(params: Record<string, string | number | boolean | null | undefined>): string {
+  const parts = Object.entries(params)
+    .filter(([, value]) => value !== undefined && value !== null && value !== '')
+    .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`);
+  return parts.length === 0 ? '' : `?${parts.join('&')}`;
+}
+
+export class VeltrixApi {
+  private readonly options: VeltrixApiOptions;
+  private readonly fetchImpl: typeof fetch;
+  private token: string | null | undefined = undefined;
+
+  constructor(options: VeltrixApiOptions) {
+    this.options = options;
+    this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
+  }
+
+  get configured(): boolean {
+    return this.options.baseUrl !== null;
+  }
+
+  async hasSession(): Promise<boolean> {
+    return (await this.currentToken()) !== null;
+  }
+
+  // ------------------------------------------------------------ accounts
+
+  async register(email: string, password: string, displayName?: string): Promise<AuthResult> {
+    const result = await this.call<AuthResult>('POST', '/v1/auth/register', { auth: false, body: { email, password, ...(displayName ? { displayName } : {}) } });
+    await this.storeToken(result.session.token);
+    return result;
+  }
+
+  async login(email: string, password: string): Promise<AuthResult> {
+    const result = await this.call<AuthResult>('POST', '/v1/auth/login', { auth: false, body: { email, password } });
+    await this.storeToken(result.session.token);
+    return result;
+  }
+
+  /** Always forgets the local session, even if the server can not be reached. */
+  async logout(): Promise<void> {
+    try {
+      if (await this.hasSession()) await this.call('POST', '/v1/auth/logout');
+    } finally {
+      await this.storeToken(null);
+    }
+  }
+
+  async logoutAll(): Promise<number> {
+    try {
+      return (await this.call<{ revokedSessions: number }>('POST', '/v1/auth/logout-all')).revokedSessions;
+    } finally {
+      await this.storeToken(null);
+    }
+  }
+
+  me(): Promise<MeView> {
+    return this.call<MeView>('GET', '/v1/me');
+  }
+
+  async updateProfile(displayName: string): Promise<UserView> {
+    return (await this.call<{ user: UserView }>('PATCH', '/v1/me', { body: { displayName } })).user;
+  }
+
+  async updateSettings(patch: Partial<UserSettings>): Promise<UserSettings> {
+    return (await this.call<{ settings: UserSettings }>('PATCH', '/v1/me/settings', { body: patch })).settings;
+  }
+
+  async changePassword(currentPassword: string, newPassword: string): Promise<void> {
+    await this.call('POST', '/v1/me/password', { body: { currentPassword, newPassword } });
+  }
+
+  async deleteAccount(password: string): Promise<void> {
+    await this.call('POST', '/v1/me/delete', { body: { password } });
+    await this.storeToken(null);
+  }
+
+  // ------------------------------------------------------------ market (public)
+
+  config(): Promise<PublicConfig> {
+    return this.call<PublicConfig>('GET', '/v1/config', { auth: false });
+  }
+
+  quotes(): Promise<{ quotes: { symbol: string; quote: VeltrixQuote | null; unavailable: { reason: string; market: string } | null }[]; serverTime: number }> {
+    return this.call('GET', '/v1/market/quotes', { auth: false });
+  }
+
+  /** 24h statistics of the pair at the exchange (Phase 5 M3). Public. */
+  ticker(symbol: string): Promise<MarketTicker24h> {
+    return this.call<MarketTicker24h>('GET', `/v1/market/ticker${query({ symbol })}`, { auth: false });
+  }
+
+  /** Latest public trades at the exchange (never DEMO orders). Public. */
+  marketTrades(symbol: string): Promise<MarketTrades> {
+    return this.call<MarketTrades>('GET', `/v1/market/trades${query({ symbol })}`, { auth: false });
+  }
+
+  /** Exchange candles (raw Bybit prices, no VeltriX spread). Public. */
+  candles(symbol: string, interval: CandleInterval): Promise<MarketCandles> {
+    return this.call<MarketCandles>('GET', `/v1/market/candles${query({ symbol, interval })}`, { auth: false });
+  }
+
+  orderBook(symbol: string, depth: number): Promise<OrderBookView> {
+    return this.call<OrderBookView>('GET', `/v1/market/orderbook${query({ symbol, depth })}`, { auth: false });
+  }
+
+  // ------------------------------------------------------------ DEMO trading
+
+  account(): Promise<DemoAccount> {
+    return this.call<DemoAccount>('GET', '/v1/demo/account');
+  }
+
+  resetAccount(): Promise<DemoAccount> {
+    return this.call<DemoAccount>('POST', '/v1/demo/account/reset');
+  }
+
+  placeOrder(order: PlaceOrderRequest): Promise<PlaceOrderResponse> {
+    return this.call<PlaceOrderResponse>('POST', '/v1/demo/orders', { body: { type: 'MARKET', ...order } });
+  }
+
+  /** Open DEMO limit orders, oldest first (Phase 5). */
+  openOrders(symbol?: string): Promise<Page<DemoOrder>> {
+    return this.call<Page<DemoOrder>>('GET', `/v1/demo/orders${query({ open: 'true', symbol })}`);
+  }
+
+  /** Cancels an open limit order; the reservation comes back. Cancelling twice is safe. */
+  cancelOrder(orderId: string): Promise<{ order: DemoOrder; balances: DemoBalance[] }> {
+    return this.call('POST', `/v1/demo/orders/${encodeURIComponent(orderId)}/cancel`);
+  }
+
+  orders(q: ListQuery = {}): Promise<Page<DemoOrder>> {
+    return this.call<Page<DemoOrder>>('GET', `/v1/demo/orders${query({ limit: q.limit, before: q.before, symbol: q.symbol })}`);
+  }
+
+  async order(orderId: string): Promise<DemoOrder> {
+    return (await this.call<{ order: DemoOrder }>('GET', `/v1/demo/orders/${encodeURIComponent(orderId)}`)).order;
+  }
+
+  trades(q: ListQuery = {}): Promise<Page<DemoTrade>> {
+    return this.call<Page<DemoTrade>>('GET', `/v1/demo/trades${query({ limit: q.limit, before: q.before, symbol: q.symbol })}`);
+  }
+
+  ledger(q: ListQuery = {}): Promise<Page<DemoLedgerEntry>> {
+    return this.call<Page<DemoLedgerEntry>>('GET', `/v1/demo/ledger${query({ limit: q.limit, before: q.before })}`);
+  }
+
+  /** Phase 4: value of the DEMO account by day; days without a complete snapshot are gaps. */
+  portfolioHistory(days: 7 | 30 | 90): Promise<PortfolioHistory> {
+    return this.call<PortfolioHistory>('GET', `/v1/portfolio/history${query({ days })}`);
+  }
+
+  portfolio(): Promise<DemoPortfolio> {
+    return this.call<DemoPortfolio>('GET', '/v1/portfolio');
+  }
+
+  // ------------------------------------------------------------ notifications and alerts
+
+  notifications(q: { limit?: number; before?: string | null; unreadOnly?: boolean } = {}): Promise<NotificationList> {
+    return this.call<NotificationList>('GET', `/v1/notifications${query({ limit: q.limit, before: q.before, unreadOnly: q.unreadOnly === true ? 'true' : undefined })}`);
+  }
+
+  markRead(ids: readonly string[] | 'all'): Promise<{ marked: number; unreadCount: number }> {
+    return this.call('POST', '/v1/notifications/read', { body: ids === 'all' ? { all: true } : { ids } });
+  }
+
+  // ------------------------------------------------------------ favourites (watchlist)
+
+  watchlist(): Promise<WatchlistView> {
+    return this.call<WatchlistView>('GET', '/v1/watchlist');
+  }
+
+  addToWatchlist(coinId: string): Promise<WatchlistView> {
+    return this.call<WatchlistView>('POST', '/v1/watchlist', { body: { coinId } });
+  }
+
+  removeFromWatchlist(coinId: string): Promise<WatchlistView> {
+    return this.call<WatchlistView>('DELETE', `/v1/watchlist/${encodeURIComponent(coinId)}`);
+  }
+
+  importWatchlist(coinIds: readonly string[]): Promise<WatchlistImportResult> {
+    return this.call<WatchlistImportResult>('POST', '/v1/watchlist/import', { body: { coinIds } });
+  }
+
+  alerts(): Promise<{ alerts: PriceAlertView[]; maxAlerts: number; checkIntervalMs: number }> {
+    return this.call('GET', '/v1/alerts');
+  }
+
+  async createAlert(alert: CreateAlertRequest): Promise<PriceAlertView> {
+    return (await this.call<{ alert: PriceAlertView }>('POST', '/v1/alerts', { body: alert })).alert;
+  }
+
+  async updateAlert(id: string, patch: UpdateAlertRequest): Promise<PriceAlertView> {
+    return (await this.call<{ alert: PriceAlertView }>('PATCH', `/v1/alerts/${encodeURIComponent(id)}`, { body: patch })).alert;
+  }
+
+  async deleteAlert(id: string): Promise<void> {
+    await this.call('DELETE', `/v1/alerts/${encodeURIComponent(id)}`);
+  }
+
+  importAlerts(alerts: readonly CreateAlertRequest[]): Promise<{ imported: number; skipped: number }> {
+    return this.call('POST', '/v1/alerts/import', { body: { alerts } });
+  }
+
+  // ------------------------------------------------------------ AI and support
+
+  // ------------------------------------------------------------ e-mail verification
+
+  emailStatus(): Promise<EmailVerificationView> {
+    return this.call<EmailVerificationView>('GET', '/v1/auth/email');
+  }
+
+  verifyEmail(code: string): Promise<EmailVerificationView> {
+    return this.call<EmailVerificationView>('POST', '/v1/auth/email/verify', { body: { code } });
+  }
+
+  resendEmailCode(): Promise<EmailVerificationView> {
+    return this.call<EmailVerificationView>('POST', '/v1/auth/email/resend', { body: {} });
+  }
+
+  aiStatus(): Promise<AiStatus> {
+    return this.call<AiStatus>('GET', '/v1/ai/status');
+  }
+
+  async conversations(product: AiProduct): Promise<AiConversation[]> {
+    return (await this.call<{ conversations: AiConversation[] }>('GET', `/v1/ai/conversations${query({ product })}`)).conversations;
+  }
+
+  async createConversation(product: AiProduct): Promise<AiConversation> {
+    return (await this.call<{ conversation: AiConversation }>('POST', '/v1/ai/conversations', { body: { product } })).conversation;
+  }
+
+  async conversation(id: string): Promise<AiConversationDetail> {
+    return (await this.call<{ conversation: AiConversationDetail }>('GET', `/v1/ai/conversations/${encodeURIComponent(id)}`)).conversation;
+  }
+
+  async deleteConversation(id: string): Promise<void> {
+    await this.call('DELETE', `/v1/ai/conversations/${encodeURIComponent(id)}`);
+  }
+
+  /** Phase 4: 👍/👎 on an AI answer; `none` clears it. */
+  rateAiMessage(messageId: string, rating: AiFeedback | 'none'): Promise<{ messageId: string; feedback: AiFeedback | null }> {
+    return this.call('POST', `/v1/ai/messages/${encodeURIComponent(messageId)}/feedback`, { body: { rating } });
+  }
+
+  async deleteAllConversations(product: AiProduct): Promise<number> {
+    return (await this.call<{ deleted: number }>('DELETE', `/v1/ai/conversations${query({ product })}`)).deleted;
+  }
+
+  /**
+   * The server waits for the AI up to AI_TIMEOUT_MS (at most 120 s) and then answers from the help
+   * center. Retrying with the same `clientMessageId` never asks the AI twice (`replayed: true`).
+   */
+  sendMessage(conversationId: string, text: string, clientMessageId?: string): Promise<AiReply> {
+    return this.call<AiReply>('POST', `/v1/ai/conversations/${encodeURIComponent(conversationId)}/messages`, {
+      body: clientMessageId === undefined ? { text } : { text, clientMessageId },
+      timeoutMs: 130_000,
+    });
+  }
+
+  supportStatus(): Promise<SupportStatus> {
+    return this.call<SupportStatus>('GET', '/v1/support/status');
+  }
+
+  async articles(q: string): Promise<HelpArticleSummary[]> {
+    return (await this.call<{ articles: HelpArticleSummary[] }>('GET', `/v1/support/articles${query({ q })}`, { auth: false })).articles;
+  }
+
+  async article(id: string): Promise<HelpArticle> {
+    return (await this.call<{ article: HelpArticle }>('GET', `/v1/support/articles/${encodeURIComponent(id)}`, { auth: false })).article;
+  }
+
+  async tickets(): Promise<SupportTicket[]> {
+    return (await this.call<{ tickets: SupportTicket[] }>('GET', '/v1/support/tickets')).tickets;
+  }
+
+  async createTicket(ticket: { category: TicketCategory; subject: string; message: string }): Promise<SupportTicket> {
+    return (await this.call<{ ticket: SupportTicket }>('POST', '/v1/support/tickets', { body: ticket })).ticket;
+  }
+
+  // ------------------------------------------------------------ transport
+
+  private async currentToken(): Promise<string | null> {
+    if (this.token === undefined) this.token = await this.options.tokens.load();
+    return this.token;
+  }
+
+  private async storeToken(token: string | null): Promise<void> {
+    this.token = token;
+    if (token === null) await this.options.tokens.clear();
+    else await this.options.tokens.save(token);
+  }
+
+  private async call<T>(method: Method, path: string, options: CallOptions = {}): Promise<T> {
+    const base = this.options.baseUrl;
+    if (base === null) throw new ApiError('NOT_CONFIGURED', MESSAGES.NOT_CONFIGURED ?? 'Not configured', 0);
+    const auth = options.auth ?? true;
+    const headers: Record<string, string> = { accept: 'application/json' };
+    if (this.options.clientName) headers['x-veltrix-client'] = this.options.clientName;
+    if (options.body !== undefined) headers['content-type'] = 'application/json';
+    let token: string | null = null;
+    if (auth) {
+      token = await this.currentToken();
+      if (token === null) throw new ApiError('UNAUTHORIZED', MESSAGES.UNAUTHORIZED ?? 'Unauthorized', 401);
+      headers.authorization = `Bearer ${token}`;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? this.options.timeoutMs ?? 15_000);
+    const onAbort = () => controller.abort();
+    options.signal?.addEventListener('abort', onAbort);
+    let response: Response;
+    try {
+      response = await this.fetchImpl(`${base}${path}`, {
+        method,
+        headers,
+        signal: controller.signal,
+        ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+      });
+    } catch {
+      if (options.signal?.aborted) throw new ApiError('NETWORK', 'Request cancelled', 0);
+      throw controller.signal.aborted ? new ApiError('TIMEOUT', MESSAGES.TIMEOUT ?? 'Timeout', 0) : new ApiError('NETWORK', MESSAGES.NETWORK ?? 'Network error', 0);
+    } finally {
+      clearTimeout(timer);
+      options.signal?.removeEventListener('abort', onAbort);
+    }
+    let body: unknown;
+    try {
+      const text = await response.text();
+      body = text === '' ? null : JSON.parse(text);
+    } catch {
+      throw new ApiError('BAD_RESPONSE', MESSAGES.BAD_RESPONSE ?? 'Bad response', response.status);
+    }
+    if (!response.ok) {
+      if (isErrorBody(body)) {
+        const error = new ApiError(body.error.code, body.error.message, response.status, body.error.details);
+        if (auth && response.status === 401 && body.error.code === 'UNAUTHORIZED' && token !== null && token === this.token) {
+          await this.storeToken(null);
+          this.options.onSessionExpired?.();
+        }
+        throw error;
+      }
+      throw new ApiError('BAD_RESPONSE', `HTTP ${response.status}`, response.status);
+    }
+    if (typeof body !== 'object' || body === null || (body as { ok?: unknown }).ok !== true) throw new ApiError('BAD_RESPONSE', MESSAGES.BAD_RESPONSE ?? 'Bad response', response.status);
+    return (body as { data: T }).data;
+  }
+}

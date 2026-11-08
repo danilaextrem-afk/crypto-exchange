@@ -1,0 +1,22 @@
+import { useRouter } from 'expo-router';
+
+import { ProfileScreen } from '../../src/account/AccountScreens';
+import { Screen } from '../../src/components';
+
+export default function ProfileRoute() {
+  const router = useRouter();
+  return (
+    <Screen>
+      <ProfileScreen
+        nav={{
+          openSettings: () => router.push('/settings'),
+          openNotifications: () => router.push('/notifications'),
+          openAssistant: () => router.push('/assistant'),
+          openSupport: () => router.push('/support'),
+          openHistory: () => router.push('/history'),
+          openAlerts: () => router.push('/price-alerts'),
+        }}
+      />
+    </Screen>
+  );
+}

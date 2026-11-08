@@ -1,0 +1,243 @@
+import { useState } from 'react';
+import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+
+import * as SecureStore from 'expo-secure-store';
+
+import { ApiError, describeError } from '../api/client';
+import { backend, SERVER_ADDRESS_KEY, serverAddressProblem } from '../api/config';
+import { Button } from '../components';
+import { brand, colors, radius, spacing, typography } from '../theme';
+import { formatDecimal } from '../trading/format';
+import { Banner, TextField } from '../ui/kit';
+import { useAuth } from './AuthProvider';
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+/** Client-side check mirroring the server rules (the server checks again). */
+export function passwordHint(password: string, email: string): string | null {
+  if ([...password].length < 8) return 'Не короче 8 символов';
+  if (!/\p{L}/u.test(password) || !/\p{N}/u.test(password)) return 'Нужны хотя бы одна буква и одна цифра';
+  if (password.trim().toLowerCase() === email.trim().toLowerCase()) return 'Пароль не должен совпадать с почтой';
+  return null;
+}
+
+function Wordmark() {
+  return (
+    <View style={styles.wordmark} accessibilityRole="header" accessibilityLabel={brand.name}>
+      <View style={styles.mark}>
+        <Text style={styles.markText}>VX</Text>
+      </View>
+      <Text style={styles.brand}>
+        Veltri<Text style={{ color: colors.accent }}>X</Text>
+      </Text>
+    </View>
+  );
+}
+
+/**
+ * Server address typed in the app, so the same APK works with any VeltriX server (no rebuild).
+ * Saved in secure storage and read at start-up, so it takes effect after the app is reopened.
+ */
+function ServerAddressForm({ onClose }: { onClose?: () => void }) {
+  const [value, setValue] = useState(backend?.apiUrl ?? '');
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  const save = () => {
+    const problem = serverAddressProblem(value, __DEV__);
+    setError(problem);
+    if (problem !== null) return;
+    try {
+      SecureStore.setItem(SERVER_ADDRESS_KEY, value.trim().replace(/\/+$/, ''));
+      setSaved(true);
+    } catch {
+      setError('Не удалось сохранить адрес на устройстве');
+    }
+  };
+  return (
+    <View style={styles.server}>
+      <TextField
+        label="Адрес сервера VeltriX"
+        value={value}
+        onChangeText={(text) => {
+          setValue(text);
+          setSaved(false);
+        }}
+        autoCapitalize="none"
+        autoCorrect={false}
+        keyboardType="url"
+        placeholder="https://api.example.com"
+        error={error}
+        hint="Адрес выдаёт тот, кто запустил сервер VeltriX. Ключей и паролей здесь нет."
+      />
+      {saved ? <Banner tone="info" title="Адрес сохранён" message="Закройте приложение полностью и откройте снова — оно подключится к этому серверу." /> : null}
+      <Button label="Сохранить адрес" variant="secondary" onPress={save} />
+      {onClose !== undefined ? <Button label="Отмена" variant="secondary" onPress={onClose} /> : null}
+    </View>
+  );
+}
+
+/** First launch. */
+export function WelcomeScreen({ onRegister, onLogin, notice }: { onRegister: () => void; onLogin: () => void; notice?: string | null }) {
+  const { configured, config } = useAuth();
+  const [editServer, setEditServer] = useState(false);
+  const initial = config === null ? 'Виртуальные' : `${formatDecimal(config.demo.initialQuoteBalance, 2)} виртуальных ${config.quoteAsset}`;
+  const points = [
+    ['01', 'Живые котировки', 'Стакан Bybit и рынок CoinGecko через сервер VeltriX — с индикатором свежести.'],
+    ['02', 'Демо-торговля', `${initial}, комиссии, частичное исполнение, история и P&L. Реальных денег нет.`],
+    ['03', 'Оповещения и AI', 'Ценовые сигналы с сервера, центр уведомлений, ассистент и поддержка.'],
+  ] as const;
+  return (
+    <ScrollView contentContainerStyle={styles.welcome}>
+      <Wordmark />
+      <Text style={[typography.hero, styles.title]}>
+        Финансы{'\n'}будущего.{'\n'}
+        <Text style={{ color: colors.textTertiary }}>Без риска.</Text>
+      </Text>
+      <View style={styles.points}>
+        {points.map(([n, title, text]) => (
+          <View key={n} style={styles.point}>
+            <Text style={[typography.mono, { color: colors.accent }]}>{n}</Text>
+            <View style={styles.flex}>
+              <Text style={[typography.heading, styles.text]}>{title}</Text>
+              <Text style={[typography.caption, styles.muted]}>{text}</Text>
+            </View>
+          </View>
+        ))}
+      </View>
+      {notice ? <Banner tone="warning" title={notice} /> : null}
+      {!configured ? <Banner tone="warning" title="Сервер не указан" message="Приложению нужен сервер VeltriX: он хранит демо-счета и получает цены с биржи. Введите его адрес." /> : null}
+      {!configured || editServer ? <ServerAddressForm onClose={configured ? () => setEditServer(false) : undefined} /> : null}
+      <View style={styles.actions}>
+        <Button label="Создать аккаунт" onPress={onRegister} disabled={!configured} />
+        <Button label="У меня есть аккаунт" variant="secondary" onPress={onLogin} disabled={!configured} />
+      </View>
+      {configured && !editServer ? (
+        <Pressable accessibilityRole="button" onPress={() => setEditServer(true)} hitSlop={10} style={styles.serverLink}>
+          <Text style={[typography.caption, styles.muted]}>Сервер: {backend?.apiUrl} · изменить</Text>
+        </Pressable>
+      ) : null}
+      <Text style={[typography.caption, styles.legal]}>VeltriX — демонстрационная платформа. Это не инвестиционная рекомендация; сделки виртуальные.</Text>
+    </ScrollView>
+  );
+}
+
+function Form({ title, subtitle, children, onBack }: { title: string; subtitle: string; children: React.ReactNode; onBack: () => void }) {
+  return (
+    <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <ScrollView contentContainerStyle={styles.form} keyboardShouldPersistTaps="handled">
+        <Pressable accessibilityRole="button" accessibilityLabel="Назад" onPress={onBack} hitSlop={10} style={styles.back}>
+          <Text style={[typography.label, styles.muted]}>← Назад</Text>
+        </Pressable>
+        <Wordmark />
+        <Text accessibilityRole="header" style={[typography.display, styles.text, styles.formTitle]}>
+          {title}
+        </Text>
+        <Text style={[typography.body, styles.muted, styles.formSubtitle]}>{subtitle}</Text>
+        {children}
+      </ScrollView>
+    </KeyboardAvoidingView>
+  );
+}
+
+export function LoginScreen({ onBack, onRegister }: { onBack: () => void; onRegister: () => void }) {
+  const { signIn } = useAuth();
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [touched, setTouched] = useState(false);
+  const emailError = touched && !EMAIL_RE.test(email.trim()) ? 'Введите адрес почты' : null;
+
+  const submit = async () => {
+    setTouched(true);
+    if (!EMAIL_RE.test(email.trim()) || password === '') return;
+    setBusy(true);
+    setError(null);
+    try {
+      await signIn(email.trim(), password);
+    } catch (e) {
+      setError(describeError(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Form title="Вход" subtitle="С возвращением. Демо-счёт и история ждут вас." onBack={onBack}>
+      {error !== null ? <View style={styles.gap}><Banner tone="error" title={error} /></View> : null}
+      <TextField label="Почта" value={email} onChangeText={setEmail} autoCapitalize="none" autoComplete="email" keyboardType="email-address" textContentType="emailAddress" error={emailError} />
+      <TextField label="Пароль" value={password} onChangeText={setPassword} secure autoComplete="password" textContentType="password" error={touched && password === '' ? 'Введите пароль' : null} onSubmitEditing={() => void submit()} />
+      <Button label="Войти" onPress={() => void submit()} loading={busy} />
+      <Pressable accessibilityRole="button" onPress={onRegister} style={styles.switch} hitSlop={8}>
+        <Text style={[typography.caption, styles.muted]}>
+          Нет аккаунта? <Text style={{ color: colors.accent }}>Создать</Text>
+        </Text>
+      </Pressable>
+    </Form>
+  );
+}
+
+export function RegisterScreen({ onBack, onLogin }: { onBack: () => void; onLogin: () => void }) {
+  const { signUp, config } = useAuth();
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<ApiError | null>(null);
+  const [touched, setTouched] = useState(false);
+  const emailError = touched && !EMAIL_RE.test(email.trim()) ? 'Введите корректный адрес почты' : error?.code === 'EMAIL_TAKEN' ? error.message : null;
+  const hint = passwordHint(password, email);
+
+  const submit = async () => {
+    setTouched(true);
+    if (!EMAIL_RE.test(email.trim()) || hint !== null) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await signUp(email.trim(), password, name.trim() === '' ? undefined : name.trim());
+    } catch (e) {
+      setError(e instanceof ApiError ? e : new ApiError('BAD_RESPONSE', describeError(e), 0));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Form title="Аккаунт" subtitle={config === null ? 'На демо-счёт сразу зачислятся виртуальные средства.' : `На демо-счёт сразу зачислятся ${formatDecimal(config.demo.initialQuoteBalance, 2)} виртуальных ${config.quoteAsset}.`} onBack={onBack}>
+      {error !== null && error.code !== 'EMAIL_TAKEN' ? <View style={styles.gap}><Banner tone="error" title={describeError(error)} /></View> : null}
+      <TextField label="Имя (необязательно)" value={name} onChangeText={setName} maxLength={40} autoComplete="name" />
+      <TextField label="Почта" value={email} onChangeText={setEmail} autoCapitalize="none" autoComplete="email" keyboardType="email-address" textContentType="emailAddress" error={emailError} />
+      <TextField label="Пароль" value={password} onChangeText={setPassword} secure autoComplete="new-password" textContentType="newPassword" error={touched ? hint : null} hint="8+ символов, буква и цифра. Храним только стойкий хэш." />
+      <Button label="Создать аккаунт" onPress={() => void submit()} loading={busy} />
+      <Pressable accessibilityRole="button" onPress={onLogin} style={styles.switch} hitSlop={8}>
+        <Text style={[typography.caption, styles.muted]}>
+          Уже есть аккаунт? <Text style={{ color: colors.accent }}>Войти</Text>
+        </Text>
+      </Pressable>
+    </Form>
+  );
+}
+
+const styles = StyleSheet.create({
+  server: { gap: spacing.sm, marginTop: spacing.md },
+  serverLink: { minHeight: 44, justifyContent: 'center', alignItems: 'center' },
+  flex: { flex: 1 },
+  text: { color: colors.textPrimary },
+  muted: { color: colors.textSecondary },
+  welcome: { flexGrow: 1, padding: spacing.xl, paddingTop: spacing.xxl, gap: spacing.xl, justifyContent: 'space-between' },
+  wordmark: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  mark: { width: 34, height: 34, borderRadius: radius.md, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' },
+  markText: { fontSize: 13, fontWeight: '900', color: colors.textOnAccent, letterSpacing: -0.5 },
+  brand: { fontSize: 22, fontWeight: '800', color: colors.textPrimary, letterSpacing: -0.6 },
+  title: { color: colors.textPrimary },
+  points: { gap: spacing.lg, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border, paddingTop: spacing.xl },
+  point: { flexDirection: 'row', gap: spacing.lg },
+  actions: { gap: spacing.sm },
+  legal: { color: colors.textTertiary, textAlign: 'center' },
+  form: { flexGrow: 1, padding: spacing.xl, paddingTop: spacing.lg },
+  back: { alignSelf: 'flex-start', marginBottom: spacing.xl },
+  formTitle: { marginTop: spacing.xxl },
+  formSubtitle: { marginTop: spacing.sm, marginBottom: spacing.xl },
+  gap: { marginBottom: spacing.lg },
+  switch: { alignSelf: 'center', marginTop: spacing.xl, padding: spacing.sm },
+});

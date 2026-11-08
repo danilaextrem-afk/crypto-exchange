@@ -1,0 +1,302 @@
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import { ReactNode, useEffect, useRef, useState } from 'react';
+import { Animated, Pressable, StyleProp, StyleSheet, Switch, Text, TextInput, TextInputProps, View, ViewStyle } from 'react-native';
+
+import { colors, numeric, radius, sizes, spacing, typography } from '../theme';
+import { useReduceMotion } from './motion';
+
+/**
+ * Future Finance UI kit: the small set of building blocks every 1.0 screen is made of.
+ * Cards are hairline-bordered graphite panels; labels are uppercase "terminal" captions.
+ */
+
+export function Card({ children, style, accent = false }: { children: ReactNode; style?: StyleProp<ViewStyle>; accent?: boolean }) {
+  return <View style={[styles.card, accent && styles.cardAccent, style]}>{children}</View>;
+}
+
+/** Section caption with the lime tick: "▍ ПОЗИЦИИ". */
+export function SectionLabel({ children, right }: { children: string; right?: ReactNode }) {
+  return (
+    <View style={styles.sectionRow}>
+      <View style={styles.tick} />
+      <Text style={[typography.label, styles.sectionText]}>{children}</Text>
+      {right ? <View style={styles.sectionRight}>{right}</View> : null}
+    </View>
+  );
+}
+
+/** Pulsing lime dot for live data; amber when stale, coral when offline. */
+export function LiveDot({ state }: { state: 'live' | 'stale' | 'offline' }) {
+  const pulse = useRef(new Animated.Value(1)).current;
+  const reduceMotion = useReduceMotion();
+  useEffect(() => {
+    if (state !== 'live' || reduceMotion) {
+      pulse.setValue(1);
+      return;
+    }
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulse, { toValue: 0.35, duration: 700, useNativeDriver: true }),
+        Animated.timing(pulse, { toValue: 1, duration: 700, useNativeDriver: true }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [pulse, state, reduceMotion]);
+  const color = state === 'live' ? colors.accent : state === 'stale' ? colors.warning : colors.negative;
+  return <Animated.View style={[styles.dot, { backgroundColor: color, opacity: pulse }]} />;
+}
+
+/** Freshness indicator: dot + text ("LIVE", "Данные устарели", "Нет связи"). */
+export function Freshness({ state, label }: { state: 'live' | 'stale' | 'offline'; label: string }) {
+  return (
+    <View style={styles.freshness} accessibilityLabel={label}>
+      <LiveDot state={state} />
+      <Text style={[typography.label, { color: state === 'live' ? colors.accent : state === 'stale' ? colors.warning : colors.negative }]}>{label}</Text>
+    </View>
+  );
+}
+
+/**
+ * Big number with the fraction dimmed: "60 060" + ".51". `text` is already formatted
+ * (e.g. "60 060.51"); the part after the decimal separator is dimmed.
+ */
+export function Amount({ text, suffix, size = 'display', tone = 'default', hidden = false }: { text: string; suffix?: string; size?: 'hero' | 'display' | 'title' | 'heading'; tone?: 'default' | 'positive' | 'negative'; hidden?: boolean }) {
+  const variant = typography[size];
+  const color = tone === 'positive' ? colors.positive : tone === 'negative' ? colors.negative : colors.textPrimary;
+  if (hidden) {
+    return <Text style={[variant, numeric, { color: colors.textTertiary }]} accessibilityLabel="Сумма скрыта">••••••</Text>;
+  }
+  const separator = Math.max(text.lastIndexOf('.'), text.lastIndexOf(','));
+  const whole = separator === -1 ? text : text.slice(0, separator);
+  const fraction = separator === -1 ? '' : text.slice(separator);
+  return (
+    <Text style={[variant, numeric, { color }]} numberOfLines={1} adjustsFontSizeToFit>
+      {whole}
+      {fraction !== '' ? <Text style={{ color: tone === 'default' ? colors.textTertiary : color, opacity: tone === 'default' ? 1 : 0.7 }}>{fraction}</Text> : null}
+      {suffix ? <Text style={[typography.heading, { color: colors.textSecondary }]}>{` ${suffix}`}</Text> : null}
+    </Text>
+  );
+}
+
+export function Pill({ label, tone = 'neutral' }: { label: string; tone?: 'neutral' | 'positive' | 'negative' | 'warning' | 'accent' | 'info' }) {
+  const map = {
+    neutral: [colors.surfaceHigh, colors.textSecondary],
+    positive: [colors.positiveMuted, colors.positive],
+    negative: [colors.negativeMuted, colors.negative],
+    warning: [colors.warningMuted, colors.warning],
+    accent: [colors.accentMuted, colors.accent],
+    info: [colors.infoMuted, colors.info],
+  } as const;
+  const [bg, fg] = map[tone];
+  return (
+    <View style={[styles.pill, { backgroundColor: bg }]}>
+      <Text style={[typography.label, { color: fg }]}>{label}</Text>
+    </View>
+  );
+}
+
+export function Segmented<T extends string>({ options, value, onChange, accessibilityLabel }: { options: readonly { value: T; label: string }[]; value: T; onChange: (value: T) => void; accessibilityLabel?: string }) {
+  return (
+    <View style={styles.segmented} accessibilityRole="tablist" accessibilityLabel={accessibilityLabel}>
+      {options.map((option) => {
+        const active = option.value === value;
+        return (
+          <Pressable
+            key={option.value}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: active }}
+            onPress={() => onChange(option.value)}
+            hitSlop={{ top: 2, bottom: 2 }}
+            style={[styles.segment, active && styles.segmentActive]}
+          >
+            <Text style={[typography.caption, styles.segmentText, { color: active ? colors.textPrimary : colors.textSecondary }]}>{option.label}</Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
+interface FieldProps extends Omit<TextInputProps, 'style'> {
+  label: string;
+  error?: string | null;
+  hint?: string;
+  secure?: boolean;
+}
+
+export function TextField({ label, error, hint, secure = false, ...input }: FieldProps) {
+  const [focused, setFocused] = useState(false);
+  const [visible, setVisible] = useState(false);
+  return (
+    <View style={styles.field}>
+      <Text style={[typography.label, styles.fieldLabel]}>{label}</Text>
+      <View style={[styles.inputWrap, focused && styles.inputFocused, error ? styles.inputError : null]}>
+        <TextInput
+          placeholderTextColor={colors.textTertiary}
+          selectionColor={colors.accent}
+          {...input}
+          secureTextEntry={secure && !visible}
+          accessibilityLabel={label}
+          onFocus={(event) => {
+            setFocused(true);
+            input.onFocus?.(event);
+          }}
+          onBlur={(event) => {
+            setFocused(false);
+            input.onBlur?.(event);
+          }}
+          style={[typography.body, styles.input]}
+        />
+        {secure ? (
+          <Pressable accessibilityRole="button" accessibilityLabel={visible ? 'Скрыть пароль' : 'Показать пароль'} onPress={() => setVisible((v) => !v)} hitSlop={10}>
+            <MaterialIcons name={visible ? 'visibility-off' : 'visibility'} size={20} color={colors.textTertiary} />
+          </Pressable>
+        ) : null}
+      </View>
+      {error ? <Text style={[typography.caption, styles.fieldError]}>{error}</Text> : hint ? <Text style={[typography.caption, styles.fieldHint]}>{hint}</Text> : null}
+    </View>
+  );
+}
+
+export function ListRow({ icon, title, subtitle, right, onPress, danger = false }: { icon?: keyof typeof MaterialIcons.glyphMap; title: string; subtitle?: string; right?: ReactNode; onPress?: () => void; danger?: boolean }) {
+  const content = (
+    <>
+      {icon ? (
+        <View style={[styles.rowIcon, danger && { backgroundColor: colors.negativeMuted }]}>
+          <MaterialIcons name={icon} size={18} color={danger ? colors.negative : colors.textPrimary} />
+        </View>
+      ) : null}
+      <View style={styles.rowText}>
+        <Text style={[typography.bodyStrong, { color: danger ? colors.negative : colors.textPrimary }]}>{title}</Text>
+        {subtitle ? <Text style={[typography.caption, { color: colors.textSecondary }]}>{subtitle}</Text> : null}
+      </View>
+      {right ?? (onPress ? <MaterialIcons name="chevron-right" size={20} color={colors.textTertiary} /> : null)}
+    </>
+  );
+  if (onPress === undefined) return <View style={styles.row}>{content}</View>;
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel={title} onPress={onPress} style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}>
+      {content}
+    </Pressable>
+  );
+}
+
+export function ToggleRow({ title, subtitle, value, onChange, disabled = false }: { title: string; subtitle?: string; value: boolean; onChange: (value: boolean) => void; disabled?: boolean }) {
+  return (
+    <View style={styles.row}>
+      <View style={styles.rowText}>
+        <Text style={[typography.bodyStrong, { color: colors.textPrimary }]}>{title}</Text>
+        {subtitle ? <Text style={[typography.caption, { color: colors.textSecondary }]}>{subtitle}</Text> : null}
+      </View>
+      <Switch
+        accessibilityLabel={title}
+        value={value}
+        disabled={disabled}
+        onValueChange={onChange}
+        trackColor={{ false: colors.surfaceHigh, true: colors.accent }}
+        thumbColor={value ? colors.textOnAccent : colors.textSecondary}
+      />
+    </View>
+  );
+}
+
+export function Divider() {
+  return <View style={styles.divider} />;
+}
+
+export function Banner({ tone, title, message, action }: { tone: 'info' | 'warning' | 'error' | 'demo'; title: string; message?: string; action?: { label: string; onPress: () => void } }) {
+  const map = {
+    info: [colors.infoMuted, colors.info, 'info-outline'],
+    warning: [colors.warningMuted, colors.warning, 'schedule'],
+    error: [colors.negativeMuted, colors.negative, 'error-outline'],
+    demo: [colors.accentMuted, colors.accent, 'info-outline'],
+  } as const;
+  const [bg, fg, icon] = map[tone];
+  return (
+    <View style={[styles.banner, { backgroundColor: bg }]} accessibilityRole={tone === 'error' ? 'alert' : undefined}>
+      <MaterialIcons name={icon} size={18} color={fg} />
+      <View style={styles.rowText}>
+        <Text style={[typography.bodyStrong, { color: fg }]}>{title}</Text>
+        {message ? <Text style={[typography.caption, { color: colors.textSecondary }]}>{message}</Text> : null}
+      </View>
+      {action ? (
+        <Pressable accessibilityRole="button" accessibilityLabel={action.label} onPress={action.onPress} hitSlop={8}>
+          <Text style={[typography.label, { color: fg }]}>{action.label}</Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
+export function KeyValue({ label, value, tone = 'default' }: { label: string; value: string; tone?: 'default' | 'positive' | 'negative' | 'muted' }) {
+  const color = tone === 'positive' ? colors.positive : tone === 'negative' ? colors.negative : tone === 'muted' ? colors.textSecondary : colors.textPrimary;
+  return (
+    <View style={styles.kv}>
+      <Text style={[typography.caption, { color: colors.textSecondary }]}>{label}</Text>
+      <Text style={[typography.bodyStrong, numeric, { color }]} numberOfLines={1}>
+        {value}
+      </Text>
+    </View>
+  );
+}
+
+/** Round icon button. `lg` matches the height of a regular Button, to sit next to one in a row. */
+export function IconButton({ icon, label, onPress, badge, size = 'md' }: { icon: keyof typeof MaterialIcons.glyphMap; label: string; onPress: () => void; badge?: number; size?: 'md' | 'lg' }) {
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} hitSlop={6} style={({ pressed }) => [styles.iconButton, size === 'lg' && styles.iconButtonLarge, pressed && styles.rowPressed]}>
+      <MaterialIcons name={icon} size={size === 'lg' ? 22 : 20} color={colors.textPrimary} />
+      {badge !== undefined && badge > 0 ? (
+        <View style={styles.badge}>
+          <Text style={styles.badgeText}>{badge > 99 ? '99+' : String(badge)}</Text>
+        </View>
+      ) : null}
+    </Pressable>
+  );
+}
+
+const styles = StyleSheet.create({
+  card: { backgroundColor: colors.surface, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.border, padding: spacing.lg },
+  cardAccent: { borderColor: colors.accentBorder },
+  sectionRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginTop: spacing.xl, marginBottom: spacing.md },
+  tick: { width: 3, height: 12, borderRadius: 2, backgroundColor: colors.accent },
+  sectionText: { color: colors.textSecondary },
+  sectionRight: { marginLeft: 'auto' },
+  dot: { width: 8, height: 8, borderRadius: 4 },
+  freshness: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
+  pill: { alignSelf: 'flex-start', borderRadius: radius.pill, paddingHorizontal: spacing.sm, paddingVertical: 3 },
+  segmented: { flexDirection: 'row', backgroundColor: colors.surface, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.border, padding: 3 },
+  segment: { flex: 1, minHeight: 40, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.sm },
+  // Selection is a raised neutral segment, as in iOS: lime stays the colour of the main action.
+  segmentActive: { backgroundColor: colors.surfaceHigh, borderWidth: 1, borderColor: colors.borderStrong },
+  segmentText: { fontWeight: '700' },
+  field: { marginBottom: spacing.lg },
+  fieldLabel: { color: colors.textSecondary, marginBottom: spacing.sm },
+  inputWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: sizes.inputHeight,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+    paddingHorizontal: spacing.lg,
+    gap: spacing.sm,
+  },
+  inputFocused: { borderColor: colors.accentBorder },
+  inputError: { borderColor: colors.negative },
+  input: { flex: 1, color: colors.textPrimary, paddingVertical: spacing.md },
+  fieldError: { color: colors.negative, marginTop: spacing.xs },
+  fieldHint: { color: colors.textTertiary, marginTop: spacing.xs },
+  row: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, minHeight: 56, paddingVertical: spacing.sm },
+  rowPressed: { opacity: 0.7 },
+  rowIcon: { width: 34, height: 34, borderRadius: radius.md, backgroundColor: colors.surfaceHigh, alignItems: 'center', justifyContent: 'center' },
+  rowText: { flex: 1, gap: 2 },
+  divider: { height: StyleSheet.hairlineWidth, backgroundColor: colors.border, marginVertical: spacing.xs },
+  banner: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, borderRadius: radius.md, padding: spacing.md },
+  kv: { flex: 1, gap: 2 },
+  iconButton: { width: 44, height: 44, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center' },
+  iconButtonLarge: { width: sizes.buttonHeight, height: sizes.buttonHeight },
+  badge: { position: 'absolute', top: -4, right: -4, minWidth: 20, height: 20, borderRadius: 10, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4 },
+  badgeText: { fontSize: 11, fontWeight: '800', color: colors.textOnAccent },
+});

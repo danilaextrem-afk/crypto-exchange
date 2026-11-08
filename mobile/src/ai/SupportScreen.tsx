@@ -1,0 +1,482 @@
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import { useEffect, useState } from 'react';
+import { KeyboardAvoidingView, Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+
+import { describeError } from '../api/client';
+import type { AiStatus, HelpArticle, HelpArticleSummary, SupportStatus, SupportTicket, TicketCategory } from '../api/contracts';
+import { api } from '../api/runtime';
+import { Button, EmptyState, LoadingState, ScreenHeader } from '../components';
+import { colors, radius, sizes, spacing, typography } from '../theme';
+import { formatDateTime } from '../trading/format';
+import { useRemote } from '../trading/hooks';
+import { Banner, Card, IconButton, Pill, SectionLabel, Segmented, TextField } from '../ui/kit';
+import { EmailVerificationCard } from '../auth/EmailVerification';
+import { stripFor } from './AssistantScreen';
+import { ChatThread } from './ChatThread';
+import type { ChatHero } from './ChatThread';
+import { ConversationsSheet } from './ConversationsSheet';
+import { Mono, TerminalStrip } from './terminal';
+import { useChat } from './useChat';
+
+const HERO: ChatHero = {
+  eyebrow: 'AI Support · помощь по приложению',
+  title: 'Что случилось?',
+  text: 'Опишите, что делали и что увидели — например, текст ошибки. AI Support предложит шаги по справке VeltriX, а если нужен человек — подготовит обращение в поддержку.',
+  scope: ['Ошибки и сбои', 'Аккаунт и вход', 'Демо-торговля'],
+  suggestionsLabel: 'Частые вопросы',
+  suggestions: ['Приложение пишет «Нет связи», что делать?', 'Почему заявку отклонили?', 'Не получается войти в аккаунт', 'Почему не приходят уведомления?'],
+};
+
+const CATEGORY_LABEL: Readonly<Record<string, string>> = { account: 'Аккаунт', trading: 'Торговля', market: 'Рынок', portfolio: 'Портфель', alerts: 'Оповещения', ai: 'AI' };
+const CATEGORY_ORDER = ['account', 'trading', 'market', 'portfolio', 'alerts', 'ai'];
+const TICKET_CATEGORY: Readonly<Record<string, TicketCategory>> = { account: 'account', trading: 'trading', market: 'market_data', portfolio: 'trading' };
+
+/** Problems people hit most often: one tap to the answer. */
+const COMMON: readonly { id: string; icon: keyof typeof MaterialIcons.glyphMap }[] = [
+  { id: 'connection-problems', icon: 'wifi-off' },
+  { id: 'errors-explained', icon: 'error-outline' },
+  { id: 'order-rejected', icon: 'block' },
+  { id: 'login-problems', icon: 'lock-outline' },
+  { id: 'notifications-help', icon: 'notifications-off' },
+  { id: 'ai-limits', icon: 'psychology' },
+];
+
+const TICKET_CATEGORIES: readonly { value: TicketCategory; label: string }[] = [
+  { value: 'account', label: 'Аккаунт' },
+  { value: 'trading', label: 'Торговля' },
+  { value: 'market_data', label: 'Данные' },
+  { value: 'bug', label: 'Ошибка' },
+  { value: 'other', label: 'Другое' },
+];
+
+export interface TicketDraft {
+  readonly subject: string;
+  readonly message: string;
+  readonly category?: TicketCategory;
+  /** Where the draft came from, shown above the form. */
+  readonly origin: string;
+}
+
+type SupportTab = 'help' | 'ai' | 'tickets';
+
+export function SupportScreen({ onBack, initialAsk, initialArticle }: { onBack: () => void; initialAsk?: string | undefined; initialArticle?: string | undefined }) {
+  const status = useRemote(async () => ({ support: await api.supportStatus(), ai: await api.aiStatus() }), []);
+  if (status.data === null) {
+    return (
+      <View style={styles.flex}>
+        <ScreenHeader title="Поддержка" onBack={onBack} />
+        {status.error !== null ? <EmptyState title="Не удалось связаться с сервером" message={describeError(status.error)} actionLabel="Повторить" onAction={() => void status.reload()} /> : <LoadingState />}
+      </View>
+    );
+  }
+  return <SupportDesk support={status.data.support} ai={status.data.ai} onBack={onBack} initialAsk={initialAsk} initialArticle={initialArticle} onReload={() => void status.reload()} />;
+}
+
+function SupportDesk({
+  support,
+  ai,
+  onBack,
+  initialAsk,
+  initialArticle,
+  onReload,
+}: {
+  support: SupportStatus;
+  ai: AiStatus;
+  onBack: () => void;
+  initialAsk?: string | undefined;
+  initialArticle?: string | undefined;
+  onReload: () => void;
+}) {
+  const aiOn = ai.support.available;
+  // AI works on the server, this account only has to confirm its e-mail: show the tab with the code form.
+  const needsEmail = ai.support.reason === 'EMAIL_NOT_VERIFIED';
+  const aiTab = aiOn || needsEmail;
+  const chat = useChat('support', ai.limits.usedRequests);
+  const [tab, setTab] = useState<SupportTab>(initialArticle !== undefined ? 'help' : initialAsk !== undefined && aiTab ? 'ai' : 'help');
+  const [articleId, setArticleId] = useState<string | null>(initialArticle ?? null);
+  const [query, setQuery] = useState(initialAsk !== undefined && !aiOn ? initialAsk.slice(0, 120) : '');
+  const [ask, setAsk] = useState<string | undefined>(aiOn ? initialAsk : undefined);
+  const [draft, setDraft] = useState<TicketDraft | null>(null);
+  const [sheet, setSheet] = useState(false);
+  const strip = aiOn
+    ? stripFor(ai, chat)
+    : needsEmail
+      ? { tone: 'idle' as const, cells: ['Подтвердите почту', 'AI Support'] }
+      : { tone: 'idle' as const, cells: ['Справка и обращения', 'AI Support не подключён'] };
+  const options: { value: SupportTab; label: string }[] = [{ value: 'help', label: 'Справка' }, ...(aiTab ? [{ value: 'ai' as const, label: 'AI Support' }] : []), { value: 'tickets', label: 'Обращения' }];
+
+  const openArticle = (id: string) => {
+    setArticleId(id);
+    setTab('help');
+  };
+  const toTicket = (next: TicketDraft) => {
+    setDraft(next);
+    setTab('tickets');
+  };
+
+  return (
+    <KeyboardAvoidingView style={styles.flex} behavior="padding">
+      <ScreenHeader
+        title="Поддержка"
+        onBack={onBack}
+        right={
+          tab === 'ai' ? (
+            <View style={styles.actions}>
+              <IconButton icon="history" label="Диалоги" onPress={() => setSheet(true)} />
+              <IconButton icon="add" label="Новый диалог" onPress={chat.startNew} />
+            </View>
+          ) : undefined
+        }
+      />
+      <TerminalStrip tone={strip.tone} cells={strip.cells} />
+      <View style={styles.tabs}>
+        <Segmented options={options} value={tab} onChange={(v) => setTab(v)} accessibilityLabel="Раздел поддержки" />
+      </View>
+      {tab === 'ai' && aiOn ? (
+        chat.loading ? (
+          <LoadingState message="Загружаем диалоги…" />
+        ) : chat.loadError !== null ? (
+          <EmptyState title="Не удалось загрузить диалоги" message={describeError(chat.loadError)} actionLabel="Повторить" onAction={chat.reload} />
+        ) : (
+          <ChatThread
+            product="support"
+            chat={chat}
+            status={ai}
+            hero={HERO}
+            draft={ask}
+            disclaimer="AI Support не просит пароли, коды и сид-фразы · ответы AI могут ошибаться"
+            onOpenArticle={openArticle}
+            onEscalate={(d) => toTicket({ ...d, category: 'other', origin: 'AI Support' })}
+          />
+        )
+      ) : (
+        <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+          {tab === 'ai' && needsEmail ? (
+            <EmailVerificationCard onVerified={onReload} />
+          ) : tab === 'help' ? (
+            <HelpCenter
+              query={query}
+              setQuery={setQuery}
+              articleId={articleId}
+              setArticleId={setArticleId}
+              aiOn={aiTab}
+              onAsk={(text) => {
+                setAsk(text);
+                setTab('ai');
+              }}
+              onTicket={toTicket}
+            />
+          ) : (
+            <Tickets status={support} draft={draft} />
+          )}
+        </ScrollView>
+      )}
+      <ConversationsSheet visible={sheet} onClose={() => setSheet(false)} chat={chat} title="AI Support" />
+    </KeyboardAvoidingView>
+  );
+}
+
+function HelpCenter({
+  query,
+  setQuery,
+  articleId,
+  setArticleId,
+  aiOn,
+  onAsk,
+  onTicket,
+}: {
+  query: string;
+  setQuery: (q: string) => void;
+  articleId: string | null;
+  setArticleId: (id: string | null) => void;
+  aiOn: boolean;
+  onAsk: (text: string) => void;
+  onTicket: (draft: TicketDraft) => void;
+}) {
+  const [category, setCategory] = useState('all');
+  const [results, setResults] = useState<HelpArticleSummary[] | null>(null);
+  const [all, setAll] = useState<HelpArticleSummary[]>([]);
+  const [article, setArticle] = useState<HelpArticle | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    const timer = setTimeout(() => {
+      api
+        .articles(query)
+        .then((found) => {
+          if (!alive) return;
+          setResults(found);
+          if (query === '') setAll(found);
+          setError(null);
+        })
+        .catch((e: unknown) => {
+          if (alive) setError(describeError(e));
+        });
+    }, 250);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [query]);
+
+  useEffect(() => {
+    setArticle(null);
+    if (articleId === null) return;
+    let alive = true;
+    api
+      .article(articleId)
+      .then((found) => {
+        if (alive) setArticle(found);
+      })
+      .catch((e: unknown) => {
+        if (alive) setError(describeError(e));
+      });
+    return () => {
+      alive = false;
+    };
+  }, [articleId]);
+
+  if (articleId !== null) {
+    return (
+      <View style={styles.gap}>
+        <Pressable accessibilityRole="button" onPress={() => setArticleId(null)} hitSlop={8} style={styles.backLink}>
+          <Text style={[typography.label, styles.accent]}>← К статьям</Text>
+        </Pressable>
+        {article === null ? (
+          error !== null ? <Banner tone="error" title={error} /> : <LoadingState />
+        ) : (
+          <>
+            <Card>
+              <Mono color={colors.accent}>{CATEGORY_LABEL[article.category] ?? 'Справка'}</Mono>
+              <Text accessibilityRole="header" style={[typography.heading, styles.primary, styles.articleTitle]}>
+                {article.title}
+              </Text>
+              <Text selectable style={[typography.body, styles.secondary]}>
+                {article.body}
+              </Text>
+            </Card>
+            <Card>
+              <Text style={[typography.bodyStrong, styles.primary]}>Не помогло?</Text>
+              <Text style={[typography.caption, styles.secondary, styles.gapBottom]}>
+                {aiOn ? 'Опишите ситуацию AI Support или передайте вопрос сотруднику поддержки.' : 'Передайте вопрос сотруднику поддержки.'}
+              </Text>
+              <View style={styles.gap}>
+                {aiOn ? <Button label="Спросить AI Support" onPress={() => onAsk(`Вопрос по статье «${article.title}»: `)} /> : null}
+                <Button
+                  label="Создать обращение"
+                  variant="secondary"
+                  onPress={() =>
+                    onTicket({
+                      subject: article.title.slice(0, 80),
+                      message: `Статья справки «${article.title}» не помогла.\n\nЧто случилось: `,
+                      category: TICKET_CATEGORY[article.category] ?? 'other',
+                      origin: 'справки',
+                    })
+                  }
+                />
+              </View>
+            </Card>
+          </>
+        )}
+      </View>
+    );
+  }
+
+  const byId = new Map(all.map((a) => [a.id, a]));
+  const common = COMMON.map((c) => ({ ...c, article: byId.get(c.id) })).filter((c) => c.article !== undefined);
+  const categories = CATEGORY_ORDER.filter((c) => all.some((a) => a.category === c));
+  const list = (results ?? []).filter((r) => category === 'all' || r.category === category);
+  return (
+    <View>
+      <TextField label="Поиск по справке" value={query} onChangeText={setQuery} placeholder="Например: комиссия, нет связи, пароль" returnKeyType="search" />
+      {error !== null ? <Banner tone="error" title={error} /> : null}
+      {query === '' && common.length > 0 ? (
+        <>
+          <SectionLabel>Частые проблемы</SectionLabel>
+          <View style={styles.commonGrid}>
+            {common.map((c) => (
+              <Pressable key={c.id} accessibilityRole="button" accessibilityLabel={c.article?.title} onPress={() => setArticleId(c.id)} style={({ pressed }) => [styles.common, pressed && styles.pressed]}>
+                <MaterialIcons name={c.icon} size={20} color={colors.accent} />
+                <Text style={[typography.bodyStrong, styles.primary]} numberOfLines={2}>
+                  {c.article?.title}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        </>
+      ) : null}
+      <SectionLabel>{query === '' ? 'Все статьи' : 'Найдено'}</SectionLabel>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
+        {['all', ...categories].map((c) => (
+          <Pressable key={c} accessibilityRole="button" accessibilityState={{ selected: category === c }} onPress={() => setCategory(c)} style={[styles.chip, category === c && styles.chipActive]}>
+            <Text style={[typography.caption, styles.chipText, category === c && styles.chipTextActive]}>{c === 'all' ? 'Все' : (CATEGORY_LABEL[c] ?? c)}</Text>
+          </Pressable>
+        ))}
+      </ScrollView>
+      {results === null ? <LoadingState message="Ищем…" /> : list.length === 0 ? <Text style={[typography.body, styles.secondary]}>Ничего не нашлось. Попробуйте другие слова{aiOn ? ', спросите AI Support' : ''} или создайте обращение.</Text> : null}
+      {list.map((r) => (
+        <Pressable key={r.id} accessibilityRole="button" accessibilityLabel={r.title} onPress={() => setArticleId(r.id)} style={({ pressed }) => [styles.article, pressed && styles.pressed]}>
+          <Mono>{CATEGORY_LABEL[r.category] ?? 'Справка'}</Mono>
+          <Text style={[typography.bodyStrong, styles.primary]}>{r.title}</Text>
+          <Text style={[typography.caption, styles.secondary]} numberOfLines={2}>
+            {r.excerpt}
+          </Text>
+        </Pressable>
+      ))}
+    </View>
+  );
+}
+
+const STATUS_VIEW: Readonly<Record<SupportTicket['status'], { label: string; tone: 'accent' | 'warning' | 'negative'; text: string }>> = {
+  forwarded: { label: 'Передано', tone: 'accent', text: 'Получено поддержкой. Ответ придёт на почту аккаунта.' },
+  pending: { label: 'Ожидает отправки', tone: 'warning', text: 'Сохранено на сервере. Канал поддержки сейчас не отвечает — отправим автоматически.' },
+  failed: { label: 'Не доставлено', tone: 'negative', text: 'Передать не удалось. Напишите нам на почту — так вопрос точно не потеряется.' },
+};
+
+function Tickets({ status, draft }: { status: SupportStatus; draft: TicketDraft | null }) {
+  const tickets = useRemote<SupportTicket[]>(() => api.tickets(), []);
+  const [category, setCategory] = useState<TicketCategory>(draft?.category ?? (draft !== null ? 'other' : 'trading'));
+  const [subject, setSubject] = useState(draft?.subject ?? '');
+  const [message, setMessage] = useState(draft?.message ?? '');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [sent, setSent] = useState<SupportTicket | null>(null);
+  const [open, setOpen] = useState<string | null>(null);
+  useEffect(() => {
+    if (draft === null) return;
+    setCategory(draft.category ?? 'other');
+    setSubject(draft.subject);
+    setMessage(draft.message);
+    setSent(null);
+  }, [draft]);
+  const valid = subject.trim().length >= 3 && message.trim().length >= 10;
+
+  if (!status.ticketsEnabled) {
+    return (
+      <Card>
+        <Text style={[typography.heading, styles.primary]}>Обращения в приложении пока не подключены</Text>
+        <Text style={[typography.body, styles.secondary, styles.articleTitle]}>
+          {status.email !== null ? 'Напишите нам на почту — ответим туда же.' : 'На этом сервере не настроен канал поддержки. Ответы на частые вопросы — в справке.'}
+        </Text>
+        {status.email !== null ? <Button label={`Написать на ${status.email}`} variant="secondary" onPress={() => void Linking.openURL(`mailto:${status.email}?subject=${encodeURIComponent('VeltriX: вопрос')}`)} /> : null}
+      </Card>
+    );
+  }
+  return (
+    <View>
+      <Card>
+        {sent !== null ? (
+          <View style={styles.gapBottom}>
+            <Banner tone="info" title={sent.status === 'forwarded' ? 'Обращение передано в поддержку' : 'Обращение сохранено, отправим при восстановлении связи'} message="Ответ придёт на почту аккаунта." />
+          </View>
+        ) : draft !== null && message === draft.message ? (
+          <View style={styles.gapBottom}>
+            <Banner tone="info" title={`Черновик из ${draft.origin}`} message="Проверьте и дополните текст перед отправкой. Пароли, коды и ключи не добавляйте." />
+          </View>
+        ) : null}
+        <Text style={[typography.label, styles.secondary, styles.gapBottom]}>Тема обращения</Text>
+        <View style={styles.categoryRow}>
+          {TICKET_CATEGORIES.map((c) => (
+            <Pressable key={c.value} accessibilityRole="button" accessibilityState={{ selected: category === c.value }} onPress={() => setCategory(c.value)} style={[styles.chip, category === c.value && styles.chipActive]}>
+              <Text style={[typography.caption, styles.chipText, category === c.value && styles.chipTextActive]}>{c.label}</Text>
+            </Pressable>
+          ))}
+        </View>
+        <TextField label="Кратко" value={subject} onChangeText={setSubject} maxLength={120} />
+        <TextField label="Что случилось" value={message} onChangeText={setMessage} maxLength={4000} multiline hint="Не пишите пароли, коды и данные карт — мы их никогда не спрашиваем." />
+        {error !== null ? (
+          <View style={styles.gapBottom}>
+            <Banner tone="error" title={error} />
+          </View>
+        ) : null}
+        <Button
+          label="Отправить"
+          disabled={!valid}
+          loading={busy}
+          onPress={() => {
+            setBusy(true);
+            setError(null);
+            api
+              .createTicket({ category, subject: subject.trim(), message: message.trim() })
+              .then((ticket) => {
+                setSent(ticket);
+                setSubject('');
+                setMessage('');
+                void tickets.reload();
+              })
+              .catch((e: unknown) => setError(describeError(e)))
+              .finally(() => setBusy(false));
+          }}
+        />
+      </Card>
+      {tickets.data !== null && tickets.data.length > 0 ? (
+        <>
+          <SectionLabel>Мои обращения</SectionLabel>
+          {tickets.data.map((t) => {
+            const view = STATUS_VIEW[t.status] ?? STATUS_VIEW.pending;
+            const expanded = open === t.id;
+            return (
+              <Pressable key={t.id} accessibilityRole="button" accessibilityState={{ expanded }} accessibilityLabel={`${t.subject}, ${view.label}`} onPress={() => setOpen(expanded ? null : t.id)}>
+                <Card style={styles.ticket}>
+                  <View style={styles.between}>
+                    <Text style={[typography.bodyStrong, styles.primary, styles.flexShrink]} numberOfLines={expanded ? undefined : 1}>
+                      {t.subject}
+                    </Text>
+                    <Pill label={view.label} tone={view.tone} />
+                  </View>
+                  <Text style={[typography.caption, styles.secondary]}>{view.text}</Text>
+                  <Mono>{`${formatDateTime(t.createdAt)} · ${t.id.slice(0, 12)}`}</Mono>
+                  {expanded ? (
+                    <Text selectable style={[typography.body, styles.secondary, styles.ticketText]}>
+                      {t.message}
+                    </Text>
+                  ) : null}
+                  {t.status === 'failed' && status.email !== null ? <Button label={`Написать на ${status.email}`} variant="secondary" compact onPress={() => void Linking.openURL(`mailto:${status.email}?subject=${encodeURIComponent(`VeltriX: ${t.subject}`)}`)} /> : null}
+                </Card>
+              </Pressable>
+            );
+          })}
+        </>
+      ) : null}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  flex: { flex: 1 },
+  flexShrink: { flexShrink: 1 },
+  actions: { flexDirection: 'row', gap: 4 },
+  tabs: { paddingHorizontal: sizes.screenPadding, paddingTop: spacing.md, paddingBottom: spacing.xs },
+  content: { padding: sizes.screenPadding, paddingBottom: spacing.xxl },
+  primary: { color: colors.textPrimary },
+  secondary: { color: colors.textSecondary },
+  accent: { color: colors.accent },
+  pressed: { opacity: 0.72 },
+  gap: { gap: spacing.sm },
+  gapBottom: { marginBottom: spacing.sm },
+  backLink: { minHeight: 36, justifyContent: 'center' },
+  articleTitle: { marginTop: spacing.xs, marginBottom: spacing.sm },
+  commonGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginBottom: spacing.sm },
+  common: {
+    flexGrow: 1,
+    flexBasis: '46%',
+    minHeight: 84,
+    gap: spacing.sm,
+    padding: spacing.md,
+    borderRadius: radius.md,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  chips: { gap: spacing.xs, paddingBottom: spacing.md },
+  chip: { minHeight: 36, justifyContent: 'center', paddingHorizontal: spacing.md, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface },
+  chipActive: { backgroundColor: colors.surfaceHigh, borderColor: colors.borderStrong },
+  chipText: { color: colors.textSecondary },
+  chipTextActive: { color: colors.textPrimary, fontWeight: '700' },
+  categoryRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.md },
+  article: { gap: 4, paddingVertical: spacing.md, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
+  ticket: { marginBottom: spacing.sm, gap: spacing.xs },
+  ticketText: { marginTop: spacing.xs },
+  between: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing.sm },
+});

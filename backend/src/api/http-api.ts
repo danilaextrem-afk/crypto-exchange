@@ -1,0 +1,883 @@
+import { randomUUID, timingSafeEqual } from 'node:crypto';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { AccountsService, AuthContext } from '../accounts/accounts-service.ts';
+import type { AiService } from '../ai/ai-service.ts';
+import { getArticle, searchArticles } from '../ai/help-center.ts';
+import type { SupportService } from '../ai/support-service.ts';
+import type { AuditLog } from '../security/audit-log.ts';
+import type { WatchlistService } from '../watchlist/watchlist-service.ts';
+import type { AlertInput, AlertsService } from '../alerts/alerts-service.ts';
+import type { Clock } from '../common/clock.ts';
+import { AppError, ErrorCodes, isAppError } from '../common/errors.ts';
+import type { Logger } from '../common/logger.ts';
+import { clientIp } from '../common/net.ts';
+import { RateLimiter } from '../common/rate-limiter.ts';
+import { badRequest, BodyReader, cursorParam, intParam } from '../common/validate.ts';
+import type { AppConfig } from '../config/config.ts';
+import type { AlertCondition, ApiErrorBody, TicketCategory, UserSettings } from '../contracts/api-types.ts';
+import type { DemoLedger } from '../demo-trading/demo-ledger.ts';
+import type { CoinGeckoGateway } from '../market-data/coingecko-gateway.ts';
+import type { MarketHub, PairRuntime } from '../market-data/market-hub.ts';
+import { CANDLE_INTERVALS } from '../market-data/candles.ts';
+import type { CandleService } from '../market-data/candles.ts';
+import type { MarketStatsService } from '../market-data/market-stats.ts';
+import type { CandleInterval } from '../contracts/api-types.ts';
+import type { NotificationsService } from '../notifications/notifications-service.ts';
+import type { PortfolioService } from '../portfolio/portfolio-service.ts';
+import { parsePlaceOrder } from './order-request.ts';
+import { toBookView, toPublicConfig, toQuoteView, toStatusView } from './presenters.ts';
+
+export interface HttpApiOptions {
+  readonly config: AppConfig;
+  readonly clock: Clock;
+  readonly logger: Logger;
+  readonly hub: MarketHub;
+  readonly accounts: AccountsService;
+  readonly ledger: DemoLedger;
+  readonly portfolio: PortfolioService;
+  readonly notifications: NotificationsService;
+  readonly alerts: AlertsService;
+  readonly gateway: CoinGeckoGateway;
+  readonly ai: AiService;
+  readonly support: SupportService;
+  /** Security trail; optional so that tests can build the API without it. */
+  readonly audit?: AuditLog;
+  /** Favourite coins on the server (Phase 4); optional so that older tests can build the API without it. */
+  readonly watchlist?: WatchlistService;
+  /** Exchange candles (Phase 5); optional so that older tests can build the API without it. */
+  readonly candles?: CandleService;
+  /** 24h statistics and recent public trades (Phase 5 M3); optional for older tests. */
+  readonly marketStats?: MarketStatsService;
+}
+
+interface Ctx {
+  readonly req: IncomingMessage;
+  readonly url: URL;
+  readonly ip: string;
+  readonly params: readonly string[];
+  /** Set for routes with `auth: true`. */
+  readonly auth: AuthContext;
+  body(): Promise<BodyReader>;
+}
+
+interface Result {
+  readonly status: number;
+  readonly body: unknown;
+  /** Already-serialized JSON (CoinGecko gateway passthrough). */
+  readonly raw?: string;
+  readonly headers?: Record<string, string>;
+}
+
+type Method = 'GET' | 'POST' | 'PATCH' | 'DELETE';
+
+interface Route {
+  readonly method: Method;
+  readonly pattern: RegExp;
+  readonly auth: boolean;
+  readonly handler: (ctx: Ctx) => Promise<Result> | Result;
+}
+
+const ORDER_ID_RE = /^demo_ord_[A-Za-z0-9-]{1,64}$/;
+const ID_RE = /^[a-z]{3}_[A-Za-z0-9-]{8,64}$/;
+const COIN_ID_RE = /^[a-z0-9][a-z0-9-]{0,99}$/;
+const SYMBOL_PARAM_RE = /^[A-Z0-9]{4,20}$/;
+const EMAIL_FIELD = { max: 254, hint: 'email must be an e-mail address' } as const;
+const PASSWORD_FIELD = { min: 1, max: 128, trim: false } as const;
+const SETTING_NAMES: ReadonlyArray<keyof UserSettings> = ['hideBalances', 'confirmOrders', 'notifyOrderFills', 'deviceNotifications'];
+const TICKET_CATEGORIES: readonly TicketCategory[] = ['account', 'trading', 'market_data', 'bug', 'other'];
+
+const BASE_HEADERS: Readonly<Record<string, string>> = {
+  'content-type': 'application/json; charset=utf-8',
+  'cache-control': 'no-store',
+  'x-content-type-options': 'nosniff',
+  'x-frame-options': 'DENY',
+  'referrer-policy': 'no-referrer',
+  'content-security-policy': "default-src 'none'; frame-ancestors 'none'",
+};
+
+async function readJson(req: IncomingMessage, limit: number): Promise<unknown> {
+  const contentType = String(req.headers['content-type'] ?? '').toLowerCase();
+  if (!contentType.startsWith('application/json')) {
+    throw new AppError(ErrorCodes.UNSUPPORTED_MEDIA_TYPE, 'Content-Type must be application/json', 415);
+  }
+  const declared = Number(req.headers['content-length'] ?? '0');
+  if (Number.isFinite(declared) && declared > limit) throw new AppError(ErrorCodes.PAYLOAD_TOO_LARGE, `Body exceeds ${limit} bytes`, 413);
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    const buffer = chunk as Buffer;
+    size += buffer.length;
+    if (size > limit) throw new AppError(ErrorCodes.PAYLOAD_TOO_LARGE, `Body exceeds ${limit} bytes`, 413);
+    chunks.push(buffer);
+  }
+  const text = Buffer.concat(chunks).toString('utf8');
+  if (text.trim() === '') throw badRequest('Body is empty');
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw badRequest('Body is not valid JSON');
+  }
+}
+
+function alertInput(reader: BodyReader): AlertInput {
+  const image = reader.isNull('image') ? undefined : reader.optionalString('image', { max: 500, pattern: /^https:\/\/\S+$/, hint: 'image must be an https URL' });
+  return {
+    coinId: reader.string('coinId', { max: 100, pattern: COIN_ID_RE, hint: 'coinId must be a CoinGecko coin id' }),
+    symbol: reader.string('symbol', { max: 20 }),
+    name: reader.string('name', { max: 80 }),
+    image: image ?? null,
+    currency: reader.optionalString('currency', { max: 5, pattern: /^[a-z]{2,5}$/, hint: 'currency must be a CoinGecko vs_currency like "usd"' }) ?? 'usd',
+    condition: reader.oneOf<AlertCondition>('condition', ['above', 'below']),
+    targetPrice: reader.decimal('targetPrice', { positive: true }),
+  };
+}
+
+/** Builds the request handler for node:http. No framework, no runtime dependencies. */
+export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessage, res: ServerResponse) => void {
+  const { config, clock, logger, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist } = options;
+  const now = () => clock.now();
+  const ipLimiter = new RateLimiter({ ...config.api.rateLimit, maxKeys: 50_000, now });
+  const orderLimiter = new RateLimiter({ ...config.api.orderRateLimit, maxKeys: 50_000, now });
+  const authLimiter = new RateLimiter({ capacity: config.auth.rateLimit.capacity, refillPerSec: config.auth.rateLimit.perMinute / 60, maxKeys: 50_000, now });
+  const cors = new Set(config.api.corsAllowedOrigins);
+
+  /** RFC 9110: the auth scheme is case-insensitive ("Bearer", "bearer"). */
+  const bearer = (req: IncomingMessage): string | null => {
+    const header = req.headers.authorization;
+    const match = typeof header === 'string' ? /^bearer[ ]+(\S+)$/i.exec(header) : null;
+    return match?.[1] ?? null;
+  };
+  const unauthorized = () => new AppError(ErrorCodes.UNAUTHORIZED, 'Missing, invalid or expired session', 401);
+
+  function pairParam(url: URL): PairRuntime {
+    const symbol = url.searchParams.get('symbol');
+    if (symbol === null || symbol === '') return hub.defaultPair;
+    const pair = SYMBOL_PARAM_RE.test(symbol) ? hub.get(symbol) : undefined;
+    if (pair === undefined) throw new AppError(ErrorCodes.UNKNOWN_SYMBOL, `Unknown symbol. Available: ${hub.symbols().join(', ')}`, 400, { symbols: hub.symbols() });
+    return pair;
+  }
+
+  function symbolFilter(url: URL): string | null {
+    const symbol = url.searchParams.get('symbol');
+    if (symbol === null || symbol === '') return null;
+    if (hub.get(symbol) === undefined) throw new AppError(ErrorCodes.UNKNOWN_SYMBOL, 'Unknown symbol', 400, { symbols: hub.symbols() });
+    return symbol;
+  }
+
+  function throttleAuth(ip: string): void {
+    const decision = authLimiter.take(`ip:${ip}`);
+    if (!decision.allowed) throw new AppError(ErrorCodes.RATE_LIMITED, 'Too many attempts from this address, slow down', 429, { retryAfterMs: decision.retryAfterMs });
+  }
+
+  function requireWatchlist(): WatchlistService {
+    if (watchlist === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
+    return watchlist;
+  }
+
+  function coinParam(params: readonly string[]): string {
+    let id: string;
+    try {
+      id = decodeURIComponent(params[0] ?? '');
+    } catch {
+      throw badRequest('coinId is not a valid path segment');
+    }
+    return id;
+  }
+
+  /** Operator endpoints: bearer OPS_TOKEN (constant-time compare). Without OPS_TOKEN they do not exist. */
+  function requireOps(req: IncomingMessage, ip: string): void {
+    const expected = config.ops.token;
+    if (expected === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
+    throttleAuth(ip);
+    const given = Buffer.from(bearer(req) ?? '', 'utf8');
+    const wanted = Buffer.from(expected, 'utf8');
+    if (given.length !== wanted.length || !timingSafeEqual(given, wanted)) {
+      audit?.record('ops.denied', { ip });
+      throw unauthorized();
+    }
+    audit?.record('ops.access', { ip, details: { path: 'ops' } });
+  }
+
+  function idParam(params: readonly string[], prefix: string): string {
+    const id = params[0] ?? '';
+    if (!ID_RE.test(id) || !id.startsWith(`${prefix}_`)) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
+    return id;
+  }
+
+  const ok = (data: unknown, status = 200): Result => ({ status, body: { ok: true, data } });
+  const demoOk = (data: unknown, status = 200): Result => ({ status, body: { ok: true, mode: 'DEMO', data } });
+  const client = (req: IncomingMessage): string => String(req.headers['x-veltrix-client'] ?? req.headers['user-agent'] ?? 'unknown').replace(/[^\x20-\x7E]/g, '');
+  const features = () => {
+    const status = ai.status(null);
+    const supportStatus = support.status(status.support.available);
+    return { aiAssistant: status.assistant.available, aiSupport: status.support.available, supportTickets: supportStatus.ticketsEnabled, supportEmail: supportStatus.email };
+  };
+
+  const routes: Route[] = [
+    // ---------------------------------------------------------------- service
+    { method: 'GET', pattern: /^\/health$/, auth: false, handler: () => ok({ status: 'ok', serverTime: now() }) },
+    {
+      method: 'GET',
+      pattern: /^\/ready$/,
+      auth: false,
+      handler: () => {
+        const statuses = hub.pairs.map((p) => ({ symbol: p.symbol, status: p.market.getState().status }));
+        if (statuses.some((s) => s.status !== 'live')) throw new AppError(ErrorCodes.MARKET_DATA_UNAVAILABLE, 'Market data is not live for every pair', 503, { markets: statuses });
+        return ok({ status: 'ready', markets: statuses, serverTime: now() });
+      },
+    },
+    { method: 'GET', pattern: /^\/v1\/config$/, auth: false, handler: () => ok(toPublicConfig(config, hub.pairs, features(), now())) },
+
+    // ---------------------------------------------------------------- market data (public)
+    { method: 'GET', pattern: /^\/v1\/market\/status$/, auth: false, handler: ({ url }) => ok(toStatusView(pairParam(url).market.getState(), config.market.staleAfterMs, now())) },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/market\/quote$/,
+      auth: false,
+      handler: ({ url }) => {
+        const pair = pairParam(url);
+        const result = pair.quotes.getQuote();
+        if (!result.ok) throw new AppError(ErrorCodes.QUOTE_UNAVAILABLE, result.message, 503, { reason: result.reason, symbol: pair.symbol, market: pair.market.getState().status });
+        return ok(toQuoteView(result.quote, pair.symbol));
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/market\/quotes$/,
+      auth: false,
+      handler: () =>
+        ok({
+          quotes: hub.pairs.map((pair) => {
+            const result = pair.quotes.getQuote();
+            return result.ok
+              ? { symbol: pair.symbol, quote: toQuoteView(result.quote, pair.symbol), unavailable: null }
+              : { symbol: pair.symbol, quote: null, unavailable: { reason: result.reason, market: pair.market.getState().status } };
+          }),
+          serverTime: now(),
+        }),
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/market\/orderbook$/,
+      auth: false,
+      handler: ({ url }) => {
+        const pair = pairParam(url);
+        const depth = intParam(url, 'depth', Math.min(20, config.market.depth), 1, config.market.depth);
+        const view = pair.quotes.getBookView(depth);
+        if (!view.ok) throw new AppError(ErrorCodes.QUOTE_UNAVAILABLE, view.message, 503, { reason: view.reason, symbol: pair.symbol, market: pair.market.getState().status });
+        return ok(toBookView(view, pair.symbol, depth, now()));
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/market\/candles$/,
+      auth: false,
+      handler: async ({ url }) => {
+        const pair = pairParam(url);
+        const raw = url.searchParams.get('interval') ?? '1h';
+        if (!(CANDLE_INTERVALS as readonly string[]).includes(raw)) throw badRequest(`interval must be one of ${CANDLE_INTERVALS.join(', ')}`);
+        if (options.candles === undefined) throw new AppError(ErrorCodes.MARKET_DATA_UNAVAILABLE, 'Свечи сейчас недоступны.', 503);
+        return ok(await options.candles.get(pair.symbol, raw as CandleInterval));
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/market\/ticker$/,
+      auth: false,
+      handler: async ({ url }) => {
+        const pair = pairParam(url);
+        if (options.marketStats === undefined) throw new AppError(ErrorCodes.MARKET_DATA_UNAVAILABLE, 'Статистика недоступна.', 503);
+        return ok(await options.marketStats.ticker(pair.symbol));
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/market\/trades$/,
+      auth: false,
+      handler: async ({ url }) => {
+        const pair = pairParam(url);
+        if (options.marketStats === undefined) throw new AppError(ErrorCodes.MARKET_DATA_UNAVAILABLE, 'Лента сделок недоступна.', 503);
+        return ok(await options.marketStats.recentTrades(pair.symbol));
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/cg\/([a-z0-9/_-]{1,200})$/,
+      auth: false,
+      handler: async ({ params, url }) => {
+        const result = await gateway.get(params[0] ?? '', url.searchParams);
+        return {
+          status: 200,
+          body: null,
+          raw: result.body,
+          headers: { 'x-veltrix-source': 'coingecko', 'x-veltrix-cache': result.cache, 'x-veltrix-fetched-at': String(result.fetchedAt), 'x-veltrix-age-ms': String(result.ageMs) },
+        };
+      },
+    },
+
+    // ---------------------------------------------------------------- accounts
+    {
+      method: 'POST',
+      pattern: /^\/v1\/auth\/register$/,
+      auth: false,
+      handler: async ({ req, ip, body }) => {
+        throttleAuth(ip);
+        const reader = await body();
+        const email = reader.string('email', EMAIL_FIELD);
+        const password = reader.string('password', PASSWORD_FIELD);
+        const displayName = reader.optionalString('displayName', { max: 40 });
+        reader.finish();
+        return ok(await accounts.register({ email, password, displayName }, client(req), ip), 201);
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/auth\/login$/,
+      auth: false,
+      handler: async ({ req, ip, body }) => {
+        throttleAuth(ip);
+        const reader = await body();
+        const email = reader.string('email', EMAIL_FIELD);
+        const password = reader.string('password', PASSWORD_FIELD);
+        reader.finish();
+        return ok(await accounts.login({ email, password }, client(req), ip));
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/auth\/logout$/,
+      auth: true,
+      handler: ({ auth, ip }) => {
+        accounts.logout(auth.sessionId, auth.userId, ip);
+        return ok({ loggedOut: true });
+      },
+    },
+    { method: 'POST', pattern: /^\/v1\/auth\/logout-all$/, auth: true, handler: ({ auth, ip }) => ok({ revokedSessions: accounts.logoutAll(auth.userId, ip) }) },
+    { method: 'GET', pattern: /^\/v1\/auth\/email$/, auth: true, handler: ({ auth }) => ok(accounts.verificationStatus(auth.userId)) },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/auth\/email\/verify$/,
+      auth: true,
+      handler: async ({ auth, ip, body }) => {
+        throttleAuth(ip);
+        const reader = await body();
+        const code = reader.string('code', { max: 16, pattern: /^[0-9 -]{6,16}$/, hint: 'code must be the 6 digits from the e-mail' });
+        reader.finish();
+        return ok(accounts.verifyEmail(auth.userId, code, ip));
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/auth\/email\/resend$/,
+      auth: true,
+      handler: async ({ auth, ip }) => {
+        throttleAuth(ip);
+        return ok(await accounts.resendVerification(auth.userId, ip));
+      },
+    },
+    { method: 'GET', pattern: /^\/v1\/me$/, auth: true, handler: ({ auth }) => ok({ user: accounts.getUser(auth.userId), settings: accounts.getSettings(auth.userId) }) },
+    {
+      method: 'PATCH',
+      pattern: /^\/v1\/me$/,
+      auth: true,
+      handler: async ({ auth, body }) => {
+        const reader = await body();
+        const displayName = reader.string('displayName', { max: 40 });
+        reader.finish();
+        return ok({ user: accounts.updateProfile(auth.userId, { displayName }) });
+      },
+    },
+    {
+      method: 'PATCH',
+      pattern: /^\/v1\/me\/settings$/,
+      auth: true,
+      handler: async ({ auth, body }) => {
+        const reader = await body();
+        const patch: Partial<UserSettings> = {};
+        for (const name of SETTING_NAMES) {
+          const value = reader.optionalBoolean(name);
+          if (value !== undefined) patch[name] = value;
+        }
+        reader.finish();
+        if (Object.keys(patch).length === 0) throw badRequest(`Send at least one of: ${SETTING_NAMES.join(', ')}`);
+        return ok({ settings: accounts.updateSettings(auth.userId, patch) });
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/me\/password$/,
+      auth: true,
+      handler: async ({ auth, ip, body }) => {
+        throttleAuth(ip);
+        const reader = await body();
+        const currentPassword = reader.string('currentPassword', PASSWORD_FIELD);
+        const newPassword = reader.string('newPassword', PASSWORD_FIELD);
+        reader.finish();
+        await accounts.changePassword(auth, currentPassword, newPassword);
+        return ok({ changed: true, otherSessionsRevoked: true });
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/me\/delete$/,
+      auth: true,
+      handler: async ({ auth, ip, body }) => {
+        throttleAuth(ip);
+        const reader = await body();
+        const password = reader.string('password', PASSWORD_FIELD);
+        reader.finish();
+        await accounts.deleteAccount(auth.userId, password);
+        return ok({ deleted: true });
+      },
+    },
+
+    // ---------------------------------------------------------------- DEMO trading and portfolio
+    { method: 'GET', pattern: /^\/v1\/demo\/account$/, auth: true, handler: ({ auth }) => demoOk(ledger.getAccount(auth.userId)) },
+    { method: 'POST', pattern: /^\/v1\/demo\/account\/reset$/, auth: true, handler: ({ auth }) => demoOk(ledger.resetAccount(auth.userId)) },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/demo\/orders$/,
+      auth: true,
+      handler: async ({ auth, req }) => {
+        const decision = orderLimiter.take(`user:${auth.userId}`);
+        if (!decision.allowed) throw new AppError(ErrorCodes.RATE_LIMITED, 'Too many orders, slow down', 429, { retryAfterMs: decision.retryAfterMs });
+        const input = parsePlaceOrder(await readJson(req, config.api.bodyLimitBytes));
+        const outcome = ledger.placeOrder(auth.userId, input);
+        return demoOk(outcome, outcome.replayed ? 200 : 201);
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/demo\/orders$/,
+      auth: true,
+      handler: ({ auth, url }) => {
+        const open = url.searchParams.get('open');
+        if (open !== null && open !== 'true') throw badRequest('open must be "true" or omitted');
+        // Open limit orders: all of them (at most DEMO_MAX_OPEN_ORDERS), oldest first, no paging.
+        if (open === 'true') return demoOk({ items: ledger.openOrders(auth.userId, symbolFilter(url)), nextCursor: null });
+        return demoOk(ledger.listOrders(auth.userId, { limit: intParam(url, 'limit', 50, 1, 200), before: cursorParam(url), symbol: symbolFilter(url) }));
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/demo\/orders\/([^/]+)\/cancel$/,
+      auth: true,
+      handler: ({ auth, params }) => {
+        const decision = orderLimiter.take(`user:${auth.userId}`);
+        if (!decision.allowed) throw new AppError(ErrorCodes.RATE_LIMITED, 'Too many orders, slow down', 429, { retryAfterMs: decision.retryAfterMs });
+        const orderId = params[0] ?? '';
+        if (!ORDER_ID_RE.test(orderId)) throw new AppError(ErrorCodes.NOT_FOUND, 'Order not found', 404);
+        return demoOk(ledger.cancelOrder(auth.userId, orderId));
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/demo\/orders\/([^/]+)$/,
+      auth: true,
+      handler: ({ auth, params }) => {
+        const orderId = params[0] ?? '';
+        const order = ORDER_ID_RE.test(orderId) ? ledger.getOrder(auth.userId, orderId) : null;
+        if (order === null) throw new AppError(ErrorCodes.NOT_FOUND, 'Order not found', 404);
+        return demoOk({ order });
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/demo\/trades$/,
+      auth: true,
+      handler: ({ auth, url }) => demoOk(ledger.listTrades(auth.userId, { limit: intParam(url, 'limit', 50, 1, 200), before: cursorParam(url), symbol: symbolFilter(url) })),
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/demo\/ledger$/,
+      auth: true,
+      handler: ({ auth, url }) => demoOk(ledger.listLedger(auth.userId, { limit: intParam(url, 'limit', 50, 1, 200), before: cursorParam(url) })),
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/portfolio$/,
+      auth: true,
+      handler: ({ auth }) => {
+        // Opening the portfolio also records today's value (only when every price is live).
+        portfolio.snapshot(auth.userId);
+        return demoOk(portfolio.get(auth.userId));
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/portfolio\/history$/,
+      auth: true,
+      handler: ({ auth, url }) => {
+        const days = intParam(url, 'days', 30, 2, 90);
+        if (![7, 30, 90].includes(days)) throw badRequest('days must be 7, 30 or 90');
+        return demoOk(portfolio.history(auth.userId, days));
+      },
+    },
+
+    // ---------------------------------------------------------------- notifications and alerts
+    {
+      method: 'GET',
+      pattern: /^\/v1\/notifications$/,
+      auth: true,
+      handler: ({ auth, url }) =>
+        ok(notifications.list(auth.userId, { limit: intParam(url, 'limit', 30, 1, 100), before: cursorParam(url), unreadOnly: url.searchParams.get('unreadOnly') === 'true' })),
+    },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/notifications\/read$/,
+      auth: true,
+      handler: async ({ auth, body }) => {
+        const reader = await body();
+        const ids = reader.optionalStringArray('ids', { max: 80, maxItems: 100, pattern: /^ntf_[A-Za-z0-9-]{8,64}$/, hint: 'ids must be notification ids' });
+        const all = reader.optionalBoolean('all');
+        reader.finish();
+        if ((ids === undefined) === (all !== true)) throw badRequest('Send either "ids" or "all": true');
+        const changed = notifications.markRead(auth.userId, all === true ? 'all' : (ids ?? []));
+        return ok({ marked: changed, unreadCount: notifications.unreadCount(auth.userId) });
+      },
+    },
+    // ---------------------------------------------------------------- favourites (watchlist)
+    {
+      method: 'GET',
+      pattern: /^\/v1\/watchlist$/,
+      auth: true,
+      handler: ({ auth }) => ok(requireWatchlist().list(auth.userId)),
+    },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/watchlist$/,
+      auth: true,
+      handler: async ({ auth, body }) => {
+        const reader = await body();
+        const coinId = reader.string('coinId', { max: 100 });
+        reader.finish();
+        return ok(requireWatchlist().add(auth.userId, coinId));
+      },
+    },
+    {
+      method: 'DELETE',
+      pattern: /^\/v1\/watchlist\/([^/]+)$/,
+      auth: true,
+      handler: ({ auth, params }) => ok(requireWatchlist().remove(auth.userId, coinParam(params))),
+    },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/watchlist\/import$/,
+      auth: true,
+      handler: async ({ auth, body }) => {
+        const reader = await body();
+        const items = reader.optionalArray('coinIds', 500);
+        reader.finish();
+        if (items === undefined) throw badRequest('coinIds is required');
+        const ids = items.map((item, index) => {
+          if (typeof item !== 'string') throw badRequest(`coinIds[${index}] must be a string`);
+          return item;
+        });
+        return ok(requireWatchlist().import(auth.userId, [...new Set(ids)]));
+      },
+    },
+    { method: 'GET', pattern: /^\/v1\/alerts$/, auth: true, handler: ({ auth }) => ok({ alerts: alerts.list(auth.userId), maxAlerts: config.alerts.maxPerUser, checkIntervalMs: config.alerts.checkIntervalMs }) },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/alerts$/,
+      auth: true,
+      handler: async ({ auth, body }) => {
+        const reader = await body();
+        const input = alertInput(reader);
+        reader.finish();
+        return ok({ alert: alerts.create(auth.userId, input) }, 201);
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/alerts\/import$/,
+      auth: true,
+      handler: async ({ auth, body }) => {
+        const reader = await body();
+        const items = reader.optionalArray('alerts', 100);
+        reader.finish();
+        if (items === undefined) throw badRequest('alerts is required');
+        const inputs = items.map((item, index) => {
+          try {
+            const itemReader = BodyReader.from(item);
+            const input = alertInput(itemReader);
+            itemReader.finish();
+            return input;
+          } catch (error) {
+            throw isAppError(error) ? badRequest(`alerts[${index}]: ${error.message}`) : error;
+          }
+        });
+        return ok(alerts.importAlerts(auth.userId, inputs));
+      },
+    },
+    {
+      method: 'PATCH',
+      pattern: /^\/v1\/alerts\/([^/]+)$/,
+      auth: true,
+      handler: async ({ auth, params, body }) => {
+        const id = idParam(params, 'alr');
+        const reader = await body();
+        const enabled = reader.optionalBoolean('enabled');
+        const condition = reader.optionalOneOf<AlertCondition>('condition', ['above', 'below']);
+        const targetPrice = reader.optionalDecimal('targetPrice', { positive: true });
+        reader.finish();
+        return ok({ alert: alerts.update(auth.userId, id, { ...(enabled !== undefined ? { enabled } : {}), ...(condition ? { condition } : {}), ...(targetPrice ? { targetPrice } : {}) }) });
+      },
+    },
+    {
+      method: 'DELETE',
+      pattern: /^\/v1\/alerts\/([^/]+)$/,
+      auth: true,
+      handler: ({ auth, params }) => {
+        alerts.remove(auth.userId, idParam(params, 'alr'));
+        return ok({ deleted: true });
+      },
+    },
+
+    // ---------------------------------------------------------------- AI Assistant / AI Support
+    { method: 'GET', pattern: /^\/v1\/ai\/status$/, auth: true, handler: ({ auth }) => ok(ai.status(auth.userId)) },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/ai\/conversations$/,
+      auth: true,
+      handler: ({ auth, url }) => {
+        const product = url.searchParams.get('product');
+        if (product !== 'assistant' && product !== 'support') throw badRequest('product must be "assistant" or "support"');
+        return ok({ conversations: ai.listConversations(auth.userId, product) });
+      },
+    },
+    {
+      method: 'DELETE',
+      pattern: /^\/v1\/ai\/conversations$/,
+      auth: true,
+      handler: ({ auth, url }) => {
+        const product = url.searchParams.get('product');
+        if (product !== 'assistant' && product !== 'support') throw badRequest('product must be "assistant" or "support"');
+        return ok({ deleted: ai.deleteAllConversations(auth.userId, product) });
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/ai\/conversations$/,
+      auth: true,
+      handler: async ({ auth, body }) => {
+        const reader = await body();
+        const product = reader.oneOf('product', ['assistant', 'support'] as const);
+        reader.finish();
+        return ok({ conversation: ai.createConversation(auth.userId, product) }, 201);
+      },
+    },
+    { method: 'GET', pattern: /^\/v1\/ai\/conversations\/([^/]+)$/, auth: true, handler: ({ auth, params }) => ok({ conversation: ai.getConversation(auth.userId, idParam(params, 'aic')) }) },
+    {
+      method: 'DELETE',
+      pattern: /^\/v1\/ai\/conversations\/([^/]+)$/,
+      auth: true,
+      handler: ({ auth, params }) => {
+        ai.deleteConversation(auth.userId, idParam(params, 'aic'));
+        return ok({ deleted: true });
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/ai\/conversations\/([^/]+)\/messages$/,
+      auth: true,
+      handler: async ({ auth, params, body }) => {
+        const id = idParam(params, 'aic');
+        const reader = await body();
+        const text = reader.string('text', { max: 20_000, trim: false });
+        const clientMessageId = reader.optionalString('clientMessageId', { max: 64, pattern: /^[A-Za-z0-9_-]{8,64}$/, hint: '8-64 letters, digits, "-" or "_"' });
+        reader.finish();
+        return ok(await ai.sendMessage(auth.userId, id, text, clientMessageId), 201);
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/ai\/messages\/([^/]+)\/feedback$/,
+      auth: true,
+      handler: async ({ auth, params, body }) => {
+        const id = idParam(params, 'aim');
+        const reader = await body();
+        const rating = reader.string('rating', { max: 8, pattern: /^(up|down|none)$/, hint: 'rating must be up, down or none' });
+        reader.finish();
+        return ok(ai.rateMessage(auth.userId, id, rating === 'none' ? null : (rating as 'up' | 'down')));
+      },
+    },
+    // ---------------------------------------------------------------- operator monitoring
+    {
+      method: 'GET',
+      pattern: /^\/v1\/ops\/ai$/,
+      auth: false,
+      handler: ({ req, ip }) => {
+        requireOps(req, ip);
+        return ok(ai.opsReport());
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/ops\/ai\/probe$/,
+      auth: false,
+      handler: async ({ req, ip }) => {
+        requireOps(req, ip);
+        return ok(await ai.probe());
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/ops\/audit$/,
+      auth: false,
+      handler: ({ req, ip, url }) => {
+        requireOps(req, ip);
+        if (audit === undefined) return ok({ items: [] });
+        const event = url.searchParams.get('event') ?? undefined;
+        if (event !== undefined && !/^[a-z_.]{3,40}$/.test(event)) throw badRequest('event must look like auth.login');
+        return ok({ items: audit.recent({ limit: intParam(url, 'limit', 100, 1, 1_000), ...(event !== undefined ? { event } : {}) }) });
+      },
+    },
+    { method: 'GET', pattern: /^\/v1\/support\/status$/, auth: true, handler: () => ok(support.status(ai.status(null).support.available)) },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/support\/articles$/,
+      auth: false,
+      handler: ({ url }) => {
+        const query = (url.searchParams.get('q') ?? '').slice(0, 200);
+        return ok({ articles: searchArticles(query, 10) });
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/support\/articles\/([^/]+)$/,
+      auth: false,
+      handler: ({ params }) => {
+        const article = /^[a-z0-9-]{1,60}$/.test(params[0] ?? '') ? getArticle(params[0] ?? '') : undefined;
+        if (article === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Article not found', 404);
+        return ok({ article });
+      },
+    },
+    { method: 'GET', pattern: /^\/v1\/support\/tickets$/, auth: true, handler: ({ auth }) => ok({ tickets: support.list(auth.userId) }) },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/support\/tickets$/,
+      auth: true,
+      handler: async ({ auth, body }) => {
+        const reader = await body();
+        const category = reader.oneOf<TicketCategory>('category', TICKET_CATEGORIES);
+        const subject = reader.string('subject', { min: 3, max: 120 });
+        const message = reader.string('message', { min: 10, max: 4_000 });
+        reader.finish();
+        const user = accounts.getUser(auth.userId);
+        return ok({ ticket: await support.create(auth.userId, user.email, { category, subject, message }) }, 201);
+      },
+    },
+  ];
+
+  function corsHeaders(req: IncomingMessage): Record<string, string> {
+    const origin = req.headers.origin;
+    if (typeof origin !== 'string' || !cors.has(origin)) return {};
+    return {
+      'access-control-allow-origin': origin,
+      vary: 'Origin',
+      'access-control-expose-headers': 'x-request-id, retry-after, x-veltrix-source, x-veltrix-cache, x-veltrix-fetched-at, x-veltrix-age-ms',
+    };
+  }
+
+  function send(res: ServerResponse, status: number, text: string, extra: Record<string, string>): void {
+    if (res.headersSent) return;
+    res.writeHead(status, { ...BASE_HEADERS, ...extra, 'content-length': String(Buffer.byteLength(text)) });
+    res.end(text);
+  }
+
+  function errorBody(error: AppError): ApiErrorBody {
+    return { ok: false, error: { code: error.code, message: error.message, ...(error.details !== undefined ? { details: { ...error.details } } : {}) } };
+  }
+
+  async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const started = now();
+    const requestId = randomUUID();
+    const ip = clientIp(req, config.trustProxy);
+    let url: URL;
+    try {
+      url = new URL(req.url ?? '/', 'http://localhost');
+    } catch {
+      url = new URL('http://localhost/');
+    }
+    const extra: Record<string, string> = { 'x-request-id': requestId, ...corsHeaders(req) };
+    // Read by the request log in `finally`, also when the error handler itself fails.
+    // eslint-disable-next-line no-useless-assignment
+    let status = 500;
+    let userId: string | undefined;
+    try {
+      if (req.method === 'OPTIONS') {
+        // CORS preflight: only for allow-listed origins (CORS_ALLOWED_ORIGINS); native apps never send it.
+        if (extra['access-control-allow-origin'] === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
+        status = 204;
+        res.writeHead(204, {
+          ...extra,
+          'access-control-allow-methods': 'GET, POST, PATCH, DELETE',
+          'access-control-allow-headers': 'authorization, content-type, x-veltrix-client',
+          'access-control-max-age': '600',
+        });
+        res.end();
+        return;
+      }
+      const limit = ipLimiter.take(`ip:${ip}`);
+      if (!limit.allowed) throw new AppError(ErrorCodes.RATE_LIMITED, 'Too many requests, slow down', 429, { retryAfterMs: limit.retryAfterMs });
+      const matches = routes.filter((route) => route.pattern.test(url.pathname));
+      if (matches.length === 0) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
+      const route = matches.find((candidate) => candidate.method === req.method);
+      if (route === undefined) {
+        extra.allow = [...new Set(matches.map((m) => m.method))].join(', ');
+        throw new AppError(ErrorCodes.METHOD_NOT_ALLOWED, 'Method not allowed', 405);
+      }
+      let params: string[];
+      try {
+        params = route.pattern.exec(url.pathname)?.slice(1).map((p) => decodeURIComponent(p)) ?? [];
+      } catch {
+        throw badRequest('Malformed URL encoding in the path');
+      }
+      let auth: AuthContext = { userId: '', sessionId: '' };
+      if (route.auth) {
+        const token = bearer(req);
+        const resolved = token === null ? null : accounts.authenticate(token);
+        if (resolved === null) throw unauthorized();
+        auth = resolved;
+        userId = resolved.userId;
+      }
+      const result = await route.handler({
+        req,
+        url,
+        ip,
+        params,
+        auth,
+        body: async () => BodyReader.from(await readJson(req, config.api.bodyLimitBytes)),
+      });
+      status = result.status;
+      send(res, status, result.raw ?? JSON.stringify(result.body), { ...extra, ...result.headers });
+    } catch (error) {
+      if (isAppError(error)) {
+        status = error.httpStatus;
+        if (status === 429 || (status === 503 && error.details?.retryAfterMs !== undefined)) {
+          const retry = Number(error.details?.retryAfterMs ?? 1000);
+          extra['retry-after'] = String(Math.max(1, Math.ceil(retry / 1000)));
+        }
+        if (status === 401 && error.code === ErrorCodes.UNAUTHORIZED) extra['www-authenticate'] = 'Bearer';
+        if (status === 413) extra.connection = 'close';
+        send(res, status, JSON.stringify(errorBody(error)), extra);
+        if (status === 413) req.destroy();
+      } else {
+        status = 500;
+        logger.error('Unhandled error in HTTP handler', { requestId, error });
+        send(res, 500, JSON.stringify({ ok: false, error: { code: ErrorCodes.INTERNAL_ERROR, message: 'Internal error' } } satisfies ApiErrorBody), extra);
+      }
+    } finally {
+      logger.info('HTTP request', { requestId, method: req.method, path: url.pathname, status, ms: now() - started, ip, ...(userId !== undefined ? { userId } : {}) });
+    }
+  }
+
+  return (req, res) => {
+    handle(req, res).catch((error: unknown) => {
+      logger.error('HTTP handler crashed', { error });
+      if (!res.headersSent) send(res, 500, JSON.stringify({ ok: false, error: { code: ErrorCodes.INTERNAL_ERROR, message: 'Internal error' } }), {});
+      else res.destroy();
+    });
+  };
+}

@@ -1,0 +1,20 @@
+{
+  // Type-checks the WHOLE mobile app with simplified React Native stubs (see react-native-stubs.d.ts).
+  // Run from backend/: npm run typecheck:mobile
+  "compilerOptions": {
+    "target": "es2022",
+    "lib": ["es2023", "dom"],
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "types": []
+  },
+  "include": ["react-native-stubs.d.ts", "../../mobile/app/**/*.tsx", "../../mobile/app/**/*.ts", "../../mobile/src/**/*.ts", "../../mobile/src/**/*.tsx"],
+  "exclude": ["../../mobile/src/**/__tests__/**"]
+}

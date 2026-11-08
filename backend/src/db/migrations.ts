@@ -1,0 +1,332 @@
+/**
+ * Versioned schema migrations. Never edit a migration that has shipped: add a new one instead.
+ *
+ * Conventions:
+ *  - money, prices and quantities are TEXT holding plain decimal strings ("10000.5"); arithmetic
+ *    happens in the Decimal class, never in SQL or floating point;
+ *  - timestamps are INTEGER Unix milliseconds (UTC);
+ *  - every user-owned row references users(id) ON DELETE CASCADE, so deleting an account removes
+ *    all of its data in one statement;
+ *  - `seq` columns are monotonic cursors for stable newest-first pagination.
+ */
+export interface Migration {
+  readonly version: number;
+  readonly name: string;
+  readonly sql: string;
+}
+
+export const MIGRATIONS: readonly Migration[] = [
+  {
+    version: 1,
+    name: 'initial schema',
+    sql: `
+CREATE TABLE users (
+  id TEXT PRIMARY KEY,
+  email TEXT NOT NULL UNIQUE,
+  display_name TEXT NOT NULL,
+  password_hash TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  password_changed_at INTEGER NOT NULL
+);
+
+CREATE TABLE sessions (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL UNIQUE,
+  client TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  last_used_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+CREATE INDEX sessions_user ON sessions(user_id);
+
+CREATE TABLE user_settings (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  data TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE demo_accounts (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  reset_at INTEGER
+);
+
+CREATE TABLE demo_balances (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  asset TEXT NOT NULL,
+  amount TEXT NOT NULL,
+  PRIMARY KEY (user_id, asset)
+);
+
+CREATE TABLE demo_orders (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  order_id TEXT NOT NULL UNIQUE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  client_order_id TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  symbol TEXT NOT NULL,
+  side TEXT NOT NULL,
+  status TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  UNIQUE (user_id, client_order_id)
+);
+CREATE INDEX demo_orders_user ON demo_orders(user_id, seq);
+
+CREATE TABLE demo_trades (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  trade_id TEXT NOT NULL UNIQUE,
+  order_id TEXT NOT NULL REFERENCES demo_orders(order_id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  symbol TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX demo_trades_user ON demo_trades(user_id, seq);
+
+CREATE TABLE demo_ledger (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  entry_id TEXT NOT NULL UNIQUE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  asset TEXT NOT NULL,
+  amount TEXT NOT NULL,
+  balance_after TEXT NOT NULL,
+  order_id TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX demo_ledger_user ON demo_ledger(user_id, seq);
+
+CREATE TABLE demo_positions (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  asset TEXT NOT NULL,
+  quantity TEXT NOT NULL,
+  cost_basis TEXT NOT NULL,
+  realized_pnl TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, asset)
+);
+
+CREATE TABLE notifications (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL,
+  data TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  read_at INTEGER
+);
+CREATE INDEX notifications_user ON notifications(user_id, seq);
+
+CREATE TABLE price_alerts (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  coin_id TEXT NOT NULL,
+  coin_symbol TEXT NOT NULL,
+  coin_name TEXT NOT NULL,
+  coin_image TEXT,
+  condition TEXT NOT NULL,
+  target_price TEXT NOT NULL,
+  currency TEXT NOT NULL,
+  enabled INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  triggered_at INTEGER,
+  triggered_price TEXT,
+  last_price TEXT,
+  last_checked_at INTEGER
+);
+CREATE INDEX price_alerts_user ON price_alerts(user_id, seq);
+CREATE INDEX price_alerts_enabled ON price_alerts(enabled, currency, coin_id);
+
+CREATE TABLE ai_conversations (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  product TEXT NOT NULL,
+  title TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX ai_conversations_user ON ai_conversations(user_id, product, seq);
+
+CREATE TABLE ai_messages (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  conversation_id TEXT NOT NULL REFERENCES ai_conversations(id) ON DELETE CASCADE,
+  role TEXT NOT NULL,
+  content TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX ai_messages_conversation ON ai_messages(conversation_id, seq);
+
+CREATE TABLE ai_usage (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  day TEXT NOT NULL,
+  requests INTEGER NOT NULL,
+  tokens INTEGER NOT NULL,
+  PRIMARY KEY (user_id, day)
+);
+
+CREATE TABLE ai_budget (
+  day TEXT PRIMARY KEY,
+  requests INTEGER NOT NULL,
+  tokens INTEGER NOT NULL
+);
+
+CREATE TABLE support_tickets (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  category TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  message TEXT NOT NULL,
+  status TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX support_tickets_user ON support_tickets(user_id, seq);
+`,
+  },
+  {
+    version: 2,
+    name: 'ai message source and escalation',
+    sql: `
+ALTER TABLE ai_messages ADD COLUMN source TEXT NOT NULL DEFAULT 'ai';
+ALTER TABLE ai_messages ADD COLUMN escalate INTEGER NOT NULL DEFAULT 0;
+`,
+  },
+  {
+    version: 3,
+    name: 'ai idempotent messages, fallback reason, reference articles',
+    sql: `
+ALTER TABLE ai_messages ADD COLUMN client_message_id TEXT;
+ALTER TABLE ai_messages ADD COLUMN fallback_reason TEXT;
+ALTER TABLE ai_messages ADD COLUMN articles TEXT NOT NULL DEFAULT '[]';
+CREATE UNIQUE INDEX ai_messages_client_id ON ai_messages (conversation_id, client_message_id) WHERE client_message_id IS NOT NULL;
+`,
+  },
+  {
+    version: 4,
+    name: 'support ticket delivery attempts',
+    sql: `
+ALTER TABLE support_tickets ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE support_tickets ADD COLUMN next_attempt_at INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX support_tickets_due ON support_tickets(status, next_attempt_at);
+`,
+  },
+  {
+    version: 5,
+    name: 'email verification, registration limits, audit log, AI daily statistics',
+    sql: `
+ALTER TABLE users ADD COLUMN email_verified_at INTEGER;
+
+CREATE TABLE email_verifications (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  code_hash TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  sent_at INTEGER NOT NULL,
+  sends_day TEXT NOT NULL,
+  sends INTEGER NOT NULL DEFAULT 0
+);
+
+-- Only a keyed hash of the address is kept, and only for 24 hours.
+CREATE TABLE registration_log (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  ip_hash TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX registration_log_ip ON registration_log(ip_hash, created_at);
+
+-- Security events. user_id has no foreign key on purpose: the trail outlives a deleted account
+-- (pseudonymous id, no e-mail, IP only as a keyed hash), and is purged after AUDIT_RETENTION_DAYS.
+CREATE TABLE audit_log (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  at INTEGER NOT NULL,
+  event TEXT NOT NULL,
+  user_id TEXT,
+  ip_hash TEXT,
+  details TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX audit_log_at ON audit_log(at);
+CREATE INDEX audit_log_user ON audit_log(user_id, seq);
+
+CREATE TABLE ai_daily_stats (
+  day TEXT PRIMARY KEY,
+  provider_calls INTEGER NOT NULL DEFAULT 0,
+  ai_answers INTEGER NOT NULL DEFAULT 0,
+  fallbacks INTEGER NOT NULL DEFAULT 0,
+  input_tokens INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  latency_ms_total INTEGER NOT NULL DEFAULT 0,
+  failures TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE server_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+`,
+  },
+  {
+    version: 6,
+    name: 'watchlist (favourite coins) on the server',
+    sql: `
+CREATE TABLE watchlist (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  coin_id TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  added_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, coin_id)
+);
+CREATE INDEX watchlist_order ON watchlist(user_id, position);
+`,
+  },
+  {
+    version: 7,
+    name: 'feedback on AI answers (thumbs up / down)',
+    sql: `
+ALTER TABLE ai_messages ADD COLUMN feedback INTEGER;
+ALTER TABLE ai_messages ADD COLUMN feedback_at INTEGER;
+CREATE INDEX ai_messages_feedback ON ai_messages(feedback_at) WHERE feedback IS NOT NULL;
+`,
+  },
+  {
+    version: 8,
+    name: 'daily value snapshots of the DEMO account',
+    sql: `
+-- One row per account and UTC day: the account value at the last snapshot of that day.
+-- Written only when every position had a live price; a day without such a moment stays empty.
+CREATE TABLE demo_equity_snapshots (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  day TEXT NOT NULL,
+  equity TEXT NOT NULL,
+  cash TEXT NOT NULL,
+  positions_value TEXT NOT NULL,
+  taken_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, day)
+);
+`,
+  },
+  {
+    version: 9,
+    name: 'DEMO limit orders: reserved funds and open orders',
+    sql: `
+-- demo_balances.amount stays the FREE amount (as before); locked = reserved by open limit orders.
+ALTER TABLE demo_balances ADD COLUMN locked TEXT NOT NULL DEFAULT '0';
+ALTER TABLE demo_orders ADD COLUMN order_type TEXT NOT NULL DEFAULT 'MARKET';
+-- 1 while a limit order waits; the matcher scans only these rows.
+ALTER TABLE demo_orders ADD COLUMN is_open INTEGER NOT NULL DEFAULT 0;
+-- Funds still reserved by this order (quote for BUY, base for SELL).
+ALTER TABLE demo_orders ADD COLUMN locked TEXT NOT NULL DEFAULT '0';
+CREATE INDEX demo_orders_open ON demo_orders(is_open, symbol) WHERE is_open = 1;
+`,
+  },
+];

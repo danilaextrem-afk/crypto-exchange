@@ -1,0 +1,644 @@
+import type { JitterMode } from '../common/backoff.ts';
+import { Decimal } from '../common/decimal.ts';
+import { ConfigError } from '../common/errors.ts';
+import type { LogLevel } from '../common/logger.ts';
+
+export type Env = Readonly<Record<string, string | undefined>>;
+
+export interface RateLimitConfig {
+  readonly capacity: number;
+  readonly refillPerSec: number;
+}
+
+/** Feed settings of ONE pair (MarketDataService works per pair). */
+export interface MarketConfig {
+  readonly wsUrl: string;
+  readonly symbol: string;
+  readonly baseAsset: string;
+  readonly quoteAsset: string;
+  readonly depth: number;
+  readonly staleAfterMs: number;
+  readonly heartbeatIntervalMs: number;
+  readonly heartbeatTimeoutMs: number;
+  readonly subscribeTimeoutMs: number;
+  readonly connectTimeoutMs: number;
+  readonly reconnect: { readonly baseMs: number; readonly maxMs: number; readonly jitter: JitterMode };
+  readonly stableConnectionMs: number;
+  readonly maxBookLevelsPerSide: number;
+}
+
+export interface PairConfig {
+  readonly symbol: string;
+  readonly baseAsset: string;
+  readonly quoteAsset: string;
+  /**
+   * CoinGecko id of the base asset ("bitcoin"). The app links a coin to this pair by id, never by
+   * ticker: tickers are not unique on CoinGecko (bridged and look-alike tokens reuse "ETH", "SOL").
+   * null = the pair is not linked to any coin page.
+   */
+  readonly coinId: string | null;
+}
+
+/** CoinGecko ids of well-known base assets; other assets need an explicit id in MARKET_PAIRS. */
+export const KNOWN_COIN_IDS: Readonly<Record<string, string>> = {
+  BTC: 'bitcoin',
+  ETH: 'ethereum',
+  SOL: 'solana',
+  XRP: 'ripple',
+  BNB: 'binancecoin',
+  DOGE: 'dogecoin',
+  ADA: 'cardano',
+  TRX: 'tron',
+  TON: 'the-open-network',
+  LTC: 'litecoin',
+  AVAX: 'avalanche-2',
+  DOT: 'polkadot',
+  LINK: 'chainlink',
+};
+
+/** Trading rules of a pair. Taken from Bybit's public instruments-info when possible. */
+export interface PairRules {
+  readonly tickSize: Decimal;
+  readonly qtyStep: Decimal;
+  readonly minQty: Decimal;
+}
+
+export interface MarketsConfig {
+  readonly pairs: readonly PairConfig[];
+  /** All pairs share one quote asset: balances and the portfolio are valued in it. */
+  readonly quoteAsset: string;
+  /** live = real Bybit/CoinGecko; simulated = local imitations (dev only, shown in the app as such). */
+  readonly dataMode: 'live' | 'simulated';
+  readonly restUrl: string;
+  readonly fetchInstruments: boolean;
+  readonly instrumentsRefreshMs: number;
+  readonly fallbackRules: PairRules;
+}
+
+export interface SpreadSettings {
+  readonly bidPercent: Decimal;
+  readonly askPercent: Decimal;
+  readonly maxRawSpreadPercent: Decimal;
+}
+
+export interface DemoConfig {
+  readonly feePercent: Decimal;
+  readonly initialQuoteBalance: Decimal;
+  readonly minNotional: Decimal;
+  readonly maxNotional: Decimal;
+  readonly defaultMaxSlippagePercent: Decimal;
+  readonly maxSlippagePercentLimit: Decimal;
+  /** Fractional digits kept for amounts in the quote asset (USDT). */
+  readonly quotePrecision: number;
+  /** Phase 5: open limit orders per account. */
+  readonly maxOpenOrders: number;
+  /** Phase 5: a limit price may differ from the current VeltriX price by at most this, %. */
+  readonly limitPriceBandPercent: Decimal;
+  /** Phase 5: how often open limit orders are checked against the live price, ms. */
+  readonly limitCheckMs: number;
+}
+
+export interface ApiConfig {
+  readonly bodyLimitBytes: number;
+  readonly requestTimeoutMs: number;
+  readonly rateLimit: RateLimitConfig;
+  readonly orderRateLimit: RateLimitConfig;
+  readonly corsAllowedOrigins: readonly string[];
+}
+
+export interface AuthConfig {
+  /** log2 of the scrypt cost N. */
+  readonly scryptCost: number;
+  readonly sessionTtlMs: number;
+  /** Register/login attempts per IP. */
+  readonly rateLimit: { readonly capacity: number; readonly perMinute: number };
+  readonly maxLoginFailures: number;
+  readonly lockoutMs: number;
+  /** New accounts per IP address in 24 h (sliding). Generous: mobile carriers share addresses. */
+  readonly registrationsPerIpPerDay: number;
+}
+
+export type EmailProviderName = 'none' | 'log' | 'outbox' | 'resend' | 'webhook';
+
+/** E-mail address verification. Unverified accounts can use everything except AI. */
+export interface EmailConfig {
+  readonly verification: 'required' | 'off';
+  readonly provider: EmailProviderName;
+  /** Sender address (resend). Not a secret. */
+  readonly from: string | undefined;
+  /** Secret of the e-mail service (resend). Never logged or returned. */
+  readonly apiKey: string | undefined;
+  /** Own relay that sends the e-mail (JSON POST). Secret: never returned. */
+  readonly webhookUrl: string | undefined;
+  /** Development and tests only: codes are appended to this JSON-lines file instead of being e-mailed. */
+  readonly outboxPath: string | undefined;
+  readonly codeTtlMs: number;
+  readonly resendCooldownMs: number;
+  readonly maxSendsPerDay: number;
+  readonly maxAttempts: number;
+}
+
+/** Operator access to monitoring (GET /v1/ops/ai). Without a token the endpoint does not exist. */
+export interface OpsConfig {
+  readonly token: string | undefined;
+}
+
+export interface WsConfig {
+  readonly path: string;
+  readonly maxClients: number;
+  readonly maxConnectionsPerIp: number;
+  readonly maxPayloadBytes: number;
+  readonly allowedOrigins: readonly string[];
+  readonly broadcastIntervalMs: number;
+  readonly pingIntervalMs: number;
+  readonly maxBufferedBytes: number;
+  readonly maxDepth: number;
+  readonly messageRate: RateLimitConfig;
+}
+
+export interface CoinGeckoConfig {
+  readonly baseUrl: string;
+  readonly apiKey: string | undefined;
+  readonly plan: 'demo' | 'pro';
+  readonly upstreamPerMinute: number;
+  readonly cacheMaxEntries: number;
+  readonly staleMaxMs: number;
+  readonly timeoutMs: number;
+}
+
+export interface AlertsConfig {
+  readonly checkIntervalMs: number;
+  readonly maxPerUser: number;
+}
+
+/** none = AI off; anthropic = Claude Messages API; openai_compatible = any OpenAI-style Chat Completions API. */
+export type AiProviderName = 'none' | 'anthropic' | 'openai_compatible';
+
+export interface AiConfig {
+  readonly provider: AiProviderName;
+  /** Server-side secret. Never logged, never sent to the app. Optional only for a local model on this machine. */
+  readonly apiKey: string | undefined;
+  readonly model: string | undefined;
+  readonly baseUrl: string;
+  readonly maxOutputTokens: number;
+  readonly temperature: number;
+  /** Total time for one answer, retries included. */
+  readonly timeoutMs: number;
+  /** Extra attempts after a quick transient failure (5xx, overload, 429 with Retry-After, network). */
+  readonly maxRetries: number;
+  readonly userDailyRequests: number;
+  readonly userDailyTokens: number;
+  readonly globalDailyTokens: number;
+  readonly userRequestsPerMinute: number;
+  readonly maxConcurrent: number;
+  readonly maxInputChars: number;
+  readonly historyMessages: number;
+  /** Dialogs untouched for this many days are deleted; 0 = keep until the user deletes them. */
+  readonly historyRetentionDays: number;
+  /** Provider price in USD per million tokens (from the provider's price list); null = cost not tracked. */
+  readonly priceInputPerMTok: number | null;
+  readonly priceOutputPerMTok: number | null;
+  /** Server-wide daily spend cap in USD (needs both prices); null = only the token budget applies. */
+  readonly dailyCostLimitUsd: number | null;
+}
+
+const AI_DEFAULT_BASE_URL: Record<AiProviderName, string> = {
+  none: 'https://api.anthropic.com',
+  anthropic: 'https://api.anthropic.com',
+  openai_compatible: 'https://api.openai.com/v1',
+};
+
+/** A model server on this machine (e.g. a self-hosted model) may use plain http and needs no key. */
+export function isLoopbackUrl(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.replace(/^\[|\]$/g, '');
+    return host === 'localhost' || host === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
+  } catch {
+    return false;
+  }
+}
+
+export interface SupportConfig {
+  /** Public contact address shown in the app. Not a secret. */
+  readonly email: string | undefined;
+  /** Where new tickets are forwarded (helpdesk or chat webhook). Secret: it is never returned by the API. */
+  readonly webhookUrl: string | undefined;
+}
+
+export interface AppConfig {
+  readonly nodeEnv: 'development' | 'test' | 'production';
+  readonly host: string;
+  readonly port: number;
+  readonly logLevel: LogLevel;
+  readonly trustProxy: boolean;
+  readonly databasePath: string;
+  /** Feed settings; `symbol`/`baseAsset` are those of the first (default) pair. */
+  readonly market: MarketConfig;
+  readonly markets: MarketsConfig;
+  readonly spread: SpreadSettings;
+  readonly demo: DemoConfig;
+  readonly api: ApiConfig;
+  readonly auth: AuthConfig;
+  readonly ws: WsConfig;
+  readonly coingecko: CoinGeckoConfig;
+  readonly alerts: AlertsConfig;
+  readonly ai: AiConfig;
+  readonly support: SupportConfig;
+  readonly email: EmailConfig;
+  readonly ops: OpsConfig;
+}
+
+class Reader {
+  readonly problems: string[] = [];
+  private readonly env: Env;
+
+  constructor(env: Env) {
+    this.env = env;
+  }
+
+  private raw(name: string): string | undefined {
+    const value = this.env[name]?.trim();
+    return value === undefined || value === '' ? undefined : value;
+  }
+
+  str(name: string, fallback: string, pattern?: RegExp): string {
+    const value = this.raw(name) ?? fallback;
+    if (pattern !== undefined && !pattern.test(value)) {
+      this.problems.push(`${name} has an invalid format`);
+      return fallback;
+    }
+    return value;
+  }
+
+  optionalStr(name: string): string | undefined {
+    return this.raw(name);
+  }
+
+  int(name: string, fallback: number, min: number, max: number): number {
+    const text = this.raw(name);
+    if (text === undefined) return fallback;
+    if (!/^-?\d+$/.test(text)) {
+      this.problems.push(`${name} must be an integer`);
+      return fallback;
+    }
+    const value = Number(text);
+    if (!Number.isSafeInteger(value) || value < min || value > max) {
+      this.problems.push(`${name} must be between ${min} and ${max}`);
+      return fallback;
+    }
+    return value;
+  }
+
+  dec(name: string, fallback: string, min: string, max: string, options: { exclusiveMin?: boolean } = {}): Decimal {
+    const text = this.raw(name) ?? fallback;
+    const value = Decimal.tryParse(text);
+    const lo = Decimal.parse(min);
+    const hi = Decimal.parse(max);
+    if (value === null) {
+      this.problems.push(`${name} must be a plain decimal number (no exponent)`);
+      return Decimal.parse(fallback);
+    }
+    const belowMin = options.exclusiveMin === true ? value.lte(lo) : value.lt(lo);
+    if (belowMin || value.gt(hi)) {
+      this.problems.push(`${name} must be ${options.exclusiveMin === true ? '>' : '>='} ${min} and <= ${max}`);
+      return Decimal.parse(fallback);
+    }
+    return value;
+  }
+
+  optionalDec(name: string, min: string, max: string): Decimal | undefined {
+    if (this.raw(name) === undefined) return undefined;
+    return this.dec(name, min, min, max);
+  }
+
+  bool(name: string, fallback: boolean): boolean {
+    const text = this.raw(name)?.toLowerCase();
+    if (text === undefined) return fallback;
+    if (text === 'true' || text === '1') return true;
+    if (text === 'false' || text === '0') return false;
+    this.problems.push(`${name} must be true or false`);
+    return fallback;
+  }
+
+  oneOf<T extends string>(name: string, fallback: T, allowed: readonly T[]): T {
+    const text = this.raw(name);
+    if (text === undefined) return fallback;
+    const match = allowed.find((candidate) => candidate === text);
+    if (match === undefined) {
+      this.problems.push(`${name} must be one of: ${allowed.join(', ')}`);
+      return fallback;
+    }
+    return match;
+  }
+
+  list(name: string, fallback = ''): string[] {
+    const text = this.raw(name) ?? fallback;
+    return text.split(',').map((item) => item.trim()).filter((item) => item.length > 0);
+  }
+
+  url(name: string, fallback: string | undefined, options: { httpsOnly: boolean }): string | undefined {
+    const text = this.raw(name) ?? fallback;
+    if (text === undefined) return undefined;
+    let parsed: URL;
+    try {
+      parsed = new URL(text);
+    } catch {
+      this.problems.push(`${name} must be an absolute URL`);
+      return fallback;
+    }
+    const allowed = options.httpsOnly ? ['https:'] : ['https:', 'http:'];
+    if (!allowed.includes(parsed.protocol) || parsed.username !== '' || parsed.password !== '') {
+      this.problems.push(`${name} must be an ${options.httpsOnly ? 'https://' : 'http(s)://'} URL without credentials`);
+      return fallback;
+    }
+    return text.replace(/\/+$/, '');
+  }
+}
+
+const PAIR_RE = /^([A-Z0-9]{2,10})\/([A-Z0-9]{2,10})(?:=([a-z0-9][a-z0-9-]{0,79}))?$/;
+
+/**
+ * Reads and validates the environment. Every problem is reported at once. Nothing secret is ever
+ * echoed in an error message.
+ */
+export function loadConfig(env: Env): AppConfig {
+  const r = new Reader(env);
+
+  const nodeEnv = r.oneOf('NODE_ENV', 'development', ['development', 'test', 'production'] as const);
+  const production = nodeEnv === 'production';
+  const allowInsecureUpstreams = r.bool('ALLOW_INSECURE_FEED', false) && !production;
+
+  // ---- markets
+  const pairs: PairConfig[] = [];
+  for (const item of r.list('MARKET_PAIRS', 'BTC/USDT,ETH/USDT,SOL/USDT')) {
+    const match = PAIR_RE.exec(item);
+    if (match === null) {
+      r.problems.push('MARKET_PAIRS must be a comma-separated list like BTC/USDT,ETH/USDT (optionally with a CoinGecko id: ARB/USDT=arbitrum)');
+      continue;
+    }
+    const baseAsset = match[1] ?? '';
+    const quoteAsset = match[2] ?? '';
+    const coinId = match[3] ?? KNOWN_COIN_IDS[baseAsset] ?? null;
+    if (!pairs.some((p) => p.symbol === `${baseAsset}${quoteAsset}`)) pairs.push({ symbol: `${baseAsset}${quoteAsset}`, baseAsset, quoteAsset, coinId });
+  }
+  if (pairs.length === 0) r.problems.push('MARKET_PAIRS must contain at least one pair');
+  if (pairs.length > 20) r.problems.push('MARKET_PAIRS supports at most 20 pairs');
+  const quoteAsset = pairs[0]?.quoteAsset ?? 'USDT';
+  if (pairs.some((p) => p.quoteAsset !== quoteAsset)) r.problems.push('All MARKET_PAIRS must use the same quote asset');
+  if (pairs.some((p) => p.baseAsset === quoteAsset)) r.problems.push('A base asset in MARKET_PAIRS can not equal the quote asset');
+  const dataMode = r.oneOf('MARKET_DATA_MODE', 'live', ['live', 'simulated'] as const);
+  if (dataMode === 'simulated' && production) r.problems.push('MARKET_DATA_MODE=simulated is not allowed when NODE_ENV=production');
+
+  const wsUrl = r.str('BYBIT_WS_URL', 'wss://stream.bybit.com/v5/public/spot');
+  if (!/^wss?:\/\/[^\s]+$/.test(wsUrl)) r.problems.push('BYBIT_WS_URL must be a ws:// or wss:// URL');
+  if (wsUrl.startsWith('ws://') && !allowInsecureUpstreams) {
+    r.problems.push('BYBIT_WS_URL must use wss:// (ws:// is allowed only with ALLOW_INSECURE_FEED=true outside production)');
+  }
+  const restUrl = r.url('BYBIT_REST_URL', 'https://api.bybit.com', { httpsOnly: !allowInsecureUpstreams }) ?? 'https://api.bybit.com';
+  const depth = r.int('ORDERBOOK_DEPTH', 50, 1, 1000);
+  if (![1, 50, 200, 1000].includes(depth)) r.problems.push('ORDERBOOK_DEPTH must be 1, 50, 200 or 1000 for Bybit spot');
+
+  const heartbeatIntervalMs = r.int('HEARTBEAT_INTERVAL_MS', 20_000, 1_000, 60_000);
+  const heartbeatTimeoutMs = r.int('HEARTBEAT_TIMEOUT_MS', 45_000, 2_000, 300_000);
+  if (heartbeatTimeoutMs <= heartbeatIntervalMs) r.problems.push('HEARTBEAT_TIMEOUT_MS must be greater than HEARTBEAT_INTERVAL_MS');
+  const reconnectBaseMs = r.int('RECONNECT_BASE_MS', 1_000, 100, 60_000);
+  const reconnectMaxMs = r.int('RECONNECT_MAX_MS', 30_000, 100, 600_000);
+  if (reconnectMaxMs < reconnectBaseMs) r.problems.push('RECONNECT_MAX_MS must not be smaller than RECONNECT_BASE_MS');
+  const jitter = r.oneOf('RECONNECT_JITTER', 'equal', ['equal', 'full', 'none'] as const);
+  const staleAfterMs = r.int('MARKET_STALE_MS', 5_000, 500, 600_000);
+  const first = pairs[0] ?? { symbol: 'BTCUSDT', baseAsset: 'BTC', quoteAsset: 'USDT' };
+
+  const market: MarketConfig = {
+    wsUrl,
+    symbol: first.symbol,
+    baseAsset: first.baseAsset,
+    quoteAsset: first.quoteAsset,
+    depth,
+    staleAfterMs,
+    heartbeatIntervalMs,
+    heartbeatTimeoutMs,
+    subscribeTimeoutMs: r.int('SUBSCRIBE_TIMEOUT_MS', 10_000, 500, 120_000),
+    connectTimeoutMs: r.int('CONNECT_TIMEOUT_MS', 10_000, 500, 120_000),
+    reconnect: { baseMs: reconnectBaseMs, maxMs: reconnectMaxMs, jitter },
+    stableConnectionMs: r.int('STABLE_CONNECTION_MS', 30_000, 1_000, 3_600_000),
+    maxBookLevelsPerSide: Math.max(depth * 2, 100),
+  };
+
+  const qtyStep = r.dec('QTY_STEP', '0.000001', '0', '1000', { exclusiveMin: true });
+  const minQty = r.dec('MIN_ORDER_QTY', '0.00005', '0', '1000000', { exclusiveMin: true });
+  if (!minQty.isMultipleOf(qtyStep)) r.problems.push('MIN_ORDER_QTY must be a multiple of QTY_STEP');
+  const markets: MarketsConfig = {
+    pairs,
+    quoteAsset,
+    dataMode,
+    restUrl,
+    fetchInstruments: r.bool('INSTRUMENTS_FETCH', true),
+    instrumentsRefreshMs: r.int('INSTRUMENTS_REFRESH_MS', 3_600_000, 60_000, 86_400_000),
+    fallbackRules: { tickSize: r.dec('TICK_SIZE', '0.01', '0', '1000', { exclusiveMin: true }), qtyStep, minQty },
+  };
+
+  // ---- spread
+  const spreadPercent = r.dec('SPREAD_PERCENT', '0.10', '0', '10');
+  const bidOverride = r.optionalDec('BID_SPREAD_PERCENT', '0', '10');
+  const askOverride = r.optionalDec('ASK_SPREAD_PERCENT', '0', '10');
+  const spread: SpreadSettings = {
+    bidPercent: bidOverride ?? spreadPercent,
+    askPercent: askOverride ?? spreadPercent,
+    maxRawSpreadPercent: r.dec('MAX_RAW_SPREAD_PERCENT', '1', '0', '50', { exclusiveMin: true }),
+  };
+
+  // ---- demo trading
+  const minNotional = r.dec('MIN_ORDER_NOTIONAL', '5', '0', '1000000000');
+  const maxNotional = r.dec('MAX_ORDER_NOTIONAL', '100000', '0', '1000000000', { exclusiveMin: true });
+  if (minNotional.gt(maxNotional)) r.problems.push('MIN_ORDER_NOTIONAL must not exceed MAX_ORDER_NOTIONAL');
+  const demo: DemoConfig = {
+    feePercent: r.dec('DEMO_FEE_PERCENT', '0.10', '0', '5'),
+    initialQuoteBalance: r.dec('DEMO_INITIAL_QUOTE_BALANCE', '10000', '0', '1000000000'),
+    minNotional,
+    maxNotional,
+    defaultMaxSlippagePercent: r.dec('DEMO_DEFAULT_MAX_SLIPPAGE_PERCENT', '1', '0', '10', { exclusiveMin: true }),
+    maxSlippagePercentLimit: r.dec('DEMO_MAX_SLIPPAGE_PERCENT_LIMIT', '10', '0', '100', { exclusiveMin: true }),
+    quotePrecision: r.int('QUOTE_PRECISION', 8, 0, 12),
+    maxOpenOrders: r.int('DEMO_MAX_OPEN_ORDERS', 50, 1, 500),
+    limitPriceBandPercent: r.dec('DEMO_LIMIT_PRICE_BAND_PERCENT', '50', '0', '95', { exclusiveMin: true }),
+    limitCheckMs: r.int('DEMO_LIMIT_CHECK_MS', 1_000, 100, 60_000),
+  };
+  if (demo.defaultMaxSlippagePercent.gt(demo.maxSlippagePercentLimit)) {
+    r.problems.push('DEMO_DEFAULT_MAX_SLIPPAGE_PERCENT must not exceed DEMO_MAX_SLIPPAGE_PERCENT_LIMIT');
+  }
+
+  // ---- HTTP API and accounts
+  const corsAllowedOrigins = r.list('CORS_ALLOWED_ORIGINS');
+  if (corsAllowedOrigins.some((origin) => origin === '*' || !/^https?:\/\/[^\s/]+$/.test(origin))) {
+    r.problems.push('CORS_ALLOWED_ORIGINS must list exact origins like https://app.example.com ("*" is not allowed)');
+  }
+  const api: ApiConfig = {
+    bodyLimitBytes: r.int('API_BODY_LIMIT_BYTES', 16_384, 1_024, 1_048_576),
+    requestTimeoutMs: r.int('API_REQUEST_TIMEOUT_MS', 15_000, 1_000, 120_000),
+    rateLimit: { capacity: r.int('RATE_LIMIT_BURST', 60, 1, 10_000), refillPerSec: r.int('RATE_LIMIT_PER_SEC', 20, 1, 10_000) },
+    orderRateLimit: { capacity: r.int('ORDER_RATE_LIMIT_BURST', 10, 1, 1_000), refillPerSec: r.int('ORDER_RATE_LIMIT_PER_SEC', 2, 1, 1_000) },
+    corsAllowedOrigins,
+  };
+  const scryptCost = r.int('PASSWORD_SCRYPT_COST', 15, 10, 20);
+  if (production && scryptCost < 15) r.problems.push('PASSWORD_SCRYPT_COST must be at least 15 when NODE_ENV=production');
+  const auth: AuthConfig = {
+    scryptCost,
+    sessionTtlMs: r.int('SESSION_TTL_DAYS', 30, 1, 365) * 86_400_000,
+    rateLimit: { capacity: r.int('AUTH_RATE_LIMIT_BURST', 10, 1, 10_000), perMinute: r.int('AUTH_RATE_LIMIT_PER_MIN', 10, 1, 10_000) },
+    maxLoginFailures: r.int('LOGIN_MAX_FAILURES', 5, 1, 100),
+    lockoutMs: r.int('LOGIN_LOCKOUT_MS', 900_000, 1_000, 86_400_000),
+    registrationsPerIpPerDay: r.int('REGISTRATIONS_PER_IP_PER_DAY', 20, 1, 100_000),
+  };
+
+  // ---- WebSocket API
+  const ws: WsConfig = {
+    path: r.str('WS_PATH', '/ws', /^\/[A-Za-z0-9/_-]*$/),
+    maxClients: r.int('WS_MAX_CLIENTS', 1_000, 1, 100_000),
+    maxConnectionsPerIp: r.int('WS_MAX_CONNECTIONS_PER_IP', 20, 1, 10_000),
+    maxPayloadBytes: r.int('WS_MAX_PAYLOAD_BYTES', 4_096, 128, 1_048_576),
+    allowedOrigins: r.list('WS_ALLOWED_ORIGINS'),
+    broadcastIntervalMs: r.int('WS_BROADCAST_INTERVAL_MS', 250, 20, 10_000),
+    pingIntervalMs: r.int('WS_PING_INTERVAL_MS', 20_000, 1_000, 300_000),
+    maxBufferedBytes: r.int('WS_MAX_BUFFERED_BYTES', 1_048_576, 1_024, 67_108_864),
+    maxDepth: Math.min(r.int('WS_MAX_BOOK_DEPTH', 25, 1, 1000), depth),
+    messageRate: { capacity: r.int('WS_MESSAGE_BURST', 20, 1, 1_000), refillPerSec: r.int('WS_MESSAGES_PER_SEC', 5, 1, 1_000) },
+  };
+
+  // ---- CoinGecko gateway
+  const coingecko: CoinGeckoConfig = {
+    baseUrl: r.url('COINGECKO_BASE_URL', 'https://api.coingecko.com/api/v3', { httpsOnly: !allowInsecureUpstreams }) ?? 'https://api.coingecko.com/api/v3',
+    apiKey: r.optionalStr('COINGECKO_API_KEY'),
+    plan: r.oneOf('COINGECKO_API_PLAN', 'demo', ['demo', 'pro'] as const),
+    upstreamPerMinute: r.int('COINGECKO_UPSTREAM_PER_MIN', 25, 1, 10_000),
+    cacheMaxEntries: r.int('COINGECKO_CACHE_MAX_ENTRIES', 1_000, 10, 100_000),
+    staleMaxMs: r.int('COINGECKO_STALE_MAX_MS', 3_600_000, 0, 86_400_000),
+    timeoutMs: r.int('COINGECKO_TIMEOUT_MS', 8_000, 500, 60_000),
+  };
+
+  const alerts: AlertsConfig = {
+    checkIntervalMs: r.int('ALERTS_CHECK_INTERVAL_MS', 60_000, 1_000, 3_600_000),
+    maxPerUser: r.int('ALERTS_MAX_PER_USER', 50, 1, 1_000),
+  };
+
+  // ---- AI gateway
+  const aiProvider: AiProviderName = r.oneOf('AI_PROVIDER', 'none', ['none', 'anthropic', 'openai_compatible'] as const);
+  const aiBaseUrlRaw = env.AI_BASE_URL?.trim();
+  const aiLoopback = aiBaseUrlRaw !== undefined && aiBaseUrlRaw !== '' && isLoopbackUrl(aiBaseUrlRaw);
+  const aiBaseUrl = r.url('AI_BASE_URL', AI_DEFAULT_BASE_URL[aiProvider], { httpsOnly: !allowInsecureUpstreams && !aiLoopback }) ?? AI_DEFAULT_BASE_URL[aiProvider];
+  const aiApiKey = r.optionalStr('AI_API_KEY');
+  const aiModel = r.optionalStr('AI_MODEL');
+  if (aiApiKey !== undefined && (aiApiKey.length < 20 || aiApiKey.length > 512 || /\s/.test(aiApiKey))) {
+    r.problems.push('AI_API_KEY looks invalid (expected 20-512 characters without spaces)');
+  }
+  if (aiProvider !== 'none' && aiApiKey === undefined && !(aiProvider === 'openai_compatible' && aiLoopback)) {
+    r.problems.push('AI_API_KEY must be set when AI_PROVIDER is not none (only a local openai_compatible model on 127.0.0.1/localhost may run without a key)');
+  }
+  if (aiProvider !== 'none' && (aiModel === undefined || !/^[A-Za-z0-9._:/-]{2,100}$/.test(aiModel))) {
+    r.problems.push('AI_MODEL must be set to the provider model id when AI_PROVIDER is not none');
+  }
+  const ai: AiConfig = {
+    provider: aiProvider,
+    apiKey: aiApiKey,
+    model: aiModel,
+    baseUrl: aiBaseUrl,
+    maxOutputTokens: r.int('AI_MAX_OUTPUT_TOKENS', 800, 50, 8_000),
+    temperature: Number(r.dec('AI_TEMPERATURE', '0.3', '0', '1').toString()),
+    timeoutMs: r.int('AI_TIMEOUT_MS', 30_000, 1_000, 120_000),
+    maxRetries: r.int('AI_MAX_RETRIES', 1, 0, 3),
+    userDailyRequests: r.int('AI_USER_DAILY_REQUESTS', 30, 1, 10_000),
+    userDailyTokens: r.int('AI_USER_DAILY_TOKENS', 40_000, 100, 10_000_000),
+    globalDailyTokens: r.int('AI_GLOBAL_DAILY_TOKENS', 2_000_000, 1_000, 1_000_000_000),
+    userRequestsPerMinute: r.int('AI_USER_REQUESTS_PER_MIN', 6, 1, 600),
+    maxConcurrent: r.int('AI_MAX_CONCURRENT', 4, 1, 100),
+    maxInputChars: r.int('AI_MAX_INPUT_CHARS', 2_000, 100, 20_000),
+    historyMessages: r.int('AI_HISTORY_MESSAGES', 12, 0, 100),
+    historyRetentionDays: r.int('AI_HISTORY_RETENTION_DAYS', 180, 0, 3650),
+    priceInputPerMTok: toNumber(r.optionalDec('AI_PRICE_INPUT_PER_MTOK', '0', '1000')),
+    priceOutputPerMTok: toNumber(r.optionalDec('AI_PRICE_OUTPUT_PER_MTOK', '0', '1000')),
+    dailyCostLimitUsd: toNumber(r.optionalDec('AI_DAILY_COST_LIMIT_USD', '0.01', '1000000')),
+  };
+  if (ai.dailyCostLimitUsd !== null && (ai.priceInputPerMTok === null || ai.priceOutputPerMTok === null)) {
+    r.problems.push('AI_DAILY_COST_LIMIT_USD needs AI_PRICE_INPUT_PER_MTOK and AI_PRICE_OUTPUT_PER_MTOK (prices from the provider price list)');
+  }
+
+  const supportEmail = r.optionalStr('SUPPORT_EMAIL');
+  if (supportEmail !== undefined && !/^[^\s@]{1,64}@[^\s@]{1,190}\.[A-Za-z]{2,24}$/.test(supportEmail)) r.problems.push('SUPPORT_EMAIL must be an e-mail address');
+  const support: SupportConfig = {
+    email: supportEmail,
+    webhookUrl: r.url('SUPPORT_WEBHOOK_URL', undefined, { httpsOnly: !allowInsecureUpstreams }),
+  };
+
+  // ---- e-mail verification
+  const verification = r.oneOf('EMAIL_VERIFICATION', 'required', ['required', 'off'] as const);
+  const emailProvider = r.oneOf('EMAIL_PROVIDER', (production ? 'none' : 'log') as EmailProviderName, ['none', 'log', 'outbox', 'resend', 'webhook'] as const);
+  const emailFrom = r.optionalStr('EMAIL_FROM');
+  const emailApiKey = r.optionalStr('EMAIL_API_KEY');
+  const emailWebhook = r.url('EMAIL_WEBHOOK_URL', undefined, { httpsOnly: !allowInsecureUpstreams });
+  const outboxPath = r.optionalStr('EMAIL_OUTBOX_PATH');
+  if (production && (emailProvider === 'log' || emailProvider === 'outbox')) r.problems.push(`EMAIL_PROVIDER=${emailProvider} is for development only, not for NODE_ENV=production`);
+  if (production && verification === 'required' && emailProvider === 'none') {
+    r.problems.push('EMAIL_VERIFICATION=required needs EMAIL_PROVIDER=resend or webhook in production (or EMAIL_VERIFICATION=off, which leaves AI open to throwaway accounts)');
+  }
+  if (emailProvider === 'resend' && (emailApiKey === undefined || emailFrom === undefined)) r.problems.push('EMAIL_PROVIDER=resend needs EMAIL_API_KEY and EMAIL_FROM');
+  if (emailProvider === 'webhook' && emailWebhook === undefined) r.problems.push('EMAIL_PROVIDER=webhook needs EMAIL_WEBHOOK_URL');
+  if (emailProvider === 'outbox' && outboxPath === undefined) r.problems.push('EMAIL_PROVIDER=outbox needs EMAIL_OUTBOX_PATH');
+  if (emailFrom !== undefined && !/^([^<>\r\n]{1,80} <)?[^\s@<>]{1,64}@[^\s@<>]{1,190}\.[A-Za-z]{2,24}>?$/.test(emailFrom)) r.problems.push('EMAIL_FROM must be an address like "VeltriX <no-reply@example.com>"');
+  const email: EmailConfig = {
+    verification,
+    provider: emailProvider,
+    from: emailFrom,
+    apiKey: emailApiKey,
+    webhookUrl: emailWebhook,
+    outboxPath,
+    codeTtlMs: r.int('EMAIL_CODE_TTL_MIN', 30, 5, 1_440) * 60_000,
+    resendCooldownMs: r.int('EMAIL_RESEND_COOLDOWN_SEC', 60, 10, 3_600) * 1_000,
+    maxSendsPerDay: r.int('EMAIL_MAX_SENDS_PER_DAY', 5, 1, 100),
+    maxAttempts: r.int('EMAIL_CODE_MAX_ATTEMPTS', 5, 1, 20),
+  };
+
+  const opsToken = r.optionalStr('OPS_TOKEN');
+  if (opsToken !== undefined && !/^[A-Za-z0-9_-]{32,256}$/.test(opsToken)) r.problems.push('OPS_TOKEN must be 32-256 characters: letters, digits, "-" or "_"');
+  const ops: OpsConfig = { token: opsToken };
+
+  const port = r.int('PORT', 8080, 0, 65_535);
+  const host = r.str('HOST', '127.0.0.1', /^[A-Za-z0-9.:-]{1,253}$/);
+  const logLevel = r.oneOf('LOG_LEVEL', 'info', ['debug', 'info', 'warn', 'error', 'silent'] as const);
+  const trustProxy = r.bool('TRUST_PROXY', false);
+  const databasePath = r.str('DATABASE_PATH', './data/veltrix.db', /^(:memory:|[^\0]{1,1024})$/);
+  if (production && databasePath === ':memory:') r.problems.push('DATABASE_PATH=:memory: is not allowed when NODE_ENV=production');
+
+  if (r.problems.length > 0) throw new ConfigError(r.problems);
+  return { nodeEnv, host, port, logLevel, trustProxy, databasePath, market, markets, spread, demo, api, auth, ws, coingecko, alerts, ai, support, email, ops };
+}
+
+function toNumber(value: Decimal | undefined): number | null {
+  return value === undefined ? null : Number(value.toString());
+}
+
+/** Configuration summary that is safe to log or return: secrets are replaced by booleans. */
+export function toSafeSummary(config: AppConfig): Record<string, unknown> {
+  return {
+    nodeEnv: config.nodeEnv,
+    listen: `${config.host}:${config.port}`,
+    pairs: config.markets.pairs.map((p) => p.symbol),
+    dataMode: config.markets.dataMode,
+    feedUrl: config.market.wsUrl,
+    depth: config.market.depth,
+    database: config.databasePath === ':memory:' ? ':memory:' : 'file',
+    spread: { bidPercent: config.spread.bidPercent.toString(), askPercent: config.spread.askPercent.toString() },
+    demoFeePercent: config.demo.feePercent.toString(),
+    coingeckoKeyConfigured: config.coingecko.apiKey !== undefined,
+    aiProvider: config.ai.provider,
+    aiModel: config.ai.provider === 'none' ? null : (config.ai.model ?? null),
+    aiKeyConfigured: config.ai.apiKey !== undefined,
+    supportWebhookConfigured: config.support.webhookUrl !== undefined,
+    emailVerification: config.email.verification,
+    emailProvider: config.email.provider,
+    aiCostTracked: config.ai.priceInputPerMTok !== null && config.ai.priceOutputPerMTok !== null,
+    aiDailyCostLimitUsd: config.ai.dailyCostLimitUsd,
+    opsEndpoint: config.ops.token !== undefined,
+    trustProxy: config.trustProxy,
+    corsAllowedOrigins: config.api.corsAllowedOrigins,
+    wsAllowedOrigins: config.ws.allowedOrigins,
+  };
+}

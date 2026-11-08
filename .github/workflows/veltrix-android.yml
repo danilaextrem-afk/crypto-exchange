@@ -1,0 +1,187 @@
+name: VeltriX — tests, Android APK/AAB, emulator smoke test
+
+# Ветка veltrix: проект VeltriX (сервер + мобильное приложение Expo). FreeVPN в этом репозитории
+# живёт в своих ветках и этим сценарием не затрагивается.
+#
+# 1. verify  — проверка типов, линтер, все тесты сервера и логики приложения, аудит зависимостей.
+# 2. android — `expo prebuild` + Gradle: release APK (для установки) и AAB (для Google Play).
+#              Приложение самостоятельное: Expo Go не нужен.
+# 3. smoke   — APK ставится на эмулятор Android 14, запускается, проверяется, что процесс жив,
+#              в журнале нет падений; снимок экрана — в артефактах.
+
+on:
+  push:
+    branches: [veltrix]
+    paths-ignore: ["**.md", "docs/**"]
+  workflow_dispatch:
+
+concurrency:
+  group: veltrix-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            mobile/package-lock.json
+      - name: Install
+        run: |
+          npm ci --prefix backend
+          npm ci --prefix mobile
+      - name: Typecheck (server, app with stubs)
+        run: npm run typecheck --prefix backend
+      - name: Typecheck (app with real Expo types)
+        working-directory: mobile
+        run: npx tsc --noEmit
+      - name: Lint
+        working-directory: mobile
+        run: npx expo lint
+      - name: Server tests
+        run: npm test --prefix backend
+      - name: App logic tests
+        run: npm run test:mobile --prefix backend
+      - name: Dependency audit (report only)
+        run: |
+          npm audit --prefix backend --omit=dev || true
+          npm audit --prefix mobile --omit=dev || true
+
+  android:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install app dependencies
+        run: npm ci --prefix mobile
+      - name: Generate the native Android project
+        working-directory: mobile
+        env:
+          # Optional: a server address compiled in (repository variable). Without it the app asks for
+          # the address on the first screen. Not a secret: never put keys here.
+          EXPO_PUBLIC_VELTRIX_API_URL: ${{ vars.VELTRIX_API_URL }}
+        run: npx expo prebuild --platform android --no-install --clean
+      - name: Prepare signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.VELTRIX_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.VELTRIX_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.VELTRIX_KEY_ALIAS }}
+        working-directory: mobile/android
+        run: |
+          # With repository secrets: a permanent key, updates install over the old version.
+          # Without them: Expo's template debug key (fine for testing, NOT for a store release).
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > app/release.jks
+            cat >> gradle.properties <<EOF
+          VELTRIX_UPLOAD_STORE_FILE=release.jks
+          VELTRIX_UPLOAD_STORE_PASSWORD=$KEYSTORE_PASSWORD
+          VELTRIX_UPLOAD_KEY_ALIAS=$KEY_ALIAS
+          VELTRIX_UPLOAD_KEY_PASSWORD=$KEYSTORE_PASSWORD
+          EOF
+            python3 - <<'PY'
+          import re
+          p = 'app/build.gradle'
+          s = open(p).read()
+          s = s.replace("signingConfigs {", """signingConfigs {
+                  release {
+                      storeFile file(VELTRIX_UPLOAD_STORE_FILE)
+                      storePassword VELTRIX_UPLOAD_STORE_PASSWORD
+                      keyAlias VELTRIX_UPLOAD_KEY_ALIAS
+                      keyPassword VELTRIX_UPLOAD_KEY_PASSWORD
+                  }""", 1)
+          s = re.sub(r"(release \{[^{}]*?)signingConfig signingConfigs\.debug", r"\1signingConfig signingConfigs.release", s, count=1, flags=re.S)
+          open(p, 'w').write(s)
+          PY
+            echo "Signed with the permanent key from repository secrets."
+          else
+            echo "::warning::No VELTRIX_KEYSTORE_BASE64 secret: the APK is signed with the Expo template debug key (testing only)."
+          fi
+      - name: Build release APK and AAB
+        working-directory: mobile/android
+        # Phones are arm64; x86_64 is only for the emulator test below.
+        run: ./gradlew --no-daemon -PreactNativeArchitectures=arm64-v8a,x86_64 assembleRelease bundleRelease
+      - name: Inspect
+        run: |
+          cp mobile/android/app/build/outputs/apk/release/app-release.apk VeltriX.apk
+          cp mobile/android/app/build/outputs/bundle/release/app-release.aab VeltriX.aab
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+          ls -l VeltriX.apk VeltriX.aab
+          sha256sum VeltriX.apk VeltriX.aab
+          "$BT/aapt2" dump badging VeltriX.apk | grep -E "^(package|sdkVersion|targetSdkVersion|uses-permission|native-code|application-label:)"
+          "$BT/apksigner" verify --verbose --print-certs VeltriX.apk | grep -E "^Verified|Signer #1 certificate (DN|SHA-256)"
+          # No secrets may be compiled into the app.
+          unzip -p VeltriX.apk assets/index.android.bundle > bundle.hbc
+          if grep -aE "sk-ant-|x-api-key|api\.anthropic\.com|api\.resend\.com|OPS_TOKEN" bundle.hbc; then echo "::error::secret-like string in the bundle"; exit 1; fi
+          echo "bundle: no secret-like strings"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VeltriX-apk
+          path: VeltriX.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VeltriX-aab
+          path: VeltriX.aab
+
+  smoke:
+    needs: android
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: VeltriX-apk
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /usr/share/swift \
+            /usr/local/lib/android/sdk/ndk "$AGENT_TOOLSDIRECTORY/CodeQL" /usr/local/share/powershell /usr/local/share/chromium
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install and launch on Android 14 emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          cores: 4
+          ram-size: 4096M
+          disable-animations: true
+          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: |
+            adb install -r VeltriX.apk
+            adb logcat -c
+            adb shell monkey -p com.veltrix.app -c android.intent.category.LAUNCHER 1
+            sleep 30
+            adb exec-out screencap -p > launch.png
+            adb logcat -d > logcat.txt
+            adb shell pidof com.veltrix.app || (echo "::error::app process is not running"; tail -n 200 logcat.txt; exit 1)
+            if grep -E "FATAL EXCEPTION|AndroidRuntime: Process: com.veltrix.app" logcat.txt; then echo "::error::crash in logcat"; exit 1; fi
+            adb shell dumpsys activity activities | grep -m1 -E "mResumedActivity|topResumedActivity" | tee resumed.txt
+            grep -q "com.veltrix.app" resumed.txt || (echo "::error::VeltriX is not in the foreground"; exit 1)
+            echo "Launched without Expo Go, no crash after 30 s."
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: VeltriX-emulator-smoke
+          path: |
+            launch.png
+            logcat.txt

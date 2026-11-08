@@ -1,0 +1,28 @@
+{
+  "name": "veltrix-backend",
+  "version": "1.0.0",
+  "description": "VeltriX 1.0 backend: accounts, DEMO trading on live Bybit order books, portfolio, notifications, price alerts, CoinGecko gateway, AI gateway. Node.js + TypeScript, no runtime dependencies.",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "check:node": "node scripts/check-node.mjs",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.mobile-check.json && tsc -p ../tools/typecheck/tsconfig.mobile.json",
+    "test": "node scripts/check-node.mjs && node --experimental-strip-types --no-warnings --test --test-reporter=spec \"tests/**/*.test.ts\"",
+    "build": "tsc -p tsconfig.build.json",
+    "verify": "npm run typecheck && npm test && npm run test:mobile && npm run build",
+    "start": "node scripts/check-node.mjs && node --disable-warning=ExperimentalWarning dist/main.js",
+    "start:env": "node scripts/check-node.mjs && node --disable-warning=ExperimentalWarning --env-file=.env dist/main.js",
+    "dev": "node scripts/check-node.mjs && node --experimental-strip-types --disable-warning=ExperimentalWarning --env-file-if-exists=.env src/main.ts",
+    "dev:fake": "node scripts/check-node.mjs && node --experimental-strip-types --disable-warning=ExperimentalWarning src/dev/run-fake.ts",
+    "test:mobile": "node scripts/check-node.mjs && node --experimental-strip-types --no-warnings --import ../tools/mobile-tests/register.mjs --import ../tools/mobile-tests/jest-globals.mjs --test --test-reporter=spec \"../mobile/src/**/__tests__/*.test.ts\"",
+    "test:ai-live": "node scripts/check-node.mjs && node --experimental-strip-types --disable-warning=ExperimentalWarning --env-file-if-exists=.env --test --test-reporter=spec tests-live/ai-live.test.ts",
+    "smoke:live": "node scripts/check-node.mjs && node --experimental-strip-types --disable-warning=ExperimentalWarning --env-file-if-exists=.env scripts/live-smoke.ts"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.3",
+    "typescript": "6.0.3"
+  }
+}

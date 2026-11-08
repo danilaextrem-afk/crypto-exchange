@@ -1,0 +1,164 @@
+import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+
+import { ApiError } from '../api/client';
+import type { PublicConfig, UserSettings, UserView } from '../api/contracts';
+import { api, onSessionExpired } from '../api/runtime';
+
+export type AuthState =
+  | { readonly status: 'loading' }
+  /** A session exists but the server can not be reached: do not throw the user out. */
+  | { readonly status: 'offline' }
+  | { readonly status: 'signedOut'; readonly reason: 'expired' | null }
+  | { readonly status: 'signedIn'; readonly user: UserView; readonly settings: UserSettings };
+
+interface AuthContextValue {
+  readonly state: AuthState;
+  /** Public server configuration (pairs, data mode, features); null until loaded. */
+  readonly config: PublicConfig | null;
+  readonly configError: ApiError | null;
+  readonly configured: boolean;
+  signIn(email: string, password: string): Promise<void>;
+  signUp(email: string, password: string, displayName?: string): Promise<void>;
+  signOut(): Promise<void>;
+  signOutEverywhere(): Promise<void>;
+  retry(): Promise<void>;
+  updateSettings(patch: Partial<UserSettings>): Promise<void>;
+  updateProfile(displayName: string): Promise<void>;
+  changePassword(current: string, next: string): Promise<void>;
+  deleteAccount(password: string): Promise<void>;
+  reloadConfig(): Promise<void>;
+  /** Confirms the e-mail with the code from the letter and refreshes the user. */
+  verifyEmail(code: string): Promise<void>;
+  /** Re-reads the signed-in user (e.g. after confirming the e-mail on another device). */
+  refreshUser(): Promise<void>;
+}
+
+const AuthContext = createContext<AuthContextValue | null>(null);
+
+export function AuthProvider({ children }: { children: ReactNode }) {
+  const [state, setState] = useState<AuthState>({ status: 'loading' });
+  const [config, setConfig] = useState<PublicConfig | null>(null);
+  const [configError, setConfigError] = useState<ApiError | null>(null);
+  const mounted = useRef(true);
+
+  const reloadConfig = useCallback(async () => {
+    try {
+      const next = await api.config();
+      if (!mounted.current) return;
+      setConfig(next);
+      setConfigError(null);
+    } catch (error) {
+      if (mounted.current) setConfigError(error instanceof ApiError ? error : new ApiError('NETWORK', 'Network error', 0));
+    }
+  }, []);
+
+  const restore = useCallback(async () => {
+    setState({ status: 'loading' });
+    void reloadConfig();
+    if (!api.configured || !(await api.hasSession())) {
+      setState({ status: 'signedOut', reason: null });
+      return;
+    }
+    try {
+      const me = await api.me();
+      setState({ status: 'signedIn', user: me.user, settings: me.settings });
+    } catch (error) {
+      if (error instanceof ApiError && error.isOffline) setState({ status: 'offline' });
+      else setState({ status: 'signedOut', reason: error instanceof ApiError && error.code === 'UNAUTHORIZED' ? 'expired' : null });
+    }
+  }, [reloadConfig]);
+
+  useEffect(() => {
+    mounted.current = true;
+    void restore();
+    const off = onSessionExpired(() => setState({ status: 'signedOut', reason: 'expired' }));
+    return () => {
+      mounted.current = false;
+      off();
+    };
+  }, [restore]);
+
+  const value = useMemo<AuthContextValue>(() => {
+    const signedIn = (user: UserView, settings: UserSettings) => setState({ status: 'signedIn', user, settings });
+    const current = () => (state.status === 'signedIn' ? state : null);
+    return {
+      state,
+      config,
+      configError,
+      configured: api.configured,
+      async signIn(email, password) {
+        const { user } = await api.login(email, password);
+        const me = await api.me();
+        signedIn(user, me.settings);
+      },
+      async signUp(email, password, displayName) {
+        const { user } = await api.register(email, password, displayName);
+        const me = await api.me();
+        signedIn(user, me.settings);
+      },
+      async signOut() {
+        try {
+          await api.logout();
+        } finally {
+          setState({ status: 'signedOut', reason: null });
+        }
+      },
+      async signOutEverywhere() {
+        try {
+          await api.logoutAll();
+        } finally {
+          setState({ status: 'signedOut', reason: null });
+        }
+      },
+      retry: restore,
+      async updateSettings(patch) {
+        const now = current();
+        if (now === null) return;
+        signedIn(now.user, { ...now.settings, ...patch }); // optimistic
+        try {
+          const settings = await api.updateSettings(patch);
+          signedIn(now.user, settings);
+        } catch (error) {
+          signedIn(now.user, now.settings); // roll back
+          throw error;
+        }
+      },
+      async updateProfile(displayName) {
+        const now = current();
+        const user = await api.updateProfile(displayName);
+        if (now !== null) signedIn(user, now.settings);
+      },
+      async changePassword(currentPassword, nextPassword) {
+        await api.changePassword(currentPassword, nextPassword);
+      },
+      async deleteAccount(password) {
+        await api.deleteAccount(password);
+        setState({ status: 'signedOut', reason: null });
+      },
+      reloadConfig,
+      async verifyEmail(code) {
+        await api.verifyEmail(code);
+        const me = await api.me();
+        signedIn(me.user, me.settings);
+      },
+      async refreshUser() {
+        const me = await api.me();
+        signedIn(me.user, me.settings);
+      },
+    };
+  }, [state, config, configError, restore, reloadConfig]);
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+}
+
+export function useAuth(): AuthContextValue {
+  const value = useContext(AuthContext);
+  if (value === null) throw new Error('useAuth must be used inside <AuthProvider>');
+  return value;
+}
+
+/** Settings of the signed-in user (defaults while signed out). */
+export function useSettings(): UserSettings {
+  const { state } = useAuth();
+  return state.status === 'signedIn' ? state.settings : { hideBalances: false, confirmOrders: true, notifyOrderFills: true, deviceNotifications: true };
+}

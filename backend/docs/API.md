@@ -1,0 +1,354 @@
+# VeltriX 1.0 — API
+
+Базовый адрес — адрес сервера, например `http://127.0.0.1:8080`. Типы всех запросов и ответов — в `src/contracts/api-types.ts` (точные копии: `mobile-types/veltrix-api.ts`, `mobile/src/api/contracts.ts`). Тест `tests/docs-consistency.test.ts` сверяет этот документ с кодом: маршруты, отметки 🔒, сообщения WebSocket, коды ошибок, настройки.
+
+## Общие правила
+
+- **Формат.** JSON, `Content-Type: application/json` для тел запросов. Успех: `{ "ok": true, "data": … }`; для демо-торговли и портфеля — `{ "ok": true, "mode": "DEMO", "data": … }`. Ошибка: `{ "ok": false, "error": { "code", "message", "details"? } }`.
+- **Числа.** Цены, количества, суммы и проценты — **строки-десятичные** (`"60060.51"`). JSON-числа для денег не принимаются (`INVALID_QUANTITY` / `INVALID_REQUEST`). Время — Unix-миллисекунды UTC.
+- **Авторизация.** 🔒 — нужен заголовок `Authorization: Bearer <token>` (схема регистронезависима). Токен выдают `register` и `login`. Без него или с истёкшим токеном — `401 UNAUTHORIZED` и `WWW-Authenticate: Bearer`.
+- **Строгая проверка.** Неизвестные поля тела отклоняются (`400`). Значения полей (в том числе пароли) никогда не возвращаются в ошибках.
+- **Списки** — от новых к старым, `?limit=` и `?before=<nextCursor>` из предыдущей страницы: `{ "items": [...], "nextCursor": "123" | null }`.
+- **Лимиты.** Все запросы — по IP (`RATE_LIMIT_*`); регистрация, вход, смена пароля и удаление — отдельно по IP (`AUTH_RATE_LIMIT_*`); заявки — по пользователю (`ORDER_RATE_LIMIT_*`). Превышение — `429 RATE_LIMITED` и `Retry-After`.
+- **Заголовки безопасности** в каждом ответе: `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, CSP, `X-Request-Id`.
+- **CORS** — только для адресов из `CORS_ALLOWED_ORIGINS` (веб-версия). Мобильному приложению CORS не нужен.
+- **DEMO.** Все операции с деньгами виртуальные. Реальных ордеров, приватных API биржи и вывода средств нет (`tests/no-real-trading.test.ts`).
+
+## Сервис
+
+### `GET /health`
+Живость процесса: `{ status: "ok", serverTime }`.
+
+### `GET /ready`
+`200`, если поток стакана `live` по каждой паре; иначе `503 MARKET_DATA_UNAVAILABLE` с `details.markets`.
+
+### `GET /v1/config`
+Публичная конфигурация (`PublicConfig`): `dataMode` (`live` | `simulated` — приложение обязано показать плашку «симуляция»), `defaultSymbol`, `pairs` (id монеты CoinGecko `coinId` или `null` — связывайте страницу монеты с парой только по нему, не по тикеру; шаг цены, шаг и минимум количества, источник правил `exchange` | `config`), спред, параметры демо-торговли, доступность функций (`features.aiAssistant`, `aiSupport`, `supportTickets`, `supportEmail`), префикс шлюза `marketDataPath: "/v1/cg"`.
+
+## Рыночные данные (публичные)
+
+Котировки VeltriX = стакан Bybit spot + спред: цена продажи = bid Bybit − `SPREAD_PERCENT`, округление вниз до шага цены; цена покупки = ask Bybit + спред, округление вверх. Биржевые цены отдаются рядом без изменений. `?symbol=` — одна из `pairs` (по умолчанию `defaultSymbol`), иначе `400 UNKNOWN_SYMBOL`.
+
+### `GET /v1/market/status`
+`MarketStatusView`: `status` (`connecting` | `syncing` | `live` | `stale` | `disconnected`), возраст данных, число переподключений и пересинхронизаций.
+
+### `GET /v1/market/quote`
+`VeltrixQuote`. Если данных нет, они устарели или стакан некорректен — `503 QUOTE_UNAVAILABLE`, `details.reason`: `NO_BOOK` | `STALE` | `INVALID_PRICE` | `CROSSED_MARKET` | `RAW_SPREAD_TOO_WIDE` | `QUOTE_NOT_POSITIVE`.
+
+### `GET /v1/market/quotes`
+Котировки всех пар одним запросом: `{ quotes: [{ symbol, quote | null, unavailable: { reason, market } | null }], serverTime }`.
+
+### `GET /v1/market/orderbook`
+`?symbol=&depth=1..ORDERBOOK_DEPTH` (по умолчанию 20). `OrderBookView`: уровни VeltriX (`quote`) и биржи (`source`).
+
+### `GET /v1/market/candles`
+`?symbol=&interval=1m|5m|15m|1h|4h|1d|1w` (по умолчанию `1h`). `MarketCandles`: до 200 свечей от старых к новым из публичного `GET /v5/market/kline` Bybit. Цены — **биржевые, без спреда VeltriX** (`priceBasis: "exchange"`); последняя свеча ещё открыта. Кэш 5 с (1m) … 5 мин (1w), один запрос к бирже на пару и период одновременно. Если биржа не ответила — последняя удачная копия с `stale: true` (не старше 30 мин), иначе `503 MARKET_DATA_UNAVAILABLE`. `source: "simulated"` — локальная имитация в режиме разработки.
+
+### `GET /v1/market/ticker`
+`?symbol=` → `MarketTicker24h`: последняя цена, максимум и минимум за 24 ч, объём (базовый актив) и оборот (USDT), изменение за 24 ч в %. Из публичного `GET /v5/market/tickers` Bybit, **без спреда VeltriX**. Кэш 5 с; при сбое — копия с `stale: true` не старше 5 мин, иначе `503 MARKET_DATA_UNAVAILABLE`.
+
+### `GET /v1/market/trades`
+`?symbol=` → `MarketTrades`: 30 последних **публичных сделок биржи** (новые сверху; `side` — сторона инициатора). Из `GET /v5/market/recent-trade` Bybit. Демо-заявки VeltriX здесь не появляются никогда. Кэш 2 с, копия при сбое — как у статистики.
+
+### `GET /v1/cg/{path}`
+Шлюз к публичному API CoinGecko. Тело ответа — JSON CoinGecko **без изменений**. Заголовки: `X-VeltriX-Source: coingecko`, `X-VeltriX-Cache: hit | miss | stale`, `X-VeltriX-Fetched-At`, `X-VeltriX-Age-Ms`.
+
+| Путь | Параметры | Кэш |
+|---|---|---|
+| `coins/markets` | `vs_currency`*, `ids`, `category`, `order`, `per_page` ≤ 250, `page`, `sparkline`, `price_change_percentage`, `precision` | 30 с |
+| `coins/{id}/market_chart` | `vs_currency`*, `days`* (`1`…`9999` или `max`), `interval=daily`, `precision` | 1 мин (1 день), 5 мин (≤ 90 дней), 30 мин |
+| `coins/categories/list` | — | 6 ч |
+| `simple/price` | `ids`*, `vs_currencies`*, `include_market_cap`, `include_24hr_vol`, `include_24hr_change`, `include_last_updated_at`, `precision` | 20 с |
+| `search` | `query`* (1–64 символа) | 10 мин |
+| `global` | — | 1 мин |
+
+\* обязательный. Другие пути — `404`, неизвестные или неверные параметры — `400`. Если CoinGecko недоступен или исчерпан бюджет `COINGECKO_UPSTREAM_PER_MIN`, отдаются последние данные не старше `COINGECKO_STALE_MAX_MS` с `X-VeltriX-Cache: stale`; если их нет — `503 UPSTREAM_UNAVAILABLE` (`details.reason`: `RATE_LIMITED`, `TIMEOUT`, `NETWORK`, `HTTP_<код>`, `INVALID_JSON`). Неизвестная монета — `404 NOT_FOUND`. Данные никогда не подставляются.
+
+## Аккаунты
+
+### `POST /v1/auth/register`
+`{ email, password, displayName? }` → `201 { user, session: { token, expiresAt }, verification? }`. Почта приводится к нижнему регистру. Если сервер требует подтверждения почты (`EMAIL_VERIFICATION=required`, по умолчанию), на адрес уходит 6-значный код, а в ответе есть `verification` (как в `GET /v1/auth/email`). Не больше `REGISTRATIONS_PER_IP_PER_DAY` новых аккаунтов с одного адреса за 24 часа (`429 RATE_LIMITED`). Пароль: 8–128 символов, хотя бы одна буква и одна цифра, не равен почте (`400 WEAK_PASSWORD`). Занятая почта — `409 EMAIL_TAKEN`. При регистрации открывается демо-счёт (`DEMO_INITIAL_QUOTE_BALANCE` USDT) и создаётся приветственное уведомление.
+
+### `POST /v1/auth/login`
+`{ email, password }` → `{ user, session }`. Неверная почта и неверный пароль дают одинаковый ответ `401 INVALID_CREDENTIALS` за одинаковое время. После `LOGIN_MAX_FAILURES` неудач подряд вход по этой почте закрыт на `LOGIN_LOCKOUT_MS` (`429`).
+
+### `POST /v1/auth/logout` 🔒
+Завершает текущий сеанс.
+
+### `POST /v1/auth/logout-all` 🔒
+Завершает все сеансы пользователя: `{ revokedSessions }`.
+
+### `GET /v1/auth/email` 🔒
+Состояние подтверждения почты: `{ verified, resendAvailableAt, codeExpiresAt, delivered }`. В `user` (ответы входа, регистрации и `GET /v1/me`) есть `emailVerified` и `emailVerificationRequired`: пока второе `true`, AI закрыт (`403 EMAIL_NOT_VERIFIED`), остальные функции работают.
+
+### `POST /v1/auth/email/verify` 🔒
+`{ code }` — 6 цифр из письма. Верный код → `{ verified: true, … }`. Неверный — `400 VERIFICATION_CODE_INVALID` с `details.attemptsLeft`; после `EMAIL_CODE_MAX_ATTEMPTS` неудач или по истечении `EMAIL_CODE_TTL_MIN` — `400 VERIFICATION_CODE_EXPIRED` (нужен новый код).
+
+### `POST /v1/auth/email/resend` 🔒
+Новый код (прежний перестаёт действовать). Не чаще раза в `EMAIL_RESEND_COOLDOWN_SEC` и не больше `EMAIL_MAX_SENDS_PER_DAY` в сутки (`429 RATE_LIMITED`, `Retry-After`). `delivered: false` — письмо отправить не удалось, можно запросить снова сразу.
+
+### `GET /v1/me` 🔒
+`{ user: { id, email, displayName, createdAt }, settings }`.
+
+### `PATCH /v1/me` 🔒
+`{ displayName }` (1–40 символов) → `{ user }`.
+
+### `PATCH /v1/me/settings` 🔒
+Любое подмножество настроек (только `true`/`false`) → `{ settings }`. Каждая настройка меняет поведение:
+
+| Настройка | По умолчанию | Действие |
+|---|---|---|
+| `hideBalances` | `false` | приложение скрывает суммы на главной, в портфеле и торговле |
+| `confirmOrders` | `true` | приложение спрашивает подтверждение перед отправкой заявки |
+| `notifyOrderFills` | `true` | сервер создаёт уведомление об исполнении демо-заявки |
+| `deviceNotifications` | `true` | приложение показывает новые уведомления системными, пока оно открыто |
+
+### `POST /v1/me/password` 🔒
+`{ currentPassword, newPassword }`. Неверный текущий — `401 INVALID_CREDENTIALS`. После смены текущий сеанс остаётся, остальные завершаются, создаётся уведомление `security`.
+
+### `POST /v1/me/delete` 🔒
+`{ password }`. Безвозвратно удаляет аккаунт и все его данные (каскадно: сеансы, настройки, демо-счёт, история, позиции, уведомления, оповещения, диалоги AI, обращения).
+
+Сеанс — случайный 256-битный токен `vxs_…`; в базе хранится только его SHA-256. Срок — `SESSION_TTL_DAYS`, продлевается при использовании. Пароль хранится как хэш scrypt с солью.
+
+## Демо-торговля 🔒
+
+### `GET /v1/demo/account` 🔒
+`DemoAccount`: `balances` (котируемая валюта первой, затем базовые активы пар), `initialBalance`, `createdAt`, `resetAt`.
+
+### `POST /v1/demo/account/reset` 🔒
+Сброс: история, позиции и балансы удаляются, начальный баланс зачисляется заново (запись `RESET`). Возвращает `DemoAccount`.
+
+### `POST /v1/demo/orders` 🔒
+`PlaceOrderRequest`: `{ clientOrderId (8–64 [A-Za-z0-9_-]), symbol?, side: "BUY" | "SELL", type?: "MARKET" | "LIMIT", quantity, maxSlippagePercent? (только MARKET), limitPrice? (только и обязательно LIMIT) }`.
+
+Исполнение: рыночная заявка проходит уровни стакана биржи от лучшего, к каждому уровню применяется спред VeltriX; останавливается, когда количество набрано, видимый объём кончился или следующий уровень дальше `maxSlippagePercent` (по умолчанию `DEMO_DEFAULT_MAX_SLIPPAGE_PERCENT`) от лучшей цены — тогда `PARTIALLY_FILLED`, остаток отменяется. Сумма уровня: покупка — вверх, продажа — вниз до `QUOTE_PRECISION`. Комиссия `DEMO_FEE_PERCENT` в USDT, округление вверх.
+
+- `201` — новая заявка (`FILLED`, `PARTIALLY_FILLED` или `REJECTED` с `rejectReason`: `INSUFFICIENT_FUNDS` | `NO_LIQUIDITY` | `BELOW_MIN_NOTIONAL` | `ABOVE_MAX_NOTIONAL`; отклонённая заявка балансы не меняет).
+- `200` с `replayed: true` — этот `clientOrderId` уже обработан, повторно ничего не исполняется.
+- `409 IDEMPOTENCY_CONFLICT` — тот же `clientOrderId` с другими параметрами.
+- `400 INVALID_QUANTITY` — количество не кратно шагу пары или меньше минимума (в `details`).
+- `503 MARKET_DATA_UNAVAILABLE` — данные пары не `live`; заявка не записана, тот же `clientOrderId` можно повторить.
+
+Вся заявка — одна транзакция SQLite: проверка повтора, проверка средств, балансы, записи движения, позиция, заявка, сделки и уведомление сохраняются вместе или не сохраняются вовсе.
+
+**Лимитная заявка (`type: "LIMIT"`, Phase 5).**
+- `limitPrice` кратна шагу цены пары и не дальше `DEMO_LIMIT_PRICE_BAND_PERCENT` (50 %) от текущей цены VeltriX, иначе `400 INVALID_PRICE` с границами в `details`.
+- При выставлении средства **резервируются**: для покупки — `quantity × limitPrice` (округление вверх) плюс комиссия, для продажи — `quantity` базового актива. Запись `ORDER_LOCK`; в балансе это `locked`.
+- Исполняется только по ценам VeltriX не хуже лимита (покупка — ≤, продажа — ≥): сразу на доступный объём, остальное — когда цена дойдёт (проверка каждые `DEMO_LIMIT_CHECK_MS`, только при `live`-данных; без живых данных заявка ждёт). Каждое исполнение оплачивается из резерва (`ORDER_UNLOCK` → `TRADE` → `FEE`); неиспользованный остаток возвращается при полном исполнении или отмене.
+- Статусы: `NEW` → `PARTIALLY_FILLED` (`open: true`) → `FILLED`, или `CANCELLED`. Отклонение (`REJECTED`) — как у рыночной, без резерва.
+- Не больше `DEMO_MAX_OPEN_ORDERS` (50) открытых заявок: иначе `409 LIMIT_REACHED`.
+- Демо-заявки **не попадают в стакан биржи** и не влияют на цены; объём уровня стакана для каждой заявки свой.
+
+### `GET /v1/demo/orders` 🔒
+`?limit=1..200&before=&symbol=` → страница `DemoOrder`. `?open=true` — все открытые лимитные заявки (от старых к новым, `nextCursor: null`).
+
+### `POST /v1/demo/orders/{id}/cancel` 🔒
+Отмена открытой лимитной заявки: резерв возвращается (`ORDER_UNLOCK`), статус `CANCELLED`, уже исполненная часть остаётся. Ответ `{ order, balances }`. Повторная отмена возвращает ту же заявку. Исполненная или отклонённая — `409 ORDER_NOT_OPEN`; чужая — `404`. Под тем же ограничителем частоты, что и заявки.
+
+### `GET /v1/demo/orders/{id}` 🔒
+`{ order }`; чужая или несуществующая заявка — `404`.
+
+### `GET /v1/demo/trades` 🔒
+`?limit&before&symbol` → страница `DemoTrade` (исполнения по уровням).
+
+### `GET /v1/demo/ledger` 🔒
+`?limit&before` → страница `DemoLedgerEntry`: `INITIAL_DEPOSIT`, `RESET`, `TRADE` (по активу), `FEE`, `ORDER_LOCK` / `ORDER_UNLOCK` (резерв лимитных заявок). Сумма `amount` по активу равна **свободному** балансу (`free`); `locked` — резерв открытых заявок.
+
+### `GET /v1/portfolio` 🔒
+`DemoPortfolio`: свободные USDT, позиции по средней цене (комиссия покупки входит в стоимость), оценка по цене продажи VeltriX (`valuation: "VELTRIX_BID"`, без комиссии будущей продажи), нереализованный и реализованный результат, итог относительно начального баланса, уплаченные комиссии. Если у пары нет живой котировки, её стоимость `null`, `pricesComplete: false` — оценка не подставляется.
+
+`analytics` (Phase 4) — из того же снимка цен: `allocation` (активы по убыванию стоимости, затем свободные средства; у актива `coinId` — тот же идентификатор CoinGecko, что на экранах рынка), `investedPercent`, `cashPercent`, `largest`, `concentrationIndex` (индекс Херфиндаля — Хиршмана вложенной части, 0–10 000), `concentration` (`none` | `low` < 1500 | `moderate` 1500–2500 | `high` > 2500 | `unknown`), `unrealizedPnlPercent`. Если у позиции нет живой цены: `complete: false`, доли и показатели риска `null`. Учебные показатели демо-счёта, не совет.
+
+### `GET /v1/portfolio/history` 🔒
+`?days=7|30|90` (по умолчанию 30) → `PortfolioHistory`, помечено `mode: "DEMO"`: `points` — стоимость демо-счёта по дням UTC (последний снимок дня), старые первыми; `changePercent` — от первой точки к последней (`null`, если точек меньше двух). Снимок пишется раз в час для всех демо-счетов и при открытии `GET /v1/portfolio` — **только если у всех позиций есть живая цена**; день без такого момента остаётся пропуском, значения не подставляются. Сброс демо-счёта удаляет историю. Другие значения `days` — `400`.
+
+## Уведомления и ценовые оповещения 🔒
+
+### `GET /v1/notifications` 🔒
+`?limit=1..100&before&unreadOnly=true` → `{ items, nextCursor, unreadCount }`. Виды: `order_filled`, `price_alert`, `security`, `system`; в `data` — подсказки для перехода (`orderId`, `symbol`, `alertId`, `coinId`). Хранится 500 последних.
+
+### `POST /v1/notifications/read` 🔒
+`{ ids: [...] }` или `{ all: true }` → `{ marked, unreadCount }`. Чужие уведомления не затрагиваются.
+
+### `GET /v1/alerts` 🔒
+`{ alerts, maxAlerts, checkIntervalMs }`.
+
+### `POST /v1/alerts` 🔒
+`{ coinId (id CoinGecko), symbol, name, image? (https или null), currency? (по умолчанию "usd"), condition: "above" | "below", targetPrice }` → `201 { alert }`. Больше `ALERTS_MAX_PER_USER` — `409 LIMIT_REACHED`.
+
+### `POST /v1/alerts/import` 🔒
+`{ alerts: [...] }` (до 100, поля как у создания) — перенос оповещений, созданных на устройстве до 1.0. Дубликаты пропускаются: `{ imported, skipped }`.
+
+### `PATCH /v1/alerts/{id}` 🔒
+`{ enabled?, condition?, targetPrice? }`. Изменение условия или цены снова «взводит» оповещение (`waiting`).
+
+### `DELETE /v1/alerts/{id}` 🔒
+Удаляет оповещение.
+
+Проверка на сервере каждые `ALERTS_CHECK_INTERVAL_MS` по `simple/price` CoinGecko (через тот же кэш): `waiting` + условие выполнено → `triggered` и одно уведомление `price_alert`; `triggered` + цена отошла от порога больше чем на 0,5% → снова `waiting`. Выключенные оповещения не проверяются. Нет цены — нет проверки.
+
+## Избранное 🔒
+
+Список избранных монет аккаунта — один для всех устройств. Идентификаторы — id CoinGecko (`bitcoin`, `usd-coin`), в порядке добавления, не больше 200. Изменения — по одной монете, поэтому два устройства не затирают друг друга. Удаляется вместе с аккаунтом.
+
+### `GET /v1/watchlist` 🔒
+`{ coinIds, max }`.
+
+### `POST /v1/watchlist` 🔒
+`{ coinId }` → `{ coinIds, max }`. Повторное добавление ничего не меняет. Сверх `max` — `409 LIMIT_REACHED`.
+
+### `DELETE /v1/watchlist/{id}` 🔒
+→ `{ coinIds, max }`. Удаление монеты, которой нет, — не ошибка.
+
+### `POST /v1/watchlist/import` 🔒
+`{ coinIds }` (до 500) — список, хранившийся на устройстве до Phase 4. Монеты, которые уже есть, остаются на своих местах, новые добавляются в конец до `max` → `{ coinIds, max, imported, skipped }`.
+
+## AI Assistant и AI Support 🔒
+
+Два продукта на одной инфраструктуре: `assistant` — функции приложения, демо-портфель и общие понятия рынка; `support` — помощь по приложению, ошибки, аккаунт, передача вопроса человеку. Провайдер подключается на сервере (`AI_PROVIDER`, `AI_API_KEY`, `AI_MODEL`, `AI_BASE_URL`); ключ в приложение не попадает. Подключение и контракт — `docs/integration/AI-CONTRACT.md`.
+
+### `GET /v1/ai/status` 🔒
+`{ assistant: { available, reason }, support: { available, reason, helpCenter: true }, provider, model, degraded, limits: { maxInputChars, dailyRequests, dailyTokens, usedRequests, usedTokens, requestsPerMinute } }`.
+- `provider` — `anthropic` или `openai_compatible`, `null` без провайдера; `model` — идентификатор модели.
+- `degraded: true` — провайдер подряд не отвечает или отклонил ключ, вызовы временно приостановлены: ответы приходят из справки (см. ниже).
+- `reason: "EMAIL_NOT_VERIFIED"` — AI на сервере работает, но этому аккаунту нужно подтвердить почту.
+
+### `GET /v1/ai/conversations` 🔒
+`?product=assistant|support` → `{ conversations }` (до 100, последние сверху). Только свои диалоги.
+
+### `POST /v1/ai/conversations` 🔒
+`{ product }` → `201 { conversation }`. Хранится до 50 диалогов на продукт; при превышении удаляется самый старый.
+
+### `GET /v1/ai/conversations/{id}` 🔒
+`{ conversation: { …, messages } }`. Сообщение: `{ id, role, content, source, escalate, articles, createdAt }`; `articles` — статьи справки `{ id, title }`, которые сервер передал AI для этого ответа (или процитировал в ответе из справки). Диалог хранит до 200 сообщений (100 вопросов и ответов). Чужой диалог — `404`.
+
+### `DELETE /v1/ai/conversations/{id}` 🔒
+Удаляет диалог со всеми сообщениями. Чужой диалог — `404`.
+
+### `DELETE /v1/ai/conversations` 🔒
+`?product=assistant|support` → `{ deleted }` — удаляет все свои диалоги этого продукта со всеми сообщениями.
+
+### `POST /v1/ai/conversations/{id}/messages` 🔒
+`{ text, clientMessageId? }` (текст до `AI_MAX_INPUT_CHARS`) → `201 { userMessage, reply, redacted, usage, fallbackReason, replayed }`.
+- **Повтор без дублей.** `clientMessageId` — ключ сообщения от приложения (8–64 символа: латиница, цифры, `-`, `_`). Повтор с тем же ключом (например, после обрыва связи) возвращает уже сохранённый обмен с `replayed: true`: AI второй раз не вызывается, лимит не расходуется. Тот же ключ с другим текстом — `409 IDEMPOTENCY_CONFLICT`.
+- **Размер диалога.** Больше 200 сообщений — `409 LIMIT_REACHED` с `details.limit = CONVERSATION_FULL`: нужно начать новый диалог.
+- **Вход.** Пустое сообщение (в том числе из одних невидимых символов) или длиннее лимита — `400 INVALID_REQUEST`, провайдер не вызывается. Из текста удаляются служебные символы и всё, что похоже на блок `<reference_data>`. Почта, телефоны, номера карт (проверка Луна), IBAN и ключи заменяются метками, `redacted: true`. Сохраняется и показывается именно отправленный текст.
+- **Контекст.** История — последние `AI_HISTORY_MESSAGES` сообщений диалога, на которые отвечал AI. Справочные данные — в системной части в блоке `<reference_data>`: для ассистента цифры демо-счёта, котировки и статьи справки по теме вопроса, без почты, имени и идентификаторов; для поддержки статьи справки. Текст пользователя туда не попадает.
+- **Ответ.** `reply.source = 'ai'` — ответил провайдер. Перед показом ответ проверяется:
+  - из него удаляются персональные данные;
+  - ответ, который цитирует служебные инструкции или просит пароль, код, ключ или сид-фразу, заменяется безопасным текстом;
+  - ссылки и контакты в мессенджерах (`@имя`) заменяются пометкой: связь с поддержкой — только через обращения в приложении;
+  - слишком длинный ответ сокращается.
+- **Сбой провайдера** (тайм-аут `AI_TIMEOUT_MS`, перегрузка, ошибка, неверный ключ, непригодный ответ) — тоже `201`: `reply.source = 'fallback'`, текст из справочного центра с пометкой, что это не AI. `fallbackReason` ∈ `TIMEOUT`, `RATE_LIMITED`, `AUTH`, `BAD_REQUEST`, `UNAVAILABLE`, `INVALID_RESPONSE`, `CIRCUIT_OPEN`.
+  - Такой ответ не расходует лимит AI и не попадает в историю для провайдера.
+  - Перегрузка, 5xx, сетевые ошибки и 429 с коротким `Retry-After` повторяются `AI_MAX_RETRIES` раз в пределах `AI_TIMEOUT_MS`.
+  - После 3 сбоев провайдера подряд вызовы приостанавливаются на 1 минуту, после отказа в ключе (401/403) или в модели (404) — на 5 минут (`CIRCUIT_OPEN`, `degraded: true`). Ответ 400/413/422 на конкретный запрос и непригодный по содержанию ответ паузу не включают: один пользователь не может отключить AI для всех.
+- **Передача человеку.** Только для `support`: `reply.escalate = true`, если AI предложил обращение, пользователь просит сотрудника или AI не ответил. Приложение показывает кнопку «Создать обращение в поддержку».
+- **Без провайдера** — `503 AI_UNAVAILABLE` (`reason: NOT_CONFIGURED`), ничего не сохраняется.
+- **Лимиты** — `429 AI_LIMIT_REACHED` с `details.limit` и `retryAfterMs`:
+  - `USER_DAILY` — `AI_USER_DAILY_REQUESTS` или `AI_USER_DAILY_TOKENS` в сутки UTC;
+  - `GLOBAL_DAILY` — `AI_GLOBAL_DAILY_TOKENS` на сервер;
+  - `USER_RATE` — `AI_USER_REQUESTS_PER_MIN`;
+  - `USER_BUSY` — предыдущий вопрос пользователя ещё обрабатывается;
+  - `SERVER_BUSY` — одновременно идут `AI_MAX_CONCURRENT` запросов.
+
+## Поддержка
+
+
+### `POST /v1/ai/messages/{id}/feedback` 🔒
+`{ rating: "up" | "down" | "none" }` — оценка ответа AI владельцем диалога (`none` снимает оценку) → `{ messageId, feedback }`. Только ответы (`role: "assistant"`); у сообщений в ответах API поле `feedback: "up" | "down" | null`. Чужое или несуществующее сообщение — `404`, вопрос пользователя — `400`. Итоги оценок — в `GET /v1/ops/ai` → `feedback`.
+### `GET /v1/support/status` 🔒
+`{ ticketsEnabled, email, aiAvailable, helpCenter: true }`. `ticketsEnabled: false` — на сервере не задан `SUPPORT_WEBHOOK_URL`, обращения отправлять некуда; приложение показывает справку и `email`.
+
+### `GET /v1/support/articles`
+`?q=` → `{ articles: [{ id, title, category, excerpt }] }` (поиск по основам слов, без входа).
+
+### `GET /v1/support/articles/{id}`
+`{ article: { id, title, category, tags, body } }`.
+
+### `GET /v1/support/tickets` 🔒
+`{ tickets }` пользователя.
+
+### `POST /v1/support/tickets` 🔒
+`{ category: "account" | "trading" | "market_data" | "bug" | "other", subject (3–120), message (10–4000) }` → `201 { ticket }`. Обращение сохраняется и пересылается JSON-запросом на `SUPPORT_WEBHOOK_URL` (с почтой пользователя для ответа); управляющие и невидимые символы из темы и текста удаляются. Статусы: `forwarded` — доставлено; `pending` — пересылка не удалась, повтор с растущей паузой (5 мин, 10 мин, … до 6 ч); `failed` — helpdesk отклонил обращение (ответ 4xx, кроме 408 и 429) или 8 попыток не удались: приложение предлагает написать на `email`. Без вебхука — `503 FEATURE_DISABLED`. Не больше 10 обращений в сутки (`429 LIMIT_REACHED`).
+
+## Мониторинг для оператора
+
+Без `OPS_TOKEN` в настройках сервера этих маршрутов нет (`404`). С ним — заголовок `Authorization: Bearer <OPS_TOKEN>`; неверный токен — `401`, попытки пишутся в журнал аудита. Сеанс пользователя здесь не подходит.
+
+### `GET /v1/ops/ai`
+Состояние AI-провайдера и расход: `{ provider, model, health: { state, pausedUntil, consecutiveFailures, lastSuccessAt, lastFailureAt, lastFailureKind }, inFlight, limits, budgetToday, today, last7Days }`. `state`: `ok` | `degraded` (были сбои подряд) | `paused` (вызовы приостановлены) | `not_configured`. В `today` и `last7Days`: вызовы провайдера, ответы AI, ответы из справки, токены, средняя задержка, сбои по видам и `costUsd` (если заданы `AI_PRICE_*`, иначе `null`).
+
+### `POST /v1/ops/ai/probe`
+Один маленький настоящий запрос к провайдеру: `{ ok, ms, model, inputTokens, outputTokens, requestId, error, sample }`. Не чаще раза в 30 с. Учитывается в статистике и общем бюджете.
+
+### `GET /v1/ops/audit`
+`?limit=1..1000&event=auth.login` → `{ items }`: события безопасности (регистрация, входы и неудачи, выход, смена пароля, отправка и проверка кода, удаление аккаунта, попытки AI без подтверждения, доступ к мониторингу). Без почты и содержимого; IP — только ключевой хеш. Хранится 90 дней.
+
+## WebSocket `/ws` (публичный, только чтение)
+
+Подключение: `ws://host:port/ws` (за HTTPS — `wss://`). Браузерные страницы — только с `Origin` из `WS_ALLOWED_ORIGINS` (если список задан); у мобильных приложений `Origin` нет. Ограничения: `WS_MAX_CLIENTS`, `WS_MAX_CONNECTIONS_PER_IP`, размер сообщения, частота сообщений, 20 подписок на соединение. Торговать через WebSocket нельзя.
+
+**Клиент → сервер** (`symbol` необязателен, по умолчанию `defaultSymbol`):
+
+| Сообщение | Действие |
+|---|---|
+| `{"op":"subscribe","channel":"quote","symbol":"BTCUSDT"}` | котировки пары |
+| `{"op":"subscribe","channel":"orderbook","symbol":"ETHUSDT","depth":10}` | стакан, `depth` 1…`WS_MAX_BOOK_DEPTH` |
+| `{"op":"unsubscribe","channel":"quote","symbol":"BTCUSDT"}` | отписка |
+| `{"op":"ping"}` | проверка связи |
+
+**Сервер → клиент**
+
+| Тип | Когда |
+|---|---|
+| `hello` | сразу после подключения: `protocol: 2`, `symbols`, `defaultSymbol` |
+| `status` | после подключения (по каждой паре) и при смене статуса рынка пары |
+| `subscribed` / `unsubscribed` | подтверждение подписки (с `symbol`) |
+| `quote` | котировка пары, не чаще `WS_BROADCAST_INTERVAL_MS`; `seq` растёт |
+| `orderbook` | стакан пары |
+| `unavailable` | данным пары нельзя доверять (`reason`, `market`): скрыть цены и заблокировать торговлю |
+| `pong` | ответ на `ping` |
+| `error` | ошибка клиента: `INVALID_JSON`, `INVALID_MESSAGE`, `UNKNOWN_OPERATION`, `UNKNOWN_SYMBOL`, `INVALID_DEPTH`, `TOO_MANY_SUBSCRIPTIONS`, `RATE_LIMITED` |
+
+Правила: устаревшие данные никогда не транслируются — при устаревании подписчики получают `unavailable`; после 5 ошибочных сообщений соединение закрывается с кодом 1008; медленные клиенты отключаются, когда очередь превышает `WS_MAX_BUFFERED_BYTES`.
+
+## Коды ошибок
+
+| Код | HTTP | Значение |
+|---|---|---|
+| `INVALID_REQUEST` | 400 | неверный запрос, поле или параметр (`details.problems`) |
+| `INVALID_QUANTITY` | 400 | количество не строка-десятичная, ≤ 0, не кратно шагу или меньше минимума |
+| `INVALID_PRICE` | 400 | `limitPrice` нет, не строка-десятичная, ≤ 0, не кратна шагу цены или дальше допустимой полосы |
+| `ORDER_NOT_OPEN` | 409 | отмена уже исполненной или отклонённой заявки |
+| `UNKNOWN_SYMBOL` | 400 | пары нет в `pairs` |
+| `WEAK_PASSWORD` | 400 | пароль не проходит правила |
+| `UNAUTHORIZED` | 401 | нет сеанса, он истёк или завершён |
+| `INVALID_CREDENTIALS` | 401 | неверная почта или пароль |
+| `VERIFICATION_CODE_INVALID` | 400 | неверный код подтверждения почты (`details.attemptsLeft`) |
+| `VERIFICATION_CODE_EXPIRED` | 400 | кода нет, он истёк или попытки исчерпаны — нужен новый |
+| `EMAIL_NOT_VERIFIED` | 403 | AI доступен после подтверждения почты |
+| `NOT_FOUND` | 404 | нет такого маршрута или объекта (в том числе чужого) |
+| `METHOD_NOT_ALLOWED` | 405 | метод не поддерживается (`Allow`) |
+| `EMAIL_TAKEN` | 409 | почта уже зарегистрирована |
+| `IDEMPOTENCY_CONFLICT` | 409 | `clientOrderId` уже использован с другими параметрами |
+| `LIMIT_REACHED` | 409 / 429 | достигнут лимит оповещений или обращений |
+| `PAYLOAD_TOO_LARGE` | 413 | тело больше `API_BODY_LIMIT_BYTES` |
+| `UNSUPPORTED_MEDIA_TYPE` | 415 | тело не `application/json` |
+| `RATE_LIMITED` | 429 | слишком много запросов или попыток входа (`Retry-After`) |
+| `AI_LIMIT_REACHED` | 429 | исчерпан лимит AI |
+| `MARKET_DATA_UNAVAILABLE` | 503 | данные биржи не `live`; заявка не принята |
+| `QUOTE_UNAVAILABLE` | 503 | котировки сейчас нет (`details.reason`) |
+| `UPSTREAM_UNAVAILABLE` | 503 | CoinGecko недоступен и подходящих сохранённых данных нет |
+| `AI_UNAVAILABLE` | 503 | AI не подключён или провайдер не ответил |
+| `FEATURE_DISABLED` | 503 / 409 | функция не настроена на сервере (обращения без вебхука; подтверждение почты выключено) |
+| `INTERNAL_ERROR` | 500 | внутренняя ошибка; подробности только в журнале сервера |
+
+Ответы без тела JSON — когда запрос не дошёл до API:
+
+- `408 Request Timeout` — запрос или его заголовки не пришли целиком за `API_REQUEST_TIMEOUT_MS` (не больше 10 с для заголовков). Сюда же относится соединение, которое клиент открыл заранее и не использовал. Браузеры и OkHttp (Android) в этом случае сами повторяют запрос на новом соединении.
+- `400 Bad Request` — данные не являются HTTP-запросом.
+- `431 Request Header Fields Too Large` — заголовки больше 16 КБ.
+
+После такого ответа соединение закрывается.

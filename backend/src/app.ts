@@ -1,0 +1,304 @@
+import { createServer } from 'node:http';
+import type { Server } from 'node:http';
+import type { AddressInfo, Socket } from 'node:net';
+import { AccountsService } from './accounts/accounts-service.ts';
+import { AiService } from './ai/ai-service.ts';
+import { createAiProvider } from './ai/provider.ts';
+import { createEmailSender, RESEND_URL } from './accounts/email-sender.ts';
+import { AuditLog } from './security/audit-log.ts';
+import { ServerSecrets } from './security/server-secrets.ts';
+import { WatchlistService } from './watchlist/watchlist-service.ts';
+import { CandleService } from './market-data/candles.ts';
+import { MarketStatsService } from './market-data/market-stats.ts';
+import type { AiProvider } from './ai/provider.ts';
+import { SupportService } from './ai/support-service.ts';
+import { AlertMonitor, AlertsService } from './alerts/alerts-service.ts';
+import { createHttpHandler } from './api/http-api.ts';
+import { systemClock } from './common/clock.ts';
+import type { Clock } from './common/clock.ts';
+import { createLogger } from './common/logger.ts';
+import type { Logger } from './common/logger.ts';
+import { OutboundHttp } from './common/outbound-http.ts';
+import { formatAmountRu } from './common/text-format.ts';
+import type { FetchLike, OutboundRule } from './common/outbound-http.ts';
+import { toSafeSummary } from './config/config.ts';
+import type { AppConfig } from './config/config.ts';
+import type { DemoOrder } from './contracts/api-types.ts';
+import { openDatabase } from './db/database.ts';
+import type { Database } from './db/database.ts';
+import { DemoLedger } from './demo-trading/demo-ledger.ts';
+import type { WebSocketFactory } from './market-data/bybit-feed.ts';
+import { CoinGeckoGateway } from './market-data/coingecko-gateway.ts';
+import { MarketHub } from './market-data/market-hub.ts';
+import { NotificationsService } from './notifications/notifications-service.ts';
+import { PortfolioService } from './portfolio/portfolio-service.ts';
+import { WsApiServer } from './websocket/ws-api-server.ts';
+
+export interface AppDeps {
+  readonly clock?: Clock;
+  readonly logger?: Logger;
+  readonly wsFactory?: WebSocketFactory;
+  readonly idFactory?: () => string;
+  /** Replaces global fetch for every outgoing request (tests point it at local imitations). */
+  readonly fetchImpl?: FetchLike;
+  /** Overrides the provider built from AI_PROVIDER (tests use a fake). */
+  readonly aiProvider?: AiProvider | null;
+}
+
+export interface App {
+  readonly server: Server;
+  readonly db: Database;
+  readonly hub: MarketHub;
+  readonly accounts: AccountsService;
+  readonly ledger: DemoLedger;
+  readonly portfolio: PortfolioService;
+  readonly notifications: NotificationsService;
+  readonly alerts: AlertsService;
+  readonly alertMonitor: AlertMonitor;
+  readonly gateway: CoinGeckoGateway;
+  readonly ai: AiService;
+  readonly audit: AuditLog;
+  readonly watchlist: WatchlistService;
+  readonly support: SupportService;
+  readonly wsApi: WsApiServer;
+  /** Starts market feeds, background jobs and the HTTP/WebSocket server. Resolves with the bound port. */
+  start(): Promise<{ port: number; host: string }>;
+  stop(): Promise<void>;
+}
+
+/** Allow-list of outgoing requests: public market data GETs, plus the AI provider and support webhook if configured. */
+export function outboundRules(config: AppConfig): OutboundRule[] {
+  const rules: OutboundRule[] = [
+    { origin: config.markets.restUrl, methods: ['GET'], pathPrefixes: ['/v5/market/'] },
+    { origin: config.coingecko.baseUrl, methods: ['GET'], pathPrefixes: [`${new URL(config.coingecko.baseUrl).pathname.replace(/\/+$/, '')}/`] },
+  ];
+  if (config.ai.provider === 'anthropic') rules.push({ origin: new URL(config.ai.baseUrl).origin, methods: ['POST'], pathPrefixes: [`${new URL(config.ai.baseUrl).pathname.replace(/\/+$/, '')}/v1/messages`] });
+  if (config.ai.provider === 'openai_compatible') rules.push({ origin: new URL(config.ai.baseUrl).origin, methods: ['POST'], pathPrefixes: [`${new URL(config.ai.baseUrl).pathname.replace(/\/+$/, '')}/chat/completions`] });
+  if (config.support.webhookUrl !== undefined) {
+    const hook = new URL(config.support.webhookUrl);
+    rules.push({ origin: hook.origin, methods: ['POST'], pathPrefixes: [hook.pathname] });
+  }
+  if (config.email.provider === 'resend') rules.push({ origin: new URL(RESEND_URL).origin, methods: ['POST'], pathPrefixes: [new URL(RESEND_URL).pathname] });
+  if (config.email.provider === 'webhook' && config.email.webhookUrl !== undefined) {
+    const relay = new URL(config.email.webhookUrl);
+    rules.push({ origin: relay.origin, methods: ['POST'], pathPrefixes: [relay.pathname] });
+  }
+  return rules;
+}
+
+
+/** Wires every module together. Nothing here talks to an exchange's trading API. */
+export function createApp(config: AppConfig, deps: AppDeps = {}): App {
+  const clock = deps.clock ?? systemClock;
+  const logger = deps.logger ?? createLogger({ level: config.logLevel });
+  const ids = deps.idFactory ? { idFactory: deps.idFactory } : {};
+  const http = new OutboundHttp({ rules: outboundRules(config), timeoutMs: 10_000, maxBytes: 5 * 1024 * 1024, ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) });
+  const db = openDatabase(config.databasePath);
+
+  const hub = new MarketHub({ config, clock, logger, http, ...(deps.wsFactory ? { wsFactory: deps.wsFactory } : {}) });
+  const notifications = new NotificationsService({ db, clock, ...ids });
+  const secrets = new ServerSecrets(db);
+  const audit = new AuditLog({ db, clock, secrets });
+  const accountsLog = logger.child({ component: 'accounts' });
+  const accounts = new AccountsService({
+    db,
+    config: config.auth,
+    clock,
+    logger: accountsLog,
+    ...ids,
+    security: { email: config.email, sender: createEmailSender(config.email, http, accountsLog), secrets, audit },
+  });
+  const ledger = new DemoLedger({ db, config: config.demo, quoteAsset: config.markets.quoteAsset, pairs: hub, clock, logger: logger.child({ component: 'demo-trading' }), ...ids });
+  const marks = {
+    quoteFor: (asset: string) => {
+      const pair = hub.pairs.find((p) => p.config.baseAsset === asset);
+      return pair === undefined ? undefined : { symbol: pair.symbol, quotes: pair.quotes };
+    },
+    coinIdFor: (asset: string) => hub.pairs.find((p) => p.config.baseAsset === asset)?.config.coinId ?? null,
+  };
+  const portfolio = new PortfolioService({ ledger, marks, config: config.demo, quoteAsset: config.markets.quoteAsset, db, clock });
+  const gateway = new CoinGeckoGateway({ config: config.coingecko, http, clock, logger: logger.child({ component: 'coingecko' }) });
+  const alerts = new AlertsService({ db, config: config.alerts, clock, notifications, ...ids });
+  const watchlist = new WatchlistService({ db, clock });
+  const marketStats = new MarketStatsService({ http, restUrl: config.markets.restUrl, clock, logger: logger.child({ component: 'market-stats' }), source: config.markets.dataMode === 'simulated' ? 'simulated' : 'bybit' });
+  const candles = new CandleService({ http, restUrl: config.markets.restUrl, clock, logger: logger.child({ component: 'candles' }), source: config.markets.dataMode === 'simulated' ? 'simulated' : 'bybit' });
+  const alertMonitor = new AlertMonitor({ alerts, gateway, clock, logger: logger.child({ component: 'alerts' }), intervalMs: config.alerts.checkIntervalMs });
+  const provider = deps.aiProvider !== undefined ? deps.aiProvider : createAiProvider(config.ai, http, clock);
+  const ai = new AiService({
+    db,
+    config: config.ai,
+    provider,
+    clock,
+    logger: logger.child({ component: 'ai' }),
+    assistantContext: (userId) => assistantContext(userId),
+    canUseAi: (userId) => accounts.canUseAi(userId),
+    onBlocked: (userId) => audit.record('ai.blocked_unverified', { userId }),
+    ...ids,
+  });
+  const support = new SupportService({ db, config: config.support, http, clock, logger: logger.child({ component: 'support' }), ...ids });
+
+  accounts.setHooks({
+    onUserCreated: (userId) => {
+      ledger.ensureAccount(userId);
+      notifications.create(userId, {
+        kind: 'system',
+        title: 'Добро пожаловать в VeltriX',
+        body: `На демо-счёт зачислено ${formatAmountRu(config.demo.initialQuoteBalance.toString())} ${config.markets.quoteAsset}. Все сделки — DEMO: реальные деньги не используются.`,
+      });
+    },
+    onPasswordChanged: (userId) => {
+      notifications.create(userId, {
+        kind: 'security',
+        title: 'Пароль изменён',
+        body: 'Пароль аккаунта изменён, сеансы на других устройствах завершены. Если это были не вы, смените пароль и выйдите на всех устройствах.',
+      });
+    },
+  });
+  ledger.setEvents({
+    onOrderExecuted: (userId: string, order: DemoOrder) => {
+      if (order.status === 'REJECTED' || !accounts.getSettings(userId).notifyOrderFills) return;
+      const action = order.side === 'BUY' ? 'покупка' : 'продажа';
+      notifications.create(userId, {
+        kind: 'order_filled',
+        title: `DEMO: ${action} ${order.baseAsset} ${order.status === 'FILLED' ? 'исполнена' : 'исполнена частично'}`,
+        body: `${formatAmountRu(order.filledQuantity, 8)} ${order.baseAsset} по средней цене ${formatAmountRu(order.averagePrice)} ${order.quoteAsset}, комиссия ${formatAmountRu(order.fee, 4)} ${order.quoteAsset}.`,
+        data: { orderId: order.orderId, symbol: order.symbol },
+      });
+    },
+  });
+
+  /** Numbers only: no e-mail, name or ids reach the AI provider. */
+  function assistantContext(userId: string): string {
+    const view = portfolio.get(userId);
+    const lines = [`Время сервера: ${new Date(clock.now()).toISOString()}`, `Демо-счёт: свободно ${view.cash} ${view.quoteAsset}, начальный баланс ${view.initialBalance}.`];
+    for (const p of view.positions.filter((x) => x.quantity !== '0')) {
+      lines.push(`Позиция ${p.asset}: ${p.quantity}, средняя цена ${p.averageCost ?? '—'}, цена продажи VeltriX ${p.markPrice ?? 'нет данных'}, нереализованный результат ${p.unrealizedPnl ?? 'нет данных'}.`);
+    }
+    lines.push(`Итог: стоимость ${view.totals.equity ?? 'нет данных'}, результат ${view.totals.totalPnl ?? 'нет данных'} ${view.quoteAsset}.`);
+    for (const pair of hub.pairs) {
+      const quote = pair.quotes.getQuote();
+      lines.push(quote.ok ? `Котировка ${pair.symbol}: покупка ${quote.quote.ask.toString()}, продажа ${quote.quote.bid.toString()} (Bybit + спред VeltriX).` : `Котировка ${pair.symbol}: нет актуальных данных.`);
+    }
+    return lines.join('\n');
+  }
+
+  const wsApi = new WsApiServer({
+    config: config.ws,
+    trustProxy: config.trustProxy,
+    staleAfterMs: config.market.staleAfterMs,
+    markets: hub,
+    clock,
+    logger: logger.child({ component: 'ws-api' }),
+  });
+
+  const httpLog = logger.child({ component: 'http-api' });
+  const server = createServer(
+    {
+      requestTimeout: config.api.requestTimeoutMs,
+      headersTimeout: Math.min(config.api.requestTimeoutMs, 10_000),
+      // Node only enforces the two timeouts above when it sweeps connections; its default sweep is
+      // every 30 s, which lets slow clients (slowloris) hold sockets far longer than configured.
+      connectionsCheckingInterval: Math.max(250, Math.min(1_000, Math.floor(config.api.requestTimeoutMs / 4))),
+      maxHeaderSize: 16_384,
+    },
+    createHttpHandler({ config, clock, logger: httpLog, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist, candles, marketStats }),
+  );
+  server.keepAliveTimeout = 5_000;
+  server.maxHeadersCount = 50;
+  server.on('upgrade', (req, socket, head) => wsApi.handleUpgrade(req, socket, head));
+  // Same answers as Node's default handler. A connection that timed out (slow client, or a
+  // connection a browser opened in advance and kept idle) gets 408: browsers and OkHttp (React
+  // Native on Android) resend the request on a fresh connection. A 400 here would reach the app as
+  // a failed request, and a browser would even report it as a CORS error (no CORS headers on it).
+  server.on('clientError', (error: NodeJS.ErrnoException, socket) => {
+    const code = error.code ?? 'UNKNOWN';
+    httpLog.debug('HTTP client error', { code });
+    // Typed as a Duplex; in practice it is the net.Socket of the connection.
+    const written = (socket as Partial<Socket>).bytesWritten ?? 0;
+    if (code !== 'ECONNRESET' && socket.writable && written === 0) {
+      const status = code === 'ERR_HTTP_REQUEST_TIMEOUT' ? '408 Request Timeout' : code === 'HPE_HEADER_OVERFLOW' ? '431 Request Header Fields Too Large' : '400 Bad Request';
+      socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+    }
+    socket.destroy();
+  });
+
+  let started = false;
+  let stopped = false;
+  let auditTimer: unknown = null;
+  let snapshotTimer: unknown = null;
+  let matchTimer: unknown = null;
+
+  return {
+    server,
+    db,
+    hub,
+    accounts,
+    ledger,
+    portfolio,
+    notifications,
+    alerts,
+    alertMonitor,
+    gateway,
+    ai,
+    support,
+    audit,
+    watchlist,
+    wsApi,
+    async start() {
+      if (started) throw new Error('App already started');
+      started = true;
+      hub.start();
+      wsApi.start();
+      alertMonitor.start();
+      support.start();
+      ai.start();
+      audit.purge();
+      auditTimer = clock.setInterval(() => audit.purge(), 6 * 3_600_000);
+      // DEMO value history: once an hour every account gets today's value (if all prices are live),
+      // so the history has a point for each day even when the user does not open the app.
+      snapshotTimer = clock.setInterval(() => {
+        try {
+          portfolio.snapshotAll();
+        } catch (error) {
+          logger.warn('DEMO value snapshot failed', { error });
+        }
+      }, 3_600_000);
+      // DEMO limit orders: compared with the live VeltriX price every DEMO_LIMIT_CHECK_MS.
+      matchTimer = clock.setInterval(() => {
+        try {
+          ledger.matchOpenOrders();
+        } catch (error) {
+          logger.warn('Limit order matching failed', { error });
+        }
+      }, config.demo.limitCheckMs);
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(config.port, config.host, () => {
+          server.off('error', reject);
+          resolve();
+        });
+      });
+      const address = server.address() as AddressInfo;
+      logger.info('VeltriX backend started (DEMO trading only)', { ...toSafeSummary(config), port: address.port });
+      return { port: address.port, host: config.host };
+    },
+    async stop() {
+      if (stopped) return;
+      stopped = true;
+      support.stop();
+      ai.stop();
+      if (auditTimer !== null) clock.clearInterval(auditTimer);
+      if (snapshotTimer !== null) clock.clearInterval(snapshotTimer);
+      if (matchTimer !== null) clock.clearInterval(matchTimer);
+      alertMonitor.stop();
+      wsApi.stop();
+      hub.stop();
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      });
+      db.close();
+      logger.info('VeltriX backend stopped');
+    },
+  };
+}

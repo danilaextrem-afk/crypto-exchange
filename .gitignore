@@ -1,0 +1,33 @@
+# Dependencies and build output
+node_modules/
+backend/dist/
+tools/web-preview/dist/
+mobile/.expo/
+mobile/dist/
+mobile/android/
+mobile/ios/
+
+# Secrets and local data: never commit
+.env
+.env.*
+!.env.example
+backend/data/
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+*.pem
+*.key
+*.jks
+*.keystore
+*.p8
+*.p12
+*.mobileprovision
+
+# Test outputs
+backend/tests-live/last-run.md
+tools/web-preview/screens/failed-*.png
+
+# OS / editors
+.DS_Store
+*.log

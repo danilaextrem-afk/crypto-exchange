@@ -1,0 +1,454 @@
+import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
+import type { Clock } from '../common/clock.ts';
+import { AppError, ErrorCodes } from '../common/errors.ts';
+import type { Logger } from '../common/logger.ts';
+import { burnVerification, hashPassword, needsRehash, passwordProblem, verifyPassword } from '../common/passwords.ts';
+import type { AuthConfig, EmailConfig } from '../config/config.ts';
+import type { AuthResult, EmailVerificationView, UserSettings, UserView } from '../contracts/api-types.ts';
+import type { Database } from '../db/database.ts';
+import type { AuditLog } from '../security/audit-log.ts';
+import type { ServerSecrets } from '../security/server-secrets.ts';
+import { verificationEmail } from './email-sender.ts';
+import type { EmailSender } from './email-sender.ts';
+
+export const DEFAULT_SETTINGS: UserSettings = {
+  hideBalances: false,
+  confirmOrders: true,
+  notifyOrderFills: true,
+  deviceNotifications: true,
+};
+
+const SETTING_KEYS = Object.keys(DEFAULT_SETTINGS) as Array<keyof UserSettings>;
+// Letters (any script), digits and the usual address punctuation; no spaces, quotes, <, >, commas.
+const EMAIL_RE = /^[\p{L}\p{N}._%+'-]{1,64}@[\p{L}\p{N}](?:[\p{L}\p{N}-]{0,61}[\p{L}\p{N}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}-]{0,61}[\p{L}\p{N}])?)*\.\p{L}{2,24}$/u;
+/** last_used_at / expiry are refreshed at most this often per session (keeps reads cheap). */
+const TOUCH_EVERY_MS = 60 * 60 * 1000;
+
+export interface AuthContext {
+  readonly userId: string;
+  readonly sessionId: string;
+}
+
+export interface AccountHooks {
+  /** Runs inside the registration transaction (demo account, welcome notification). */
+  onUserCreated?(userId: string): void;
+  onPasswordChanged?(userId: string): void;
+  onEmailVerified?(userId: string): void;
+}
+
+export type VerificationState = EmailVerificationView;
+
+/** Optional parts: e-mail verification, registration limits per address and the audit trail. */
+export interface AccountsSecurity {
+  readonly email: EmailConfig;
+  readonly sender: EmailSender;
+  readonly secrets: ServerSecrets;
+  readonly audit: AuditLog;
+}
+
+interface UserRow {
+  id: string;
+  email: string;
+  display_name: string;
+  password_hash: string;
+  created_at: number;
+  email_verified_at: number | null;
+}
+
+interface Failures {
+  count: number;
+  firstAt: number;
+  lockedUntil: number;
+}
+
+export function normalizeEmail(email: string): string {
+  return email.trim().toLowerCase();
+}
+
+export function hashToken(token: string): string {
+  return createHash('sha256').update(token, 'utf8').digest('hex');
+}
+
+const USER_COLUMNS = 'id, email, display_name, password_hash, created_at, email_verified_at';
+
+/**
+ * Accounts and sessions.
+ *  - passwords: scrypt with a random salt (common/passwords.ts), never stored or logged in clear;
+ *  - sessions: random 256-bit tokens; only their SHA-256 is stored, so a database leak does not
+ *    leak usable tokens; sliding expiry; logout, logout everywhere, and password change revokes
+ *    every other session;
+ *  - brute force: per-IP rate limit (HTTP layer) plus a per-e-mail lockout after repeated failures;
+ *    unknown e-mails cost the same time as wrong passwords.
+ */
+export class AccountsService {
+  private readonly db: Database;
+  private readonly config: AuthConfig;
+  private readonly clock: Clock;
+  private readonly logger: Logger;
+  private readonly newId: () => string;
+  private readonly hooks: AccountHooks;
+  private readonly failures = new Map<string, Failures>();
+  private readonly security: AccountsSecurity | null;
+
+  constructor(options: { db: Database; config: AuthConfig; clock: Clock; logger: Logger; idFactory?: () => string; hooks?: AccountHooks; security?: AccountsSecurity }) {
+    this.db = options.db;
+    this.config = options.config;
+    this.clock = options.clock;
+    this.logger = options.logger;
+    this.newId = options.idFactory ?? (() => randomUUID());
+    this.hooks = options.hooks ?? {};
+    this.security = options.security ?? null;
+  }
+
+  /** E-mail verification is required for this server and the account has not been verified yet. */
+  private verificationRequired(row: Pick<UserRow, 'email_verified_at'>): boolean {
+    return this.security !== null && this.security.email.verification === 'required' && row.email_verified_at === null;
+  }
+
+  private toUserView(row: UserRow): UserView {
+    return {
+      id: row.id,
+      email: row.email,
+      displayName: row.display_name,
+      createdAt: Number(row.created_at),
+      emailVerified: row.email_verified_at !== null,
+      emailVerificationRequired: this.verificationRequired(row),
+    };
+  }
+
+  /** AI is open to verified accounts (or to everyone when verification is off). */
+  canUseAi(userId: string): boolean {
+    const row = this.db.get<{ email_verified_at: number | null }>('SELECT email_verified_at FROM users WHERE id = ?', userId);
+    return row !== undefined && !this.verificationRequired(row);
+  }
+
+  private audit(event: Parameters<AuditLog['record']>[0], context: Parameters<AuditLog['record']>[1]): void {
+    this.security?.audit.record(event, context);
+  }
+
+  setHooks(hooks: AccountHooks): void {
+    Object.assign(this.hooks, hooks);
+  }
+
+  async register(input: { email: string; password: string; displayName: string | undefined }, client: string, ip: string | null = null): Promise<AuthResult> {
+    const email = normalizeEmail(input.email);
+    this.checkRegistrationLimit(ip);
+    if (!EMAIL_RE.test(email) || email.length > 254) throw new AppError(ErrorCodes.INVALID_REQUEST, 'Укажите корректный адрес почты', 400, { field: 'email' });
+    const problem = passwordProblem(input.password, email);
+    if (problem !== null) throw new AppError(ErrorCodes.WEAK_PASSWORD, problem, 400, { field: 'password' });
+    if (this.findByEmail(email) !== undefined) throw this.emailTaken();
+    const displayName = (input.displayName ?? email.split('@')[0] ?? 'Пользователь').trim().slice(0, 40) || 'Пользователь';
+    const passwordHash = await hashPassword(input.password, this.config.scryptCost);
+    const now = this.clock.now();
+    const userId = `usr_${this.newId()}`;
+    try {
+      this.db.transaction(() => {
+        this.db.run(
+          'INSERT INTO users (id, email, display_name, password_hash, created_at, updated_at, password_changed_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          userId,
+          email,
+          displayName,
+          passwordHash,
+          now,
+          now,
+          now,
+        );
+        this.db.run('INSERT INTO user_settings (user_id, data, updated_at) VALUES (?, ?, ?)', userId, JSON.stringify(DEFAULT_SETTINGS), now);
+        this.hooks.onUserCreated?.(userId);
+      });
+    } catch (error) {
+      if (error instanceof Error && /UNIQUE constraint failed: users\.email/.test(error.message)) throw this.emailTaken();
+      throw error;
+    }
+    this.logger.info('User registered', { userId });
+    if (this.security !== null && ip !== null) this.db.run('INSERT INTO registration_log (ip_hash, created_at) VALUES (?, ?)', this.security.secrets.ipHash(ip), now);
+    this.audit('auth.register', { userId, ip });
+    const session = this.createSession(userId, client);
+    let verification: VerificationState | null = null;
+    if (this.verificationRequired({ email_verified_at: null })) verification = await this.issueCode(userId, email, ip, true);
+    return { user: this.getUser(userId), session, ...(verification !== null ? { verification } : {}) };
+  }
+
+  async login(input: { email: string; password: string }, client: string, ip: string | null = null): Promise<AuthResult> {
+    const email = normalizeEmail(input.email);
+    const now = this.clock.now();
+    const state = this.failures.get(email);
+    if (state !== undefined && state.lockedUntil > now) {
+      this.audit('auth.login_locked', { ip });
+      throw new AppError(ErrorCodes.RATE_LIMITED, 'Слишком много неудачных попыток входа. Попробуйте позже.', 429, { retryAfterMs: state.lockedUntil - now });
+    }
+    const row = this.findByEmail(email);
+    if (row === undefined) {
+      await burnVerification(input.password, this.config.scryptCost);
+      this.recordFailure(email);
+      this.audit('auth.login_failed', { ip, details: { reason: 'unknown_email' } });
+      throw this.invalidCredentials();
+    }
+    if (!(await verifyPassword(input.password, row.password_hash))) {
+      this.recordFailure(email);
+      this.logger.warn('Failed login', { userId: row.id });
+      this.audit('auth.login_failed', { userId: row.id, ip, details: { reason: 'wrong_password' } });
+      throw this.invalidCredentials();
+    }
+    this.failures.delete(email);
+    if (needsRehash(row.password_hash, this.config.scryptCost)) {
+      const upgraded = await hashPassword(input.password, this.config.scryptCost);
+      this.db.run('UPDATE users SET password_hash = ? WHERE id = ?', upgraded, row.id);
+    }
+    this.audit('auth.login', { userId: row.id, ip });
+    return { user: this.toUserView(row), session: this.createSession(row.id, client) };
+  }
+
+  /** Resolves a bearer token. Returns null for unknown, expired or revoked tokens. */
+  authenticate(token: string): AuthContext | null {
+    if (!/^vxs_[A-Za-z0-9_-]{40,60}$/.test(token)) return null;
+    const row = this.db.get<{ id: string; user_id: string; last_used_at: number; expires_at: number }>(
+      'SELECT id, user_id, last_used_at, expires_at FROM sessions WHERE token_hash = ?',
+      hashToken(token),
+    );
+    const now = this.clock.now();
+    if (row === undefined) return null;
+    if (Number(row.expires_at) <= now) {
+      this.db.run('DELETE FROM sessions WHERE id = ?', row.id);
+      return null;
+    }
+    if (now - Number(row.last_used_at) > TOUCH_EVERY_MS) {
+      this.db.run('UPDATE sessions SET last_used_at = ?, expires_at = ? WHERE id = ?', now, now + this.config.sessionTtlMs, row.id);
+    }
+    return { userId: row.user_id, sessionId: row.id };
+  }
+
+  logout(sessionId: string, userId: string | null = null, ip: string | null = null): void {
+    this.db.run('DELETE FROM sessions WHERE id = ?', sessionId);
+    this.audit('auth.logout', { userId, ip });
+  }
+
+  logoutAll(userId: string, ip: string | null = null): number {
+    const changes = this.db.run('DELETE FROM sessions WHERE user_id = ?', userId).changes;
+    this.audit('auth.logout_all', { userId, ip, details: { sessions: changes } });
+    return changes;
+  }
+
+  // ---------------------------------------------------------------- e-mail verification
+
+  verificationStatus(userId: string): VerificationState {
+    const row = this.requireRow(userId);
+    if (row.email_verified_at !== null) return { verified: true, resendAvailableAt: 0, codeExpiresAt: null, delivered: true };
+    const pending = this.db.get<{ expires_at: number; sent_at: number }>('SELECT expires_at, sent_at FROM email_verifications WHERE user_id = ?', userId);
+    const cooldown = this.security?.email.resendCooldownMs ?? 0;
+    return { verified: false, resendAvailableAt: pending === undefined ? 0 : Number(pending.sent_at) + cooldown, codeExpiresAt: pending === undefined ? null : Number(pending.expires_at), delivered: pending !== undefined };
+  }
+
+  /** Sends a new code (the previous one stops working). Cooldown and a daily cap per account. */
+  async resendVerification(userId: string, ip: string | null = null): Promise<VerificationState> {
+    const row = this.requireRow(userId);
+    if (row.email_verified_at !== null) return this.verificationStatus(userId);
+    if (this.security === null || this.security.email.verification === 'off') {
+      throw new AppError(ErrorCodes.FEATURE_DISABLED, 'Подтверждение почты на этом сервере не требуется', 409);
+    }
+    return this.issueCode(userId, row.email, ip, false);
+  }
+
+  verifyEmail(userId: string, code: string, ip: string | null = null): VerificationState {
+    const row = this.requireRow(userId);
+    if (row.email_verified_at !== null) return this.verificationStatus(userId);
+    const security = this.security;
+    if (security === null) throw new AppError(ErrorCodes.FEATURE_DISABLED, 'Подтверждение почты на этом сервере не требуется', 409);
+    const pending = this.db.get<{ code_hash: string; expires_at: number; attempts: number }>('SELECT code_hash, expires_at, attempts FROM email_verifications WHERE user_id = ?', userId);
+    const now = this.clock.now();
+    if (pending === undefined) throw new AppError(ErrorCodes.VERIFICATION_CODE_EXPIRED, 'Кода нет или он устарел. Запросите новый код.', 400);
+    if (Number(pending.expires_at) <= now) throw new AppError(ErrorCodes.VERIFICATION_CODE_EXPIRED, 'Срок действия кода истёк. Запросите новый код.', 400);
+    if (Number(pending.attempts) >= security.email.maxAttempts) {
+      throw new AppError(ErrorCodes.VERIFICATION_CODE_EXPIRED, 'Слишком много неверных попыток. Запросите новый код.', 400, { attemptsLeft: 0 });
+    }
+    const normalized = code.replace(/[\s-]/g, '');
+    const expected = Buffer.from(String(pending.code_hash), 'hex');
+    const actual = Buffer.from(security.secrets.hash('email-code', `${userId}:${normalized}`), 'hex');
+    if (!/^\d{6}$/.test(normalized) || expected.length !== actual.length || !timingSafeEqual(expected, actual)) {
+      const attempts = Number(pending.attempts) + 1;
+      this.db.run('UPDATE email_verifications SET attempts = ? WHERE user_id = ?', attempts, userId);
+      this.audit('auth.email_code_failed', { userId, ip, details: { attempts } });
+      const left = Math.max(0, security.email.maxAttempts - attempts);
+      throw new AppError(ErrorCodes.VERIFICATION_CODE_INVALID, left > 0 ? `Неверный код. Осталось попыток: ${left}.` : 'Неверный код. Попытки закончились — запросите новый код.', 400, { attemptsLeft: left });
+    }
+    this.db.transaction(() => {
+      this.db.run('UPDATE users SET email_verified_at = ?, updated_at = ? WHERE id = ?', now, now, userId);
+      this.db.run('DELETE FROM email_verifications WHERE user_id = ?', userId);
+      this.hooks.onEmailVerified?.(userId);
+    });
+    this.audit('auth.email_verified', { userId, ip });
+    this.logger.info('E-mail verified', { userId });
+    return this.verificationStatus(userId);
+  }
+
+  private async issueCode(userId: string, email: string, ip: string | null, first: boolean): Promise<VerificationState> {
+    const security = this.security;
+    if (security === null) return this.verificationStatus(userId);
+    const now = this.clock.now();
+    const day = new Date(now).toISOString().slice(0, 10);
+    const previous = this.db.get<{ sent_at: number; sends_day: string; sends: number }>('SELECT sent_at, sends_day, sends FROM email_verifications WHERE user_id = ?', userId);
+    if (!first && previous !== undefined) {
+      const availableAt = Number(previous.sent_at) + security.email.resendCooldownMs;
+      if (availableAt > now) {
+        throw new AppError(ErrorCodes.RATE_LIMITED, 'Новый код можно запросить чуть позже.', 429, { retryAfterMs: availableAt - now });
+      }
+      if (previous.sends_day === day && Number(previous.sends) >= security.email.maxSendsPerDay) {
+        throw new AppError(ErrorCodes.RATE_LIMITED, 'На сегодня отправлено максимальное число кодов. Попробуйте завтра.', 429, { retryAfterMs: msUntilUtcMidnight(now) });
+      }
+    }
+    const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
+    const sends = previous !== undefined && previous.sends_day === day ? Number(previous.sends) + 1 : 1;
+    this.db.run(
+      'INSERT INTO email_verifications (user_id, code_hash, expires_at, attempts, sent_at, sends_day, sends) VALUES (?, ?, ?, 0, ?, ?, ?) ' +
+        'ON CONFLICT(user_id) DO UPDATE SET code_hash = excluded.code_hash, expires_at = excluded.expires_at, attempts = 0, sent_at = excluded.sent_at, sends_day = excluded.sends_day, sends = excluded.sends',
+      userId,
+      security.secrets.hash('email-code', `${userId}:${code}`),
+      now + security.email.codeTtlMs,
+      now,
+      day,
+      sends,
+    );
+    let delivered = true;
+    try {
+      await security.sender.send(verificationEmail(email, code, Math.round(security.email.codeTtlMs / 60_000)));
+      this.audit('auth.email_code_sent', { userId, ip, details: { via: security.sender.name } });
+    } catch (error) {
+      delivered = false;
+      // The account works; the app offers «send again». The cooldown does not apply to a failed send.
+      this.db.run('UPDATE email_verifications SET sent_at = ? WHERE user_id = ?', now - security.email.resendCooldownMs, userId);
+      this.logger.error('Verification e-mail could not be sent', { userId, via: security.sender.name, error });
+    }
+    return { ...this.verificationStatus(userId), delivered };
+  }
+
+  private checkRegistrationLimit(ip: string | null): void {
+    const security = this.security;
+    if (security === null || ip === null) return;
+    const now = this.clock.now();
+    this.db.run('DELETE FROM registration_log WHERE created_at < ?', now - 86_400_000);
+    const hash = security.secrets.ipHash(ip);
+    const count = Number(this.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM registration_log WHERE ip_hash = ?', hash)?.n ?? 0);
+    if (count >= this.config.registrationsPerIpPerDay) {
+      const oldest = Number(this.db.get<{ t: number }>('SELECT MIN(created_at) AS t FROM registration_log WHERE ip_hash = ?', hash)?.t ?? now);
+      this.audit('auth.register_blocked', { ip, details: { reason: 'ip_daily_limit' } });
+      throw new AppError(ErrorCodes.RATE_LIMITED, 'С этого адреса сегодня создано слишком много аккаунтов. Попробуйте позже.', 429, { retryAfterMs: Math.max(1_000, oldest + 86_400_000 - now) });
+    }
+  }
+
+  getUser(userId: string): UserView {
+    return this.toUserView(this.requireRow(userId));
+  }
+
+  updateProfile(userId: string, patch: { displayName: string }): UserView {
+    this.db.run('UPDATE users SET display_name = ?, updated_at = ? WHERE id = ?', patch.displayName, this.clock.now(), userId);
+    return this.getUser(userId);
+  }
+
+  getSettings(userId: string): UserSettings {
+    const row = this.db.get<{ data: string }>('SELECT data FROM user_settings WHERE user_id = ?', userId);
+    let stored: Partial<UserSettings>;
+    try {
+      stored = row === undefined ? {} : (JSON.parse(row.data) as Partial<UserSettings>);
+    } catch {
+      stored = {};
+    }
+    const result: Record<string, boolean> = {};
+    for (const key of SETTING_KEYS) result[key] = typeof stored[key] === 'boolean' ? stored[key] : DEFAULT_SETTINGS[key];
+    return result as unknown as UserSettings;
+  }
+
+  updateSettings(userId: string, patch: Partial<UserSettings>): UserSettings {
+    const next = { ...this.getSettings(userId), ...patch };
+    this.db.run(
+      'INSERT INTO user_settings (user_id, data, updated_at) VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at',
+      userId,
+      JSON.stringify(next),
+      this.clock.now(),
+    );
+    return next;
+  }
+
+  /** Keeps the current session, revokes every other one. */
+  async changePassword(auth: AuthContext, currentPassword: string, newPassword: string): Promise<void> {
+    const row = this.requireRow(auth.userId);
+    if (!(await verifyPassword(currentPassword, row.password_hash))) throw this.invalidCredentials('Текущий пароль указан неверно');
+    const problem = passwordProblem(newPassword, row.email);
+    if (problem !== null) throw new AppError(ErrorCodes.WEAK_PASSWORD, problem, 400, { field: 'newPassword' });
+    if (currentPassword === newPassword) throw new AppError(ErrorCodes.WEAK_PASSWORD, 'Новый пароль должен отличаться от текущего', 400, { field: 'newPassword' });
+    const passwordHash = await hashPassword(newPassword, this.config.scryptCost);
+    const now = this.clock.now();
+    this.db.transaction(() => {
+      this.db.run('UPDATE users SET password_hash = ?, password_changed_at = ?, updated_at = ? WHERE id = ?', passwordHash, now, now, auth.userId);
+      this.db.run('DELETE FROM sessions WHERE user_id = ? AND id <> ?', auth.userId, auth.sessionId);
+      this.hooks.onPasswordChanged?.(auth.userId);
+    });
+    this.logger.info('Password changed', { userId: auth.userId });
+    this.audit('auth.password_changed', { userId: auth.userId });
+  }
+
+  /** Permanently deletes the account and every row that belongs to it (ON DELETE CASCADE). */
+  async deleteAccount(userId: string, password: string): Promise<void> {
+    const row = this.requireRow(userId);
+    if (!(await verifyPassword(password, row.password_hash))) throw this.invalidCredentials('Пароль указан неверно');
+    this.db.run('DELETE FROM users WHERE id = ?', userId);
+    this.failures.delete(row.email);
+    this.logger.info('Account deleted', { userId });
+    this.audit('account.deleted', { userId });
+  }
+
+  private createSession(userId: string, client: string): AuthResult['session'] {
+    const token = `vxs_${randomBytes(32).toString('base64url')}`;
+    const now = this.clock.now();
+    const expiresAt = now + this.config.sessionTtlMs;
+    this.db.run(
+      'INSERT INTO sessions (id, user_id, token_hash, client, created_at, last_used_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      `ses_${this.newId()}`,
+      userId,
+      hashToken(token),
+      client.slice(0, 80),
+      now,
+      now,
+      expiresAt,
+    );
+    // Housekeeping: expired sessions of this user.
+    this.db.run('DELETE FROM sessions WHERE user_id = ? AND expires_at <= ?', userId, now);
+    return { token, expiresAt };
+  }
+
+  private findByEmail(email: string): UserRow | undefined {
+    return this.db.get<UserRow>(`SELECT ${USER_COLUMNS} FROM users WHERE email = ?`, email);
+  }
+
+  private requireRow(userId: string): UserRow {
+    const row = this.db.get<UserRow>(`SELECT ${USER_COLUMNS} FROM users WHERE id = ?`, userId);
+    if (row === undefined) throw new AppError(ErrorCodes.UNAUTHORIZED, 'Account no longer exists', 401);
+    return row;
+  }
+
+  private recordFailure(email: string): void {
+    const now = this.clock.now();
+    const window = this.config.lockoutMs;
+    const current = this.failures.get(email);
+    const state = current === undefined || now - current.firstAt > window ? { count: 0, firstAt: now, lockedUntil: 0 } : current;
+    state.count += 1;
+    if (state.count >= this.config.maxLoginFailures) state.lockedUntil = now + window;
+    this.failures.set(email, state);
+    if (this.failures.size > 100_000) {
+      const oldest = this.failures.keys().next().value;
+      if (oldest !== undefined) this.failures.delete(oldest);
+    }
+  }
+
+  private invalidCredentials(message = 'Неверная почта или пароль'): AppError {
+    return new AppError(ErrorCodes.INVALID_CREDENTIALS, message, 401);
+  }
+
+  private emailTaken(): AppError {
+    return new AppError(ErrorCodes.EMAIL_TAKEN, 'Аккаунт с этой почтой уже существует', 409, { field: 'email' });
+  }
+}
+
+function msUntilUtcMidnight(now: number): number {
+  const date = new Date(now);
+  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() + 1) - now;
+}

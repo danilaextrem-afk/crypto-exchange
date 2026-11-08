@@ -1,0 +1,85 @@
+import { Stack, useRouter, useSegments } from 'expo-router';
+import { StatusBar } from 'expo-status-bar';
+import { useEffect } from 'react';
+import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+
+import { AuthProvider, useAuth } from '../src/auth/AuthProvider';
+import { Button } from '../src/components';
+import { NotificationsProvider } from '../src/notifications/NotificationsProvider';
+import { FavoritesProvider } from '../src/providers/FavoritesProvider';
+import { MarketsProvider } from '../src/providers/MarketsProvider';
+import { colors, spacing, typography } from '../src/theme';
+
+/** Sends signed-out users to the welcome screen and signed-in users away from it. */
+function AuthGate() {
+  const { state, retry } = useAuth();
+  const segments = useSegments();
+  const router = useRouter();
+  const inAuth = segments[0] === '(auth)';
+  useEffect(() => {
+    if (state.status === 'signedOut' && !inAuth) router.replace('/welcome');
+    else if (state.status === 'signedIn' && inAuth) router.replace('/');
+  }, [state.status, inAuth, router]);
+
+  if (state.status === 'loading') {
+    return (
+      <View style={styles.overlay} accessibilityLabel="Загрузка VeltriX">
+        <Text style={styles.brand}>
+          Veltri<Text style={{ color: colors.accent }}>X</Text>
+        </Text>
+        <ActivityIndicator color={colors.accent} />
+      </View>
+    );
+  }
+  if (state.status === 'offline') {
+    return (
+      <View style={styles.overlay}>
+        <Text style={[typography.heading, styles.text]}>Нет связи с сервером VeltriX</Text>
+        <Text style={[typography.body, styles.muted]}>Вы вошли в аккаунт, но сервер сейчас недоступен. Проверьте интернет.</Text>
+        <Button label="Повторить" onPress={() => void retry()} />
+      </View>
+    );
+  }
+  return null;
+}
+
+/**
+ * Root layout: shared state (session, notifications, favourites, market list) and the screen stack.
+ * (auth) = welcome / login / register; (tabs) = bottom navigation; the rest open above the tabs.
+ */
+export default function RootLayout() {
+  return (
+    <AuthProvider>
+      <NotificationsProvider>
+        <FavoritesProvider>
+          <MarketsProvider>
+            <StatusBar style="light" />
+            <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.background }, animation: 'fade' }}>
+              <Stack.Screen name="(auth)" />
+              <Stack.Screen name="(tabs)" />
+              <Stack.Screen name="coin/[id]" />
+              <Stack.Screen name="orderbook/[symbol]" />
+              <Stack.Screen name="history" />
+              <Stack.Screen name="favorites" />
+              <Stack.Screen name="converter" />
+              <Stack.Screen name="price-alerts" />
+              <Stack.Screen name="compare" />
+              <Stack.Screen name="notifications" />
+              <Stack.Screen name="settings" />
+              <Stack.Screen name="assistant" />
+              <Stack.Screen name="support" />
+            </Stack>
+            <AuthGate />
+          </MarketsProvider>
+        </FavoritesProvider>
+      </NotificationsProvider>
+    </AuthProvider>
+  );
+}
+
+const styles = StyleSheet.create({
+  overlay: { ...StyleSheet.absoluteFillObject, backgroundColor: colors.background, alignItems: 'center', justifyContent: 'center', gap: spacing.lg, padding: spacing.xl },
+  brand: { fontSize: 34, fontWeight: '900', color: colors.textPrimary, letterSpacing: -1 },
+  text: { color: colors.textPrimary, textAlign: 'center' },
+  muted: { color: colors.textSecondary, textAlign: 'center' },
+});

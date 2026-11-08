@@ -1,0 +1,786 @@
+/**
+ * VeltriX 1.0 public API contracts (HTTP + WebSocket).
+ *
+ * This file contains ONLY types, no runtime code, so it is copied verbatim into the mobile app
+ * (mobile/src/api/contracts.ts and backend/mobile-types/veltrix-api.ts must stay identical to this
+ * file; tests/contracts.test.ts checks it).
+ *
+ * Conventions:
+ *  - every price, size, amount and percent is a DECIMAL STRING ("60000.5"), never a JSON number;
+ *    do not convert money to floating point for any calculation, only for display;
+ *  - every timestamp is Unix time in milliseconds (number), UTC;
+ *  - every DEMO object carries `mode: "DEMO"`: nothing here ever touches real money;
+ *  - lists are newest first; `nextCursor` is passed back as `?before=` to get the next page.
+ */
+
+export type DemoMode = 'DEMO';
+export type OrderSide = 'BUY' | 'SELL';
+/**
+ * FILLED / PARTIALLY_FILLED / REJECTED: final states of a market order (the unfilled rest is cancelled).
+ * Limit orders (Phase 5): NEW (open, nothing filled) → PARTIALLY_FILLED (open, part filled) →
+ * FILLED; or CANCELLED (by the user; `filledQuantity` keeps what was filled before). `open` says
+ * whether the order still waits in the book.
+ */
+export type OrderStatus = 'NEW' | 'FILLED' | 'PARTIALLY_FILLED' | 'CANCELLED' | 'REJECTED';
+export type OrderType = 'MARKET' | 'LIMIT';
+export type RejectReason = 'INSUFFICIENT_FUNDS' | 'NO_LIQUIDITY' | 'BELOW_MIN_NOTIONAL' | 'ABOVE_MAX_NOTIONAL';
+
+/** connecting -> syncing -> live; live -> stale when data stops; any -> disconnected on connection loss. */
+export type MarketStatus = 'connecting' | 'syncing' | 'live' | 'stale' | 'disconnected';
+
+export type QuoteUnavailableReason =
+  | 'NO_BOOK'
+  | 'STALE'
+  | 'INVALID_PRICE'
+  | 'CROSSED_MARKET'
+  | 'RAW_SPREAD_TOO_WIDE'
+  | 'QUOTE_NOT_POSITIVE';
+
+// ---------------------------------------------------------------- envelopes
+
+export interface ApiSuccess<T> {
+  ok: true;
+  data: T;
+}
+
+/** Envelope of every /v1/demo/* and /v1/portfolio response. */
+export interface DemoApiSuccess<T> {
+  ok: true;
+  mode: DemoMode;
+  data: T;
+}
+
+export interface ApiErrorBody {
+  ok: false;
+  error: { code: ApiErrorCode; message: string; details?: Record<string, unknown> };
+}
+
+export type ApiErrorCode =
+  | 'INVALID_REQUEST'
+  | 'INVALID_QUANTITY'
+  | 'INVALID_PRICE'
+  | 'ORDER_NOT_OPEN'
+  | 'UNAUTHORIZED'
+  | 'INVALID_CREDENTIALS'
+  | 'EMAIL_TAKEN'
+  | 'WEAK_PASSWORD'
+  | 'UNKNOWN_SYMBOL'
+  | 'LIMIT_REACHED'
+  | 'UPSTREAM_UNAVAILABLE'
+  | 'AI_UNAVAILABLE'
+  | 'AI_LIMIT_REACHED'
+  | 'FEATURE_DISABLED'
+  | 'NOT_FOUND'
+  | 'METHOD_NOT_ALLOWED'
+  | 'PAYLOAD_TOO_LARGE'
+  | 'UNSUPPORTED_MEDIA_TYPE'
+  | 'RATE_LIMITED'
+  | 'IDEMPOTENCY_CONFLICT'
+  | 'MARKET_DATA_UNAVAILABLE'
+  | 'QUOTE_UNAVAILABLE'
+  | 'EMAIL_NOT_VERIFIED'
+  | 'VERIFICATION_CODE_INVALID'
+  | 'VERIFICATION_CODE_EXPIRED'
+  | 'INTERNAL_ERROR';
+
+export interface Page<T> {
+  items: T[];
+  nextCursor: string | null;
+}
+
+// ---------------------------------------------------------------- accounts
+
+export interface UserView {
+  id: string;
+  email: string;
+  displayName: string;
+  createdAt: number;
+  /** The address was confirmed with a code from the e-mail. */
+  emailVerified: boolean;
+  /** This server requires confirmation and it has not happened yet: AI is closed until then. */
+  emailVerificationRequired: boolean;
+}
+
+/**
+ * Favourite coins («Избранное»), shared across devices: GET /v1/watchlist, POST /v1/watchlist {coinId},
+ * DELETE /v1/watchlist/{coinId}. Ids are CoinGecko ids, in the order they were added.
+ */
+export interface WatchlistView {
+  coinIds: string[];
+  max: number;
+}
+
+/** POST /v1/watchlist/import {coinIds}: a list kept on the device before Phase 4, merged into the account. */
+export interface WatchlistImportResult extends WatchlistView {
+  imported: number;
+  /** Coins that did not fit under `max`. */
+  skipped: number;
+}
+
+/** GET /v1/auth/email, POST /v1/auth/email/verify, POST /v1/auth/email/resend. */
+export interface EmailVerificationView {
+  verified: boolean;
+  /** When a new code may be requested; 0 = now. */
+  resendAvailableAt: number;
+  /** Expiry of the last code sent; null when there is none. */
+  codeExpiresAt: number | null;
+  /** false: the e-mail could not be sent, offer «send again». */
+  delivered: boolean;
+}
+
+/** Every setting changes real behaviour; there are no decorative switches. */
+export interface UserSettings {
+  /** Hide amounts on Dashboard, Portfolio and Trading. */
+  hideBalances: boolean;
+  /** Ask for confirmation before a demo order is sent. */
+  confirmOrders: boolean;
+  /** Create a notification when a demo order is filled. */
+  notifyOrderFills: boolean;
+  /** Show new notifications as system notifications on the device (while the app runs). */
+  deviceNotifications: boolean;
+}
+
+export interface SessionView {
+  /** Send as `Authorization: Bearer <token>`. Store it in secure storage on the device. */
+  token: string;
+  expiresAt: number;
+}
+
+export interface AuthResult {
+  user: UserView;
+  session: SessionView;
+  /** Present after registration when the server requires e-mail confirmation. */
+  verification?: EmailVerificationView;
+}
+
+export interface RegisterRequest {
+  email: string;
+  /** 8-128 characters, at least one letter and one digit. */
+  password: string;
+  displayName?: string;
+}
+
+export interface LoginRequest {
+  email: string;
+  password: string;
+}
+
+export interface MeView {
+  user: UserView;
+  settings: UserSettings;
+}
+
+export interface ChangePasswordRequest {
+  currentPassword: string;
+  newPassword: string;
+}
+
+export interface DeleteAccountRequest {
+  password: string;
+}
+
+// ---------------------------------------------------------------- market data
+
+export interface PublicLevel {
+  price: string;
+  size: string;
+}
+
+/** Exchange prices, exactly as received (never modified). */
+export interface QuoteSource {
+  name: 'bybit';
+  market: 'spot';
+  bid: string;
+  ask: string;
+  bidSize: string;
+  askSize: string;
+  /** Exchange timestamp of the update. */
+  exchangeTimestamp: number;
+  /** When VeltriX received it. */
+  receivedAt: number;
+  updateId: number;
+}
+
+/** How the VeltriX price was derived from the source price. Shown to the user for transparency. */
+export interface QuoteSpread {
+  bidPercent: string;
+  askPercent: string;
+  /** rawBid - bid (always >= 0). */
+  bidMarkup: string;
+  /** ask - rawAsk (always >= 0). */
+  askMarkup: string;
+  /** Spread of the raw market (rawAsk - rawBid) and of the VeltriX quote (ask - bid). */
+  rawSpread: string;
+  rawSpreadPercent: string;
+  totalSpread: string;
+  totalSpreadPercent: string;
+  tickSize: string;
+  rounding: 'bid rounded down, ask rounded up, to tick size';
+}
+
+export interface VeltrixQuote {
+  symbol: string;
+  /** Price at which the user SELLS. */
+  bid: string;
+  /** Price at which the user BUYS. */
+  ask: string;
+  source: QuoteSource;
+  spread: QuoteSpread;
+  /** Age of the source data when the quote was produced. */
+  ageMs: number;
+  timestamp: number;
+  /** Human-readable explanation of the spread, safe to show in the UI. */
+  disclosure: string;
+}
+
+export interface OrderBookView {
+  symbol: string;
+  depth: number;
+  updateId: number;
+  timestamp: number;
+  /** VeltriX prices (spread applied). Orders in DEMO mode are filled against these levels. */
+  quote: { bids: PublicLevel[]; asks: PublicLevel[] };
+  /** Raw exchange levels, for transparency. */
+  source: { bids: PublicLevel[]; asks: PublicLevel[] };
+}
+
+export interface MarketStatusView {
+  symbol: string;
+  status: MarketStatus;
+  /** Age of the last order book update, or null if there is no data. */
+  ageMs: number | null;
+  staleAfterMs: number;
+  reconnects: number;
+  resyncs: number;
+  serverTime: number;
+}
+
+export interface TradingPairView {
+  symbol: string;
+  baseAsset: string;
+  quoteAsset: string;
+  /** CoinGecko id of the base asset; link coin pages to pairs by this id, never by ticker. null = no coin page. */
+  coinId: string | null;
+  tickSize: string;
+  quantityStep: string;
+  minQuantity: string;
+  /** exchange = Bybit public instrument rules; config = server fallback (exchange rules not loaded yet). */
+  rulesSource: 'exchange' | 'config';
+}
+
+export interface PublicConfig {
+  apiVersion: 1;
+  /** simulated = local imitations of the exchanges (development only). The app must show a banner. */
+  dataMode: 'live' | 'simulated';
+  quoteAsset: string;
+  defaultSymbol: string;
+  pairs: TradingPairView[];
+  spread: { bidPercent: string; askPercent: string };
+  demo: {
+    mode: DemoMode;
+    feePercent: string;
+    feeAsset: string;
+    minNotional: string;
+    maxNotional: string;
+    defaultMaxSlippagePercent: string;
+    maxSlippagePercentLimit: string;
+    initialQuoteBalance: string;
+  };
+  features: { aiAssistant: boolean; aiSupport: boolean; supportTickets: boolean; supportEmail: string | null };
+  /** CoinGecko gateway prefix: GET {prefix}/coins/markets?... returns CoinGecko's JSON unchanged. */
+  marketDataPath: '/v1/cg';
+  serverTime: number;
+}
+
+// ---------------------------------------------------------------- demo trading
+
+export interface DemoBalance {
+  asset: string;
+  /** Available for new orders. */
+  free: string;
+  /** Reserved by open limit orders (Phase 5); returned on cancel. free + locked = total. */
+  locked: string;
+}
+
+export interface DemoAccount {
+  mode: DemoMode;
+  accountId: string;
+  quoteAsset: string;
+  initialBalance: string;
+  balances: DemoBalance[];
+  createdAt: number;
+  resetAt: number | null;
+}
+
+/** One execution against one order book level. */
+export interface DemoTrade {
+  tradeId: string;
+  orderId: string;
+  mode: DemoMode;
+  symbol: string;
+  side: OrderSide;
+  quantity: string;
+  /** VeltriX execution price (spread applied). */
+  price: string;
+  /** Raw exchange price of the level that was consumed. */
+  marketPrice: string;
+  notional: string;
+  /** What the spread cost the user on this fill, in quote currency. */
+  spreadCost: string;
+  createdAt: number;
+}
+
+export interface DemoOrder {
+  orderId: string;
+  clientOrderId: string;
+  mode: DemoMode;
+  symbol: string;
+  baseAsset: string;
+  quoteAsset: string;
+  side: OrderSide;
+  type: OrderType;
+  /** LIMIT only: the worst VeltriX price the order accepts (BUY: at most, SELL: at least). */
+  limitPrice: string | null;
+  /** true while a limit order waits for its price. Market orders are never open. */
+  open: boolean;
+  /** Reserved by this order right now (quote for BUY incl. fee, base for SELL); "0" when closed. */
+  lockedAmount: string;
+  lockedAsset: string;
+  /** Last change (fill or cancel); equals createdAt for market orders. */
+  updatedAt: number;
+  /** Market orders are immediate-or-cancel: the unfilled rest is cancelled, never left open. */
+  status: OrderStatus;
+  rejectReason: RejectReason | null;
+  requestedQuantity: string;
+  filledQuantity: string;
+  /** Cancelled part of a partially filled order (0 for FILLED). */
+  remainingQuantity: string;
+  averagePrice: string | null;
+  notional: string;
+  fee: string;
+  feeAsset: string;
+  spreadCost: string;
+  /** Value of the filled quantity at raw exchange prices (for comparison). */
+  marketNotional: string;
+  /** Signed balance changes caused by this order. */
+  baseDelta: string;
+  quoteDelta: string;
+  maxSlippagePercent: string;
+  /** Market conditions at execution time. */
+  executedQuote: { bid: string; ask: string; rawBid: string; rawAsk: string; updateId: number };
+  note: string | null;
+  fills: DemoTrade[];
+  createdAt: number;
+}
+
+export interface PlaceOrderRequest {
+  /** Idempotency key chosen by the client, 8-64 chars [A-Za-z0-9_-]. Unique per account. */
+  clientOrderId: string;
+  /** One of PublicConfig.pairs. Omitted = PublicConfig.defaultSymbol. */
+  symbol?: string;
+  side: OrderSide;
+  /** Default MARKET. */
+  type?: OrderType;
+  /** Required for LIMIT, forbidden for MARKET: a multiple of the pair's tick size. */
+  limitPrice?: string;
+  /** Base-asset quantity as a decimal string. */
+  quantity: string;
+  /** Stop consuming levels whose price moved more than this from the best level. Optional. */
+  maxSlippagePercent?: string;
+}
+
+export interface PlaceOrderResponse {
+  order: DemoOrder;
+  /** true when this clientOrderId was already processed: nothing was executed again. */
+  replayed: boolean;
+  balances: DemoBalance[];
+}
+
+/** ORDER_LOCK / ORDER_UNLOCK move funds between free and reserved for a limit order (Phase 5). */
+export type DemoLedgerKind = 'INITIAL_DEPOSIT' | 'RESET' | 'TRADE' | 'FEE' | 'ORDER_LOCK' | 'ORDER_UNLOCK';
+
+/** One balance movement. The sum of `amount` per asset equals the balance. */
+export interface DemoLedgerEntry {
+  entryId: string;
+  mode: DemoMode;
+  kind: DemoLedgerKind;
+  asset: string;
+  /** Signed. */
+  amount: string;
+  balanceAfter: string;
+  orderId: string | null;
+  createdAt: number;
+}
+
+// ---------------------------------------------------------------- portfolio
+
+export interface PortfolioPosition {
+  asset: string;
+  /** Pair used for the mark price, null if the asset is no longer traded. */
+  symbol: string | null;
+  quantity: string;
+  /** What the position cost, buy fees included (average cost method). */
+  costBasis: string;
+  averageCost: string | null;
+  /** VeltriX bid; null when there is no live quote. */
+  markPrice: string | null;
+  marketValue: string | null;
+  unrealizedPnl: string | null;
+  unrealizedPnlPercent: string | null;
+  realizedPnl: string;
+  priceStatus: 'live' | 'unavailable';
+}
+
+/** Phase 4: one slice of the DEMO account — an asset position or the free cash. */
+export interface PortfolioAllocation {
+  kind: 'asset' | 'cash';
+  asset: string;
+  /** CoinGecko id of the asset (shared identifier with Markets and the coin page); null for cash or unknown. */
+  coinId: string | null;
+  /** Value in the quote asset; null when the asset has no live price. */
+  value: string | null;
+  /** Share of the account value, %; null when the account value is unknown. */
+  sharePercent: string | null;
+}
+
+export type PortfolioConcentration = 'none' | 'low' | 'moderate' | 'high' | 'unknown';
+
+/**
+ * Phase 4: analytics of the DEMO account from the same price snapshot as the portfolio.
+ * Educational risk indicators of a simulation, not advice and not real holdings.
+ */
+export interface PortfolioAnalytics {
+  /** false: some position has no live price; shares and risk figures are then null, never estimated. */
+  complete: boolean;
+  positions: number;
+  investedPercent: string | null;
+  cashPercent: string | null;
+  largest: { asset: string; sharePercent: string | null } | null;
+  /** Herfindahl–Hirschman index of the invested part, 0–10 000 (10 000 = one asset). */
+  concentrationIndex: number | null;
+  /** HHI thresholds: < 1500 low, 1500–2500 moderate, > 2500 high. */
+  concentration: PortfolioConcentration;
+  /** Unrealized P&L of open positions as % of their cost. */
+  unrealizedPnlPercent: string | null;
+  /** Largest first, cash last. */
+  allocation: PortfolioAllocation[];
+}
+
+export interface DemoPortfolio {
+  mode: DemoMode;
+  quoteAsset: string;
+  /** All quote currency of the account, including what open limit orders reserve. */
+  cash: string;
+  /** Part of `cash` reserved by open BUY limit orders (Phase 5). */
+  cashLocked: string;
+  initialBalance: string;
+  positions: PortfolioPosition[];
+  totals: {
+    /** null when at least one position has no live price. */
+    positionsValue: string | null;
+    equity: string | null;
+    costBasis: string;
+    unrealizedPnl: string | null;
+    realizedPnl: string;
+    /** equity - initialBalance (since the account was opened or reset). */
+    totalPnl: string | null;
+    totalPnlPercent: string | null;
+    feesPaid: string;
+  };
+  pricesComplete: boolean;
+  /** Positions are valued at the VeltriX bid: what selling now would pay, before fees. */
+  valuation: 'VELTRIX_BID';
+  /** Phase 4: allocation and risk indicators of the same snapshot. */
+  analytics: PortfolioAnalytics;
+  asOf: number;
+}
+
+/** Phase 4: value of the DEMO account by UTC day (GET /v1/portfolio/history). */
+export interface PortfolioHistoryPoint {
+  /** UTC day, YYYY-MM-DD. */
+  day: string;
+  /** Account value at the last snapshot of that day (all positions had a live price then). */
+  equity: string;
+  takenAt: number;
+}
+
+export interface PortfolioHistory {
+  mode: DemoMode;
+  quoteAsset: string;
+  days: number;
+  initialBalance: string;
+  /** Oldest first. Days without a complete snapshot are absent (a gap), never filled in. */
+  points: PortfolioHistoryPoint[];
+  /** Change from the first to the last point, %; null with fewer than two points. */
+  changePercent: string | null;
+}
+
+// ---------------------------------------------------------------- notifications and alerts
+
+export type NotificationKind = 'order_filled' | 'price_alert' | 'security' | 'system';
+
+export interface NotificationView {
+  id: string;
+  kind: NotificationKind;
+  title: string;
+  body: string;
+  /** Navigation hints: orderId, symbol, alertId, coinId. */
+  data: Record<string, string>;
+  createdAt: number;
+  readAt: number | null;
+}
+
+export interface NotificationList extends Page<NotificationView> {
+  unreadCount: number;
+}
+
+export type AlertCondition = 'above' | 'below';
+
+export interface PriceAlertView {
+  id: string;
+  /** CoinGecko coin id, e.g. "bitcoin". */
+  coinId: string;
+  symbol: string;
+  name: string;
+  image: string | null;
+  /** CoinGecko vs_currency of the target, e.g. "usd". */
+  currency: string;
+  condition: AlertCondition;
+  targetPrice: string;
+  enabled: boolean;
+  /** waiting = armed; triggered = fired, re-arms when the price moves 0.5% back. */
+  status: 'waiting' | 'triggered';
+  triggeredAt: number | null;
+  triggeredPrice: string | null;
+  lastPrice: string | null;
+  lastCheckedAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface CreateAlertRequest {
+  coinId: string;
+  symbol: string;
+  name: string;
+  image?: string | null;
+  currency?: string;
+  condition: AlertCondition;
+  targetPrice: string;
+}
+
+export interface UpdateAlertRequest {
+  enabled?: boolean;
+  condition?: AlertCondition;
+  targetPrice?: string;
+}
+
+// ---------------------------------------------------------------- AI and support
+
+export type AiProduct = 'assistant' | 'support';
+
+export type AiUnavailableReason = 'NOT_CONFIGURED' | 'EMAIL_NOT_VERIFIED';
+
+export interface AiStatus {
+  /** EMAIL_NOT_VERIFIED: AI works on this server, but this account must confirm its e-mail first. */
+  assistant: { available: boolean; reason: AiUnavailableReason | null };
+  /** Without AI, Support still offers the help center (and tickets when enabled). */
+  support: { available: boolean; reason: AiUnavailableReason | null; helpCenter: true };
+  /** anthropic | openai_compatible; null = no provider configured on the server. */
+  provider: string | null;
+  /** Model id of the provider (not a secret); null without a provider. */
+  model: string | null;
+  /** true while the provider keeps failing: answers come from the help center until it recovers. */
+  degraded: boolean;
+  limits: { maxInputChars: number; dailyRequests: number; dailyTokens: number; usedRequests: number; usedTokens: number; requestsPerMinute: number };
+}
+
+export interface AiConversation {
+  id: string;
+  product: AiProduct;
+  title: string;
+  messageCount: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AiMessageView {
+  id: string;
+  role: 'user' | 'assistant';
+  /** As stored and sent: personal data (e-mail, phone, card, keys) replaced by placeholders. */
+  content: string;
+  /** ai = written by the AI provider; fallback = the AI did not answer, text built from help articles. */
+  source: AiMessageSource;
+  /** AI Support suggests handing the question to a person (create a support ticket). */
+  escalate: boolean;
+  /** Help articles the server gave the AI as reference for this answer, or quoted in a fallback answer. */
+  articles: AiArticleRef[];
+  /** Phase 4: the user's rating of this answer (assistant messages only); null = not rated. */
+  feedback: AiFeedback | null;
+  createdAt: number;
+}
+
+export type AiFeedback = 'up' | 'down';
+
+export interface AiArticleRef {
+  id: string;
+  title: string;
+}
+
+export type AiMessageSource = 'ai' | 'fallback';
+
+/** `details.limit` of a 429 AI_LIMIT_REACHED. */
+export type AiLimitKind = 'USER_DAILY' | 'GLOBAL_DAILY' | 'USER_RATE' | 'USER_BUSY' | 'SERVER_BUSY' | 'CONVERSATION_FULL';
+
+/** Why an answer came from the fallback instead of the AI provider. */
+export type AiFallbackReason = 'TIMEOUT' | 'RATE_LIMITED' | 'AUTH' | 'BAD_REQUEST' | 'UNAVAILABLE' | 'INVALID_RESPONSE' | 'CIRCUIT_OPEN';
+
+export interface AiConversationDetail extends AiConversation {
+  messages: AiMessageView[];
+}
+
+export interface AiReply {
+  userMessage: AiMessageView;
+  reply: AiMessageView;
+  /** true when something was hidden from the user's message before sending. */
+  redacted: boolean;
+  usage: { inputTokens: number; outputTokens: number };
+  /** null when the AI answered; otherwise why the reply is a fallback (reply.source = 'fallback'). */
+  fallbackReason: AiFallbackReason | null;
+  /** true = this clientMessageId was already answered: the stored exchange is returned, nothing new goes to the AI. */
+  replayed: boolean;
+}
+
+export interface HelpArticleSummary {
+  id: string;
+  title: string;
+  category: string;
+  excerpt: string;
+}
+
+export interface HelpArticle {
+  id: string;
+  title: string;
+  category: string;
+  tags: string[];
+  body: string;
+}
+
+export type TicketCategory = 'account' | 'trading' | 'market_data' | 'bug' | 'other';
+
+export type TicketStatus = 'forwarded' | 'pending' | 'failed';
+
+export interface SupportStatus {
+  /** false = the server has no destination for tickets; show the help center and `email` instead. */
+  ticketsEnabled: boolean;
+  email: string | null;
+  aiAvailable: boolean;
+  helpCenter: true;
+}
+
+export interface SupportTicket {
+  id: string;
+  category: TicketCategory;
+  subject: string;
+  message: string;
+  /**
+   * forwarded = delivered to the support team; pending = stored, delivery is retried with growing
+   * pauses; failed = the support system refused it or it could not be delivered for a day: write to
+   * the support e-mail instead.
+   */
+  status: TicketStatus;
+  createdAt: number;
+  updatedAt: number;
+}
+
+// ---------------------------------------------------------------- WebSocket (/ws, public, read-only)
+
+export type WsChannel = 'quote' | 'orderbook';
+
+/** `symbol` defaults to PublicConfig.defaultSymbol. */
+export type WsClientMessage =
+  | { op: 'subscribe'; channel: 'quote'; symbol?: string }
+  | { op: 'subscribe'; channel: 'orderbook'; symbol?: string; depth?: number }
+  | { op: 'unsubscribe'; channel: WsChannel; symbol?: string }
+  | { op: 'ping' };
+
+export type WsServerMessage =
+  | { type: 'hello'; protocol: 2; symbols: string[]; defaultSymbol: string; serverTime: number }
+  | { type: 'subscribed'; channel: WsChannel; symbol: string; depth?: number }
+  | { type: 'unsubscribed'; channel: WsChannel; symbol: string }
+  | { type: 'quote'; seq: number; data: VeltrixQuote }
+  /** The data can not be trusted right now. Hide/grey out prices and disable trading buttons. */
+  | { type: 'unavailable'; channel: WsChannel; symbol: string; reason: QuoteUnavailableReason; message: string; market: MarketStatus; serverTime: number }
+  | { type: 'orderbook'; seq: number; data: OrderBookView }
+  | { type: 'status'; data: MarketStatusView }
+  | { type: 'pong'; serverTime: number }
+  | { type: 'error'; code: string; message: string };
+
+// ---------------------------------------------------------------- candles (Phase 5)
+
+/** Candle periods offered by `GET /v1/market/candles`. */
+export type CandleInterval = '1m' | '5m' | '15m' | '1h' | '4h' | '1d' | '1w';
+
+/** One candle. Prices are decimal strings; `openTime` is the period start (ms, UTC). */
+export interface MarketCandle {
+  openTime: number;
+  open: string;
+  high: string;
+  low: string;
+  close: string;
+  /** Traded base quantity in the period. */
+  volume: string;
+}
+
+export interface MarketCandles {
+  symbol: string;
+  interval: CandleInterval;
+  /** bybit = Bybit public market data; simulated = local imitation (development only). */
+  source: 'bybit' | 'simulated';
+  /** Always `exchange`: raw exchange trade prices, WITHOUT the VeltriX spread. */
+  priceBasis: 'exchange';
+  /** Oldest → newest (up to 200); the last candle is still open and changes. */
+  candles: MarketCandle[];
+  fetchedAt: number;
+  /** true = the source failed and this is the last good copy (at most 30 min old). */
+  stale: boolean;
+}
+
+// ---------------------------------------------------------------- 24h statistics and recent trades (Phase 5 M3)
+
+/** 24-hour statistics of a pair at the exchange (raw exchange prices, no VeltriX spread). */
+export interface MarketTicker24h {
+  symbol: string;
+  lastPrice: string;
+  high24h: string;
+  low24h: string;
+  /** Base-asset volume over 24 h. */
+  volume24h: string;
+  /** Quote-asset turnover over 24 h. */
+  turnover24h: string;
+  /** Change of the last price over 24 h, % with 2 decimals (e.g. "-1.25"). */
+  changePercent24h: string;
+  source: 'bybit' | 'simulated';
+  priceBasis: 'exchange';
+  fetchedAt: number;
+  stale: boolean;
+}
+
+/** One public trade at the exchange. These are other people's trades, never VeltriX DEMO orders. */
+export interface MarketTrade {
+  id: string;
+  price: string;
+  size: string;
+  /** Taker side. */
+  side: OrderSide;
+  time: number;
+}
+
+export interface MarketTrades {
+  symbol: string;
+  /** Newest first, up to 30. */
+  trades: MarketTrade[];
+  source: 'bybit' | 'simulated';
+  priceBasis: 'exchange';
+  fetchedAt: number;
+  stale: boolean;
+}

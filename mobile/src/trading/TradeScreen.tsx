@@ -1,0 +1,468 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, KeyboardAvoidingView, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+
+import { ApiError, describeError, newClientOrderId } from '../api/client';
+import type { DemoAccount, DemoOrder, OrderSide, OrderType, TradingPairView } from '../api/contracts';
+import { api } from '../api/runtime';
+import { useAuth, useSettings } from '../auth/AuthProvider';
+import { Button, DemoBadge, ErrorState, LoadingState } from '../components';
+import { colors, numeric, radius, spacing, typography } from '../theme';
+import { Amount, Banner, Card, Freshness, KeyValue, Pill, SectionLabel, Segmented, TextField } from '../ui/kit';
+import { checkPriceInput, checkQuantityInput, estimateNotional, formatAge, formatAsset, formatDateTime, formatDecimal, formatUsdt, limitReserve } from './format';
+import { STATUS_LABEL } from './orderLabels';
+import { MarketStatsRow } from './MarketStatsRow';
+import { OpenOrdersCard } from './OpenOrdersCard';
+import { coinForPair } from '../utils/assetLinks';
+import { feedLabel, useLiveQuote, useNow, useRemote } from './hooks';
+import { CandleChart } from './CandleChart';
+import { tickDirection } from './candleModel';
+
+export { STATUS_LABEL };
+
+/**
+ * Direction of the last price change, shown for a moment after each tick (colour + ▲/▼ arrow, so the
+ * meaning does not rest on colour alone). A colour change is not motion, so it stays with Reduce Motion.
+ */
+function useTick(value: string | null | undefined, symbol: string | null): 'up' | 'down' | null {
+  const previous = useRef<{ value: string | null | undefined; symbol: string | null }>({ value, symbol });
+  const [direction, setDirection] = useState<'up' | 'down' | null>(null);
+  useEffect(() => {
+    const before = previous.current;
+    previous.current = { value, symbol };
+    const next = before.symbol === symbol ? tickDirection(before.value, value) : null;
+    if (next === null) return;
+    setDirection(next);
+    const timer = setTimeout(() => setDirection(null), 900);
+    return () => clearTimeout(timer);
+  }, [value, symbol]);
+  return direction;
+}
+
+function TickAmount({ text, direction }: { text: string; direction: 'up' | 'down' | null }) {
+  return (
+    <View style={styles.tickRow}>
+      <Amount text={text} size="title" tone={direction === 'up' ? 'positive' : direction === 'down' ? 'negative' : 'default'} />
+      <Text style={[typography.caption, styles.tickArrow, { color: direction === 'up' ? colors.positive : colors.negative, opacity: direction === null ? 0 : 1 }]} accessibilityElementsHidden importantForAccessibility="no">
+        {direction === 'down' ? '▼' : '▲'}
+      </Text>
+    </View>
+  );
+}
+
+const REJECT_LABEL: Record<string, string> = {
+  INSUFFICIENT_FUNDS: 'Недостаточно средств на демо-счёте',
+  NO_LIQUIDITY: 'В стакане нет подходящих цен',
+  BELOW_MIN_NOTIONAL: 'Сумма меньше минимальной',
+  ABOVE_MAX_NOTIONAL: 'Сумма больше максимальной',
+};
+
+export function orderStatusTone(order: DemoOrder): 'positive' | 'warning' | 'negative' | 'neutral' {
+  if (order.status === 'FILLED') return 'positive';
+  if (order.status === 'PARTIALLY_FILLED') return 'warning';
+  if (order.status === 'REJECTED') return 'negative';
+  return 'neutral'; // NEW, CANCELLED
+}
+
+const TONE_COLOR = { positive: colors.positive, warning: colors.warning, negative: colors.negative, neutral: colors.textSecondary } as const;
+
+export function OrderSummary({ order }: { order: DemoOrder }) {
+  return (
+    <View style={styles.orderRow}>
+      <View style={styles.orderMain}>
+        <View style={styles.inline}>
+          <Pill label={order.side === 'BUY' ? 'Покупка' : 'Продажа'} tone={order.side === 'BUY' ? 'positive' : 'negative'} />
+          <Text style={[typography.bodyStrong, styles.text]} numberOfLines={1}>
+            {order.symbol.replace(order.quoteAsset, `/${order.quoteAsset}`)}
+          </Text>
+        </View>
+        <Text style={[typography.caption, styles.muted]} numberOfLines={1}>
+          {formatDateTime(order.createdAt)}
+          {order.type === 'LIMIT' ? ` · лимит ${formatDecimal(order.limitPrice, 2)}` : ''}
+        </Text>
+      </View>
+      <View style={styles.orderRight}>
+        <Text style={[typography.bodyStrong, numeric, styles.text]}>{formatAsset(order.filledQuantity, order.baseAsset)}</Text>
+        <Text style={[typography.caption, { color: TONE_COLOR[orderStatusTone(order)] }]}>
+          {STATUS_LABEL[order.status]}
+          {order.averagePrice !== null ? ` · ${formatDecimal(order.averagePrice, 2)}` : ''}
+        </Text>
+      </View>
+    </View>
+  );
+}
+
+interface Props {
+  readonly initialSymbol?: string;
+  readonly onOpenBook: (symbol: string) => void;
+  readonly onOpenHistory: () => void;
+  /** Opens Support with a question about this error (AI Support, or the help center without AI). */
+  readonly onExplainError?: (question: string) => void;
+  /** Opens the coin page of the pair (charts, market data), when the server linked the pair to a coin. */
+  readonly onOpenCoin?: (coinId: string) => void;
+}
+
+/** Stable empty list: a new [] on every render would re-run the effects that depend on it. */
+const NO_PAIRS: readonly TradingPairView[] = [];
+
+/** DEMO trading on live Bybit order books (VeltriX spread applied). Virtual funds only. */
+export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplainError, onOpenCoin }: Props) {
+  const { config } = useAuth();
+  const settings = useSettings();
+  const pairs: readonly TradingPairView[] = config?.pairs ?? NO_PAIRS;
+  const [symbol, setSymbol] = useState<string | null>(initialSymbol ?? null);
+  const coinId = coinForPair(pairs, symbol ?? undefined);
+  useEffect(() => {
+    if (symbol === null && pairs.length > 0) setSymbol(pairs.find((p) => p.symbol === initialSymbol)?.symbol ?? pairs[0]?.symbol ?? null);
+  }, [pairs, symbol, initialSymbol]);
+  const pair = pairs.find((p) => p.symbol === symbol) ?? null;
+  const quoteState = useLiveQuote(symbol);
+  const now = useNow();
+  const account = useRemote<DemoAccount>(() => api.account(), []);
+  const recent = useRemote(() => api.orders({ limit: 5 }), []);
+  const [side, setSide] = useState<OrderSide>('BUY');
+  const [orderType, setOrderType] = useState<OrderType>('MARKET');
+  const [limitText, setLimitText] = useState('');
+  const openOrders = useRemote(() => (symbol === null ? Promise.resolve({ items: [], nextCursor: null }) : api.openOrders(symbol)), [symbol]);
+  // Limit orders fill on the server when the price comes: refresh the list while the screen is open.
+  const reloadOpen = openOrders.reload;
+  const reloadAccount = account.reload;
+  const reloadRecent = recent.reload;
+  const openCount = openOrders.data?.items.length ?? 0;
+  useEffect(() => {
+    if (openCount === 0) return;
+    const timer = setInterval(() => {
+      void reloadOpen();
+      void reloadAccount();
+      void reloadRecent();
+    }, 5_000);
+    return () => clearInterval(timer);
+  }, [openCount, reloadOpen, reloadAccount, reloadRecent]);
+  const [quantity, setQuantity] = useState('');
+  const [touched, setTouched] = useState(false);
+  const [pending, setPending] = useState<{ clientOrderId: string; quantity: string; side: OrderSide; symbol: string; type: OrderType; limitPrice: string | null } | null>(null);
+  const [sending, setSending] = useState(false);
+  const [result, setResult] = useState<DemoOrder | null>(null);
+  const [sendError, setSendError] = useState<string | null>(null);
+
+  const balance = useCallback((asset: string) => account.data?.balances.find((b) => b.asset === asset)?.free ?? '0', [account.data]);
+  const lockedOf = useCallback((asset: string) => account.data?.balances.find((b) => b.asset === asset)?.locked ?? '0', [account.data]);
+  const live = quoteState.status === 'live' && quoteState.quote !== null;
+  const price = quoteState.quote === null ? null : side === 'BUY' ? quoteState.quote.ask : quoteState.quote.bid;
+  const check = pair === null ? null : checkQuantityInput(quantity, pair.quantityStep, pair.minQuantity, pair.baseAsset);
+  const limit = orderType === 'LIMIT';
+  const priceCheck = pair === null || !limit ? null : checkPriceInput(limitText, pair.tickSize, pair.quoteAsset);
+  const effectivePrice = limit ? (priceCheck?.ok ? priceCheck.price : null) : price;
+  const estimate = check?.ok && effectivePrice !== null ? estimateNotional(check.quantity, effectivePrice) : null;
+  const feed = feedLabel(quoteState);
+  const askTick = useTick(quoteState.quote?.ask, symbol);
+  const bidTick = useTick(quoteState.quote?.bid, symbol);
+  const fee = config?.demo.feePercent ?? '0';
+  const reserve = limit && check?.ok && priceCheck?.ok ? limitReserve(side, check.quantity, priceCheck.price, fee) : null;
+
+  const submit = useCallback(
+    async (order: { clientOrderId: string; quantity: string; side: OrderSide; symbol: string; type: OrderType; limitPrice: string | null }) => {
+      setSending(true);
+      setSendError(null);
+      setPending(order);
+      try {
+        const response = await api.placeOrder({
+          clientOrderId: order.clientOrderId,
+          symbol: order.symbol,
+          side: order.side,
+          quantity: order.quantity,
+          type: order.type,
+          ...(order.limitPrice !== null ? { limitPrice: order.limitPrice } : {}),
+        });
+        setResult(response.order);
+        setPending(null);
+        setQuantity('');
+        setTouched(false);
+        account.setData({ ...(account.data as DemoAccount), balances: response.balances });
+        void recent.reload();
+        void openOrders.reload();
+      } catch (error) {
+        // Unknown outcome (connection lost) -> keep the same clientOrderId: a retry can never execute twice.
+        if (error instanceof ApiError && error.isOffline) setSendError('Связь прервалась, результат неизвестен. Повтор безопасен: заявка не исполнится дважды.');
+        else {
+          setPending(null);
+          setSendError(describeError(error));
+        }
+      } finally {
+        setSending(false);
+      }
+    },
+    [account, recent, openOrders],
+  );
+
+  const onPress = useCallback(() => {
+    setTouched(true);
+    if (pair === null || check === null || !check.ok || !live) return;
+    if (limit && (priceCheck === null || !priceCheck.ok)) return;
+    const limitPrice = limit && priceCheck?.ok ? priceCheck.price : null;
+    const order = { clientOrderId: newClientOrderId(), quantity: check.quantity, side, symbol: pair.symbol, type: orderType, limitPrice };
+    if (!settings.confirmOrders) {
+      void submit(order);
+      return;
+    }
+    const total = estimate === null ? '' : `\n≈ ${formatDecimal(estimate, 2)} ${pair.quoteAsset} + комиссия ${formatDecimal(fee, 4)}%`;
+    const how = limitPrice !== null ? `Лимит ${formatDecimal(limitPrice, 2)} ${pair.quoteAsset}: исполнится по этой цене или лучше. Резерв вернётся при отмене.` : 'По рынку.';
+    Alert.alert(`DEMO: ${side === 'BUY' ? 'купить' : 'продать'} ${formatDecimal(check.quantity)} ${pair.baseAsset}?`, `${how} Виртуальные средства.${total}`, [
+      { text: 'Отмена', style: 'cancel' },
+      { text: side === 'BUY' ? 'Купить' : 'Продать', onPress: () => void submit(order) },
+    ]);
+  }, [pair, check, live, side, settings.confirmOrders, estimate, fee, submit, limit, priceCheck, orderType]);
+
+  const cancelOrder = useCallback(
+    async (order: DemoOrder) => {
+      const response = await api.cancelOrder(order.orderId);
+      if (account.data !== null) account.setData({ ...account.data, balances: response.balances });
+      if (result?.orderId === order.orderId) setResult(response.order);
+      await Promise.all([openOrders.reload(), recent.reload()]);
+    },
+    [account, openOrders, recent, result],
+  );
+  const pairOpenOrders = useMemo(() => openOrders.data?.items ?? [], [openOrders.data]);
+  const orderLines = useMemo(() => pairOpenOrders.map((o) => ({ id: o.orderId, price: o.limitPrice ?? '0', side: o.side })), [pairOpenOrders]);
+
+  const ageText = useMemo(() => (quoteState.receivedAt === null ? '—' : formatAge(Math.max(0, now - quoteState.receivedAt))), [now, quoteState.receivedAt]);
+
+  if (config === null) return <LoadingState message="Загружаем торговые пары…" />;
+  if (pairs.length === 0) return <ErrorState title="Нет торговых пар" message="Сервер не вернул ни одной пары." />;
+
+  return (
+    <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <ScrollView
+        contentContainerStyle={styles.content}
+        keyboardShouldPersistTaps="handled"
+        refreshControl={<RefreshControl tintColor={colors.accent} refreshing={account.refreshing} onRefresh={() => void Promise.all([account.reload(), recent.reload()])} />}
+      >
+        <View style={styles.header}>
+          <Text accessibilityRole="header" style={[typography.title, styles.text]}>
+            Торговля
+          </Text>
+          <DemoBadge />
+        </View>
+        <Segmented options={pairs.map((p) => ({ value: p.symbol, label: `${p.baseAsset}/${p.quoteAsset}` }))} value={symbol ?? ''} onChange={(next) => { setSymbol(next); setResult(null); setSendError(null); }} accessibilityLabel="Торговая пара" />
+
+        <Card style={styles.quoteCard} accent={live}>
+          <View style={styles.between}>
+            <Freshness state={feed.dot} label={feed.label} />
+            <View style={styles.links}>
+              {onOpenCoin !== undefined && coinId !== null ? (
+                <Pressable accessibilityRole="button" accessibilityLabel="Открыть страницу монеты" onPress={() => onOpenCoin(coinId)} hitSlop={8}>
+                  <Text style={[typography.label, { color: colors.accent }]}>О монете →</Text>
+                </Pressable>
+              ) : null}
+              <Pressable accessibilityRole="button" accessibilityLabel="Открыть стакан" onPress={() => symbol !== null && onOpenBook(symbol)} hitSlop={8}>
+                <Text style={[typography.label, { color: colors.accent }]}>Стакан →</Text>
+              </Pressable>
+            </View>
+          </View>
+          <View style={[styles.prices, !live && styles.dimmed]}>
+            <View style={styles.flex}>
+              <Text style={[typography.label, styles.muted]}>Покупка</Text>
+              <TickAmount text={formatDecimal(quoteState.quote?.ask, 2, 2)} direction={live ? askTick : null} />
+            </View>
+            <View style={styles.flex}>
+              <Text style={[typography.label, styles.muted]}>Продажа</Text>
+              <TickAmount text={formatDecimal(quoteState.quote?.bid, 2, 2)} direction={live ? bidTick : null} />
+            </View>
+          </View>
+          {quoteState.quote !== null ? (
+            <Text style={[typography.caption, styles.muted]}>
+              Bybit: {formatDecimal(quoteState.quote.source.ask, 2, 2)} / {formatDecimal(quoteState.quote.source.bid, 2, 2)} · спред VeltriX {formatDecimal(quoteState.quote.spread.askPercent, 3)}% · {ageText}
+            </Text>
+          ) : null}
+          {pair !== null ? <MarketStatsRow symbol={pair.symbol} baseAsset={pair.baseAsset} /> : null}
+          {!live && quoteState.quote !== null ? <Text style={[typography.caption, { color: colors.warning }]}>Цены выше — последние полученные, торговля приостановлена до восстановления данных.</Text> : null}
+        </Card>
+
+        {symbol !== null ? (
+          <Card style={styles.chartCard}>
+            <CandleChart symbol={symbol} orderLines={orderLines} />
+          </Card>
+        ) : null}
+
+        <SectionLabel>Демо-счёт</SectionLabel>
+        {account.error !== null && account.data === null ? (
+          <Banner tone="error" title="Баланс не загружен" message={describeError(account.error)} action={{ label: 'Повторить', onPress: () => void account.reload() }} />
+        ) : (
+          <View style={styles.balances}>
+            <KeyValue label={pair?.quoteAsset ?? 'USDT'} value={settings.hideBalances ? '••••' : formatDecimal(balance(pair?.quoteAsset ?? 'USDT'), 2, 2)} />
+            <KeyValue label={pair?.baseAsset ?? ''} value={settings.hideBalances ? '••••' : formatDecimal(balance(pair?.baseAsset ?? ''), 8)} />
+          </View>
+        )}
+        {pair !== null && !settings.hideBalances && (lockedOf(pair.quoteAsset) !== '0' || lockedOf(pair.baseAsset) !== '0') ? (
+          <Text style={[typography.caption, numeric, styles.muted]}>
+            В резерве заявок: {[lockedOf(pair.quoteAsset) !== '0' ? `${formatDecimal(lockedOf(pair.quoteAsset), 4, 2)} ${pair.quoteAsset}` : null, lockedOf(pair.baseAsset) !== '0' ? `${formatDecimal(lockedOf(pair.baseAsset), 8)} ${pair.baseAsset}` : null].filter(Boolean).join(' · ')}
+          </Text>
+        ) : null}
+
+        <SectionLabel>Заявка</SectionLabel>
+        <Segmented options={[{ value: 'BUY', label: 'Купить' }, { value: 'SELL', label: 'Продать' }]} value={side} onChange={(next) => setSide(next as OrderSide)} accessibilityLabel="Направление" />
+        <View style={styles.typeRow}>
+          <Segmented
+            options={[{ value: 'MARKET', label: 'По рынку' }, { value: 'LIMIT', label: 'Лимит' }]}
+            value={orderType}
+            onChange={(next) => {
+              setOrderType(next as OrderType);
+              setResult(null);
+              // Start a limit from the current price of this side: the most common edit is a small step from it.
+              if (next === 'LIMIT' && limitText === '' && price !== null) setLimitText(price);
+            }}
+            accessibilityLabel="Тип заявки"
+          />
+        </View>
+        {limit ? (
+          <View style={styles.formTop}>
+            <TextField
+              label={`Цена, ${pair?.quoteAsset ?? 'USDT'}`}
+              value={limitText}
+              onChangeText={(text) => {
+                setLimitText(text);
+                setResult(null);
+              }}
+              keyboardType="decimal-pad"
+              placeholder={price ?? '0'}
+              error={touched && priceCheck !== null && !priceCheck.ok ? priceCheck.message : null}
+              hint={`${side === 'BUY' ? 'Купится по этой цене или ниже' : 'Продастся по этой цене или выше'} · сейчас ${formatDecimal(price, 2, 2)}`}
+            />
+            {price !== null ? (
+              <Pressable accessibilityRole="button" accessibilityLabel="Подставить текущую цену" onPress={() => setLimitText(price)} hitSlop={8} style={styles.allButton}>
+                <Text style={[typography.label, { color: colors.accent }]}>Сейчас</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
+        <View style={styles.formTop}>
+          <TextField
+            label={`Количество, ${pair?.baseAsset ?? ''}`}
+            value={quantity}
+            onChangeText={(text) => {
+              setQuantity(text);
+              setResult(null);
+            }}
+            keyboardType="decimal-pad"
+            placeholder={pair === null ? '0' : formatDecimal(pair.minQuantity)}
+            error={touched && check !== null && !check.ok ? check.message : null}
+            hint={
+              pair === null
+                ? undefined
+                : `Шаг ${formatDecimal(pair.quantityStep)} · минимум ${formatDecimal(pair.minQuantity)} · комиссия ${formatDecimal(fee, 4)}%${estimate !== null ? ` · ≈ ${formatDecimal(estimate, 2)} ${pair.quoteAsset}` : ''}${reserve !== null ? ` · резерв ${side === 'BUY' ? `${formatDecimal(reserve, 4, 2)} ${pair.quoteAsset}` : `${formatDecimal(reserve)} ${pair.baseAsset}`}` : ''}`
+            }
+          />
+          {side === 'SELL' && pair !== null && balance(pair.baseAsset) !== '0' ? (
+            <Pressable accessibilityRole="button" accessibilityLabel="Продать всё" onPress={() => setQuantity(balance(pair.baseAsset))} hitSlop={8} style={styles.allButton}>
+              <Text style={[typography.label, { color: colors.accent }]}>Всё</Text>
+            </Pressable>
+          ) : null}
+        </View>
+        <Button
+          label={pending !== null && sendError !== null ? 'Повторить отправку' : `${limit ? 'Выставить: ' : ''}${side === 'BUY' ? (limit ? 'покупка' : 'Купить') : limit ? 'продажа' : 'Продать'} ${pair?.baseAsset ?? ''}`}
+          onPress={pending !== null && sendError !== null ? () => void submit(pending) : onPress}
+          loading={sending}
+          disabled={!live && pending === null}
+          accessibilityHint="Демо-заявка, реальные деньги не используются"
+        />
+        {!live ? <Text style={[typography.caption, styles.notice]}>Кнопка доступна, когда котировка LIVE: заявки по устаревшим ценам не принимаются.</Text> : null}
+        {sendError !== null ? (
+          <View style={styles.gap}>
+            <Banner
+              tone="error"
+              title="Заявка не отправлена"
+              message={sendError}
+              action={onExplainError !== undefined ? { label: 'Что это значит?', onPress: () => onExplainError(`Что значит ошибка при демо-заявке: «${sendError}»?`) } : undefined}
+            />
+          </View>
+        ) : null}
+        {result !== null ? (
+          <Card style={styles.result} accent={result.status !== 'REJECTED'}>
+            <View style={styles.between}>
+              <Text style={[typography.heading, styles.text]}>{STATUS_LABEL[result.status]}</Text>
+              <DemoBadge />
+            </View>
+            {result.status === 'REJECTED' ? (
+              <>
+                <Text style={[typography.body, { color: colors.negative }]}>{REJECT_LABEL[result.rejectReason ?? ''] ?? 'Заявка отклонена'}. Баланс не изменился.</Text>
+                {onExplainError !== undefined ? (
+                  <Text
+                    accessibilityRole="link"
+                    onPress={() => onExplainError(`Почему отклонена демо-заявка: «${REJECT_LABEL[result.rejectReason ?? ''] ?? 'Заявка отклонена'}»?`)}
+                    style={[typography.bodyStrong, { color: colors.accent }]}
+                  >
+                    Что это значит?
+                  </Text>
+                ) : null}
+              </>
+            ) : result.open && result.filledQuantity === '0' ? (
+              <Text style={[typography.body, styles.muted]}>
+                Заявка ждёт цену {formatDecimal(result.limitPrice, 2, 2)} {result.quoteAsset}. Зарезервировано {result.lockedAsset === result.quoteAsset ? `${formatDecimal(result.lockedAmount, 4, 2)} ${result.quoteAsset}` : formatAsset(result.lockedAmount, result.lockedAsset)}; при отмене резерв вернётся.
+              </Text>
+            ) : (
+              <>
+                <View style={styles.balances}>
+                  <KeyValue label="Исполнено" value={formatAsset(result.filledQuantity, result.baseAsset)} />
+                  <KeyValue label="Средняя цена" value={formatDecimal(result.averagePrice, 2, 2)} />
+                </View>
+                <View style={styles.balances}>
+                  <KeyValue label="Сумма" value={formatUsdt(result.notional)} />
+                  <KeyValue label="Комиссия" value={formatUsdt(result.fee, 4)} tone="muted" />
+                </View>
+                {result.type === 'LIMIT' && result.open ? <Text style={[typography.caption, { color: colors.warning }]}>Остаток {formatAsset(result.remainingQuantity, result.baseAsset)} ждёт цену {formatDecimal(result.limitPrice, 2, 2)}.</Text> : null}
+                {result.type === 'MARKET' && result.status === 'PARTIALLY_FILLED' ? <Text style={[typography.caption, { color: colors.warning }]}>Часть не исполнена ({formatAsset(result.remainingQuantity, result.baseAsset)}): не хватило объёма стакана в пределах допустимого проскальзывания. Остаток отменён.</Text> : null}
+                <Text style={[typography.caption, styles.muted]}>Издержки спреда: {formatUsdt(result.spreadCost, 4)} · исполнено по {result.fills.length} уровн. стакана</Text>
+              </>
+            )}
+          </Card>
+        ) : null}
+
+        {pairOpenOrders.length > 0 ? (
+          <>
+            <SectionLabel>{`Открытые заявки · ${pairOpenOrders.length}`}</SectionLabel>
+            <OpenOrdersCard orders={pairOpenOrders} onCancel={cancelOrder} confirm={settings.confirmOrders} />
+          </>
+        ) : null}
+
+        <SectionLabel right={<Pressable accessibilityRole="button" onPress={onOpenHistory} hitSlop={8}><Text style={[typography.label, { color: colors.accent }]}>Вся история →</Text></Pressable>}>Последние заявки</SectionLabel>
+        {recent.data === null ? (
+          recent.error !== null ? <Banner tone="error" title="История не загружена" message={describeError(recent.error)} action={{ label: 'Повторить', onPress: () => void recent.reload() }} /> : <LoadingState message="Загружаем заявки…" />
+        ) : recent.data.items.length === 0 ? (
+          <Text style={[typography.body, styles.muted]}>Заявок пока нет. Первая сделка займёт пару секунд.</Text>
+        ) : (
+          <Card>{recent.data.items.map((order) => <OrderSummary key={order.orderId} order={order} />)}</Card>
+        )}
+        <Text style={[typography.caption, styles.footnote]}>
+          {quoteState.quote?.disclosure ?? 'Цены VeltriX — цены стакана Bybit со спредом. Только DEMO: реальные деньги не используются.'}
+        </Text>
+      </ScrollView>
+    </KeyboardAvoidingView>
+  );
+}
+
+const styles = StyleSheet.create({
+  flex: { flex: 1 },
+  links: { flexDirection: 'row', alignItems: 'center', gap: spacing.lg },
+  content: { padding: spacing.lg, paddingBottom: spacing.xxxl },
+  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: spacing.lg },
+  text: { color: colors.textPrimary },
+  muted: { color: colors.textSecondary },
+  between: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  inline: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  quoteCard: { marginTop: spacing.lg, gap: spacing.md },
+  chartCard: { marginTop: spacing.md, paddingHorizontal: spacing.md },
+  tickRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
+  tickArrow: { fontWeight: '700' },
+  prices: { flexDirection: 'row', gap: spacing.lg },
+  dimmed: { opacity: 0.4 },
+  balances: { flexDirection: 'row', gap: spacing.lg, marginBottom: spacing.sm },
+  formTop: { marginTop: spacing.lg },
+  typeRow: { marginTop: spacing.sm },
+  allButton: { position: 'absolute', right: spacing.lg, top: 38, padding: spacing.xs, borderRadius: radius.sm },
+  notice: { color: colors.textTertiary, marginTop: spacing.sm },
+  gap: { marginTop: spacing.md },
+  result: { marginTop: spacing.lg, gap: spacing.sm },
+  orderRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: spacing.sm, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
+  orderMain: { flex: 1, gap: spacing.xs },
+  orderRight: { alignItems: 'flex-end', gap: 2 },
+  footnote: { color: colors.textTertiary, marginTop: spacing.xl },
+});

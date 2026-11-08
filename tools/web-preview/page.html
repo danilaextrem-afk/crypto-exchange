@@ -1,0 +1,45 @@
+<style>
+  :root { --bg: #040606; --line: #2c3333; --fg: #f4f6f2; --muted: #acb3b0; --accent: #c6ff00; --neg: #ff5f57; --app-bg: #080a0a; --app-font: -apple-system, "SF Pro Text", system-ui, Roboto, "Segoe UI", sans-serif; --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; }
+  html, body { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--app-font); }
+  #root { min-height: 100vh; display: grid; place-items: center; padding: 24px 0; }
+  .device { display: grid; gap: 10px; justify-items: center; }
+  .phone { position: relative; width: 390px; height: 820px; border-radius: 44px; overflow: hidden; background: var(--app-bg); border: 1px solid var(--line); box-shadow: 0 0 0 8px #0d0e10, 0 30px 80px rgba(0, 0, 0, .6); display: flex; flex-direction: column; font-size: 15px; padding-top: 14px; box-sizing: border-box; color: var(--fg); }
+  .screen { flex: 1 1 0%; min-height: 0; display: flex; flex-direction: column; }
+  .screen > .rn-v, .route { flex: 1 1 0%; min-height: 0; }
+  .route-label { margin: 0; font: 12px/1.4 var(--mono); color: var(--muted); }
+  .route-label code { color: var(--accent); }
+  .tabbar { display: flex; border-top: 1px solid; padding: 8px 0 18px; flex-shrink: 0; }
+  .tab { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 3px; font: 700 11px/1.2 var(--app-font); letter-spacing: .3px; background: none; border: 0; cursor: pointer; padding: 2px 0; }
+  .tab-icon { position: relative; }
+  .tab-badge { position: absolute; top: -5px; right: -10px; min-width: 16px; height: 16px; border-radius: 8px; font: 800 10px/16px var(--app-font); text-align: center; padding: 0 3px; }
+  .overlay { position: absolute; inset: 0; pointer-events: none; z-index: 20; }
+  .overlay > * { pointer-events: auto; }
+  .rn-modal { position: absolute; inset: 0; z-index: 5; }
+  .notice { position: absolute; top: 12px; left: 10px; right: 10px; z-index: 30; cursor: pointer; display: grid; gap: 2px; padding: 12px 14px; border-radius: 18px; background: rgba(30, 32, 35, .97); border: 1px solid var(--line); font: 13px/1.35 var(--app-font); box-shadow: 0 12px 30px rgba(0, 0, 0, .5); }
+  .alert-backdrop { position: absolute; inset: 0; z-index: 40; display: grid; place-items: center; background: rgba(0, 0, 0, .6); padding: 24px; }
+  .alert { width: min(290px, 100%); background: #1e2023; border-radius: 16px; overflow: hidden; text-align: center; }
+  .alert strong { display: block; padding: 18px 16px 4px; font-size: 16px; }
+  .alert p { margin: 0; padding: 0 16px 16px; font-size: 13.5px; line-height: 1.4; color: #c4c7cc; }
+  .alert-buttons { display: flex; border-top: 1px solid var(--line); }
+  .alert-buttons button { flex: 1; padding: 13px 8px; background: none; border: 0; color: var(--accent); font: 600 15px var(--app-font); cursor: pointer; }
+  .alert-buttons button + button { border-left: 1px solid var(--line); }
+  .alert-buttons button.destructive { color: var(--neg); }
+  .alert-buttons button.cancel { font-weight: 400; color: var(--fg); }
+  .rn-v { display: flex; flex-direction: column; position: relative; box-sizing: border-box; border: 0 solid; min-width: 0; min-height: 0; flex-shrink: 0; align-items: stretch; }
+  .rn-t { display: block; box-sizing: border-box; border: 0 solid; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--fg); }
+  .rn-ti { display: inline; }
+  .rn-scroll { overflow-y: auto; flex-grow: 1; flex-shrink: 1; min-height: 0; overscroll-behavior: contain; scrollbar-width: none; }
+  .rn-scroll::-webkit-scrollbar { display: none; }
+  .rn-hscroll { overflow-x: auto; flex-shrink: 0; scrollbar-width: none; }
+  .rn-hscroll::-webkit-scrollbar { display: none; }
+  .rn-press { user-select: none; -webkit-tap-highlight-color: transparent; }
+  .rn-input { background: transparent; border: 0 solid; color: inherit; font: inherit; outline: none; padding: 0; min-width: 0; box-sizing: border-box; }
+  .rn-spin { display: inline-block; border: 2px solid rgba(255, 255, 255, .15); border-radius: 50%; animation: spin .8s linear infinite; box-sizing: border-box; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .rn-switch { position: relative; width: 50px; height: 30px; border-radius: 15px; border: 0; cursor: pointer; flex-shrink: 0; transition: background .2s; }
+  .rn-switch span { position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 50%; transition: transform .2s; }
+  .rn-switch.on span { transform: translateX(20px); }
+</style>
+<div id="root"></div>
+<!--REACT-->
+<script><!--BUNDLE--></script>

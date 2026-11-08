@@ -1,0 +1,584 @@
+// End-to-end check of the whole user path: the REAL mobile app code (rendered in Chromium through
+// ./shims) against a REAL VeltriX backend (npm run dev:fake: local imitations of Bybit and
+// CoinGecko, real SQLite database, real HTTP/WebSocket API).
+//   node tools/web-preview/build.mjs && node tools/web-preview/e2e.mjs
+// Screenshots go to tools/web-preview/screens/. Exit code 1 if any step fails or the page logs an error.
+import { spawn } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const { chromium } = require('playwright');
+const here = dirname(fileURLToPath(import.meta.url));
+const backendDir = join(here, '../../backend');
+const shots = join(here, 'screens');
+mkdirSync(shots, { recursive: true });
+const PAGE_PORT = 8099;
+const API = 'http://127.0.0.1:8080';
+const dataDir = mkdtempSync(join(tmpdir(), 'veltrix-e2e-'));
+const results = [];
+const T0 = Date.now();
+const errors = [];
+
+function startBackend(extraEnv = {}) {
+  const child = spawn(process.execPath, ['--experimental-strip-types', '--disable-warning=ExperimentalWarning', 'src/dev/run-fake.ts'], {
+    cwd: backendDir,
+    env: {
+      ...process.env,
+      PORT: '8080',
+      HOST: '127.0.0.1',
+      LOG_LEVEL: process.env.E2E_DEBUG ? 'debug' : 'warn',
+      DATABASE_PATH: join(dataDir, 'e2e.db'),
+      CORS_ALLOWED_ORIGINS: `http://127.0.0.1:${PAGE_PORT}`,
+      WS_ALLOWED_ORIGINS: `http://127.0.0.1:${PAGE_PORT}`,
+      PASSWORD_SCRYPT_COST: '14',
+      ALERTS_CHECK_INTERVAL_MS: '3000',
+      SUPPORT_EMAIL: 'support@veltrix.example',
+      // E-mail verification is on (the default). Letters go to a local outbox file: the code is
+      // read from there, as a user would read it from the e-mail.
+      EMAIL_VERIFICATION: 'required',
+      EMAIL_PROVIDER: 'outbox',
+      EMAIL_OUTBOX_PATH: join(dataDir, 'outbox.jsonl'),
+      ...extraEnv,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  child.stderr.on('data', (d) => process.stderr.write(`[backend] ${d}`));
+  if (process.env.E2E_DEBUG) child.stdout.on('data', (d) => { for (const line of String(d).split('\n')) if (line.includes('/v1/portfolio') || line.includes('client error') || line.includes('"level":"error"') || line.includes('"level":"warn"')) console.log(`    [backend ${Date.now() - T0}ms] ${line.slice(0, 300)}`); });
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('backend did not start')), 20_000);
+    child.stdout.on('data', (d) => {
+      if (String(d).includes('Press Ctrl+C')) {
+        clearTimeout(timer);
+        resolve(child);
+      }
+    });
+    child.on('exit', (code) => reject(new Error(`backend exited ${code}`)));
+  });
+}
+
+const html = readFileSync(join(here, 'dist/index.html'));
+const server = createServer((req, res) => {
+  res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+  res.end(html);
+}).listen(PAGE_PORT, '127.0.0.1');
+
+async function step(name, fn) {
+  const started = Date.now();
+  try {
+    await fn();
+    results.push({ name, ok: true, ms: Date.now() - started });
+    console.log(`  ✔ ${name}`);
+  } catch (error) {
+    await phone.screenshot({ path: join(shots, `failed-step-${results.length + 1}.png`) }).catch(() => undefined);
+    results.push({ name, ok: false, ms: Date.now() - started, error: String(error.message ?? error).split('\n')[0] });
+    console.log(`  ✖ ${name}: ${String(error.message ?? error).split('\n').slice(0, 3).join(' | ')}`);
+    throw error;
+  }
+}
+
+let backend = await startBackend();
+const browser = await chromium.launch();
+const page = await browser.newPage({ viewport: { width: 460, height: 900 }, deviceScaleFactor: 2 });
+page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+if (process.env.E2E_DEBUG) {
+  page.on('requestfailed', (r) => console.log(`    [requestfailed ${Date.now() - T0}ms] ${r.method()} ${r.url()} ${r.failure()?.errorText}`));
+  page.on('request', (r) => { if (r.url().includes('/v1/portfolio')) console.log(`    [request ${Date.now() - T0}ms] ${r.method()} ${r.url()}`); });
+  page.on('console', (m) => { if (m.type() === 'error') console.log(`    [console ${Date.now() - T0}ms] ${m.text().slice(0, 200)}`); });
+  page.on('response', (r) => { if (r.url().includes('/v1/portfolio') || r.status() >= 400) console.log(`    [response ${Date.now() - T0}ms] ${r.status()} ${r.request().method()} ${r.url()} acao=${r.headers()['access-control-allow-origin'] ?? '-'}`); });
+}
+page.on('console', (m) => {
+  if (m.type() === 'error' && !/Failed to load resource|ERR_CONNECTION_REFUSED|WebSocket connection/.test(m.text())) errors.push(`console: ${m.text()}`);
+});
+const phone = page.locator('.phone');
+const shot = (name) => phone.screenshot({ path: join(shots, `${name}.png`) });
+const text = (t) => page.getByText(t, { exact: false }).first();
+const button = (name) => page.getByRole('button', { name, exact: false }).first();
+// The feed badge reads exactly "LIVE". A loose match would also hit the offline hint
+// "Кнопка доступна, когда котировка LIVE…" and prove nothing about recovery.
+const liveBadge = () => page.getByText('LIVE', { exact: true }).first();
+const buyButton = () => page.getByRole('button', { name: 'Купить BTC' });
+async function waitEnabled(locator, timeout) {
+  const until = Date.now() + timeout;
+  while ((await locator.getAttribute('aria-disabled')) === 'true') {
+    if (Date.now() > until) throw new Error('button stayed disabled');
+    await page.waitForTimeout(100);
+  }
+}
+const email = `anna.${Date.now()}@example.com`;
+const password = 'future-finance-1';
+/** Latest verification code e-mailed to `to` (from the local outbox the backend writes). */
+function lastCode(to) {
+  const lines = readFileSync(join(dataDir, 'outbox.jsonl'), 'utf8').split('\n').filter((l) => l.trim() !== '');
+  const mails = lines.map((l) => JSON.parse(l)).filter((m) => m.to === to);
+  if (mails.length === 0) throw new Error(`no e-mail to ${to}`);
+  return mails[mails.length - 1].code;
+}
+
+try {
+  console.log('VeltriX 1.0 — end-to-end user path');
+  await step('first launch shows the welcome screen', async () => {
+    await page.goto(`http://127.0.0.1:${PAGE_PORT}/`);
+    await text('Финансы').waitFor({ timeout: 15_000 });
+    await text('СИМУЛЯЦИЯ').waitFor();
+    await shot('01-welcome');
+  });
+  await step('registration creates an account with a demo balance', async () => {
+    await button('Создать аккаунт').click();
+    await page.getByLabel('Имя (необязательно)').fill('Анна');
+    await page.getByLabel('Почта').fill(email);
+    await page.getByLabel('Пароль', { exact: true }).fill('short');
+    await page.getByRole('button', { name: 'Создать аккаунт' }).last().click();
+    await text('Не короче 8 символов').waitFor();
+    await shot('02-register-validation');
+    await page.getByLabel('Пароль', { exact: true }).fill(password);
+    await page.getByRole('button', { name: 'Создать аккаунт' }).last().click();
+    await text('Демо-счёт').waitFor({ timeout: 15_000 });
+    await text('10 000,00').waitFor({ timeout: 10_000 });
+  });
+  await step('dashboard shows the demo account and the market overview', async () => {
+    await text('КАПИТАЛИЗАЦИЯ РЫНКА').waitFor({ timeout: 15_000 });
+    await text('Bitcoin').waitFor({ timeout: 15_000 });
+    await shot('03-dashboard');
+  });
+  await step('markets: categories, filters and search on the market-data gateway', async () => {
+    await page.locator('.tab', { hasText: 'Рынок' }).click();
+    await text('Ethereum').waitFor({ timeout: 15_000 });
+    await shot('04-markets');
+  });
+  await step('asset details with a price chart and a DEMO trade button', async () => {
+    await text('Bitcoin').click();
+    await button('Торговать · DEMO').waitFor({ timeout: 15_000 });
+    await page.waitForTimeout(800);
+    await shot('05-asset');
+    await button('Торговать · DEMO').click();
+  });
+  await step('demo trade: live quote, confirmation, filled order', async () => {
+    await liveBadge().waitFor({ timeout: 15_000 });
+    // Phase 5: candlestick chart from the exchange (local imitation here), labelled honestly.
+    await text('цены биржи без спреда VeltriX').waitFor({ timeout: 10_000 });
+    await text('Имитация Bybit').waitFor();
+    await text('1 час · ').waitFor();
+    await page.getByRole('tab', { name: '4ч', exact: true }).click();
+    await text('4 часа · ').waitFor({ timeout: 10_000 });
+    await shot('06a-trade-candles');
+    // Phase 5 M3: 24h statistics, zoom buttons (gesture alternatives), 7 periods.
+    await text('Объём BTC').waitFor({ timeout: 10_000 });
+    await text('▲ +1,61%').waitFor();
+    const before = await page.getByText(/4 часа · \d+ св\./).first().textContent();
+    await page.getByRole('button', { name: 'Приблизить график' }).click();
+    const after = await page.getByText(/4 часа · \d+ св\./).first().textContent();
+    if (Number(/(\d+) св/.exec(after)[1]) >= Number(/(\d+) св/.exec(before)[1])) throw new Error(`zoom in did not reduce candles: ${before} → ${after}`);
+    await page.getByRole('tab', { name: '1н', exact: true }).click();
+    await text('1 неделя · ').waitFor({ timeout: 10_000 });
+    await page.getByRole('tab', { name: '1ч', exact: true }).click();
+    await page.getByLabel('Количество, BTC').fill('0.01');
+    await page.waitForTimeout(300);
+    await shot('06-trade');
+    await page.getByRole('button', { name: 'Купить BTC' }).click();
+    await page.getByRole('alertdialog').waitFor();
+    await shot('07-trade-confirm');
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Купить' }).click();
+    await text('Исполнена').waitFor({ timeout: 10_000 });
+    await text('Средняя цена').waitFor();
+    await shot('08-trade-filled');
+  });
+  await step('order book: VeltriX levels next to Bybit levels', async () => {
+    await page.getByRole('button', { name: 'Открыть стакан' }).click();
+    await text('Спред VeltriX').waitFor({ timeout: 10_000 });
+    await shot('09-orderbook');
+    await page.getByRole('tab', { name: 'Сделки', exact: true }).click();
+    await text('сделки биржи, без спреда VeltriX').waitFor({ timeout: 10_000 });
+    await text('Объём BTC').waitFor();
+    await shot('09b-trades');
+    await page.getByRole('button', { name: 'Назад' }).click();
+  });
+  await step('limit order: funds reserved, order on the chart and in the open list, cancel returns the reserve', async () => {
+    await page.getByRole('tab', { name: 'Лимит', exact: true }).click();
+    await page.getByLabel('Цена, USDT').fill('59000');
+    await page.getByLabel('Количество, BTC').fill('0.001');
+    await text('резерв 59,059 USDT').waitFor();
+    await button('Выставить: покупка BTC').click();
+    await page.getByRole('alertdialog').waitFor();
+    await text('Лимит 59 000 USDT').waitFor();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Купить' }).click();
+    await text('Заявка ждёт цену').waitFor({ timeout: 10_000 });
+    await text('Открытые заявки · 1').waitFor({ timeout: 10_000 });
+    await text('В резерве заявок: 59,059 USDT').waitFor();
+    await shot('08b-limit-open');
+    await page.getByText('Открытые заявки · 1').scrollIntoViewIfNeeded();
+    await shot('08b2-open-orders');
+    await page.getByRole('tab', { name: '15м', exact: true }).scrollIntoViewIfNeeded();
+    await page.mouse.wheel(0, -260);
+    await page.waitForTimeout(300);
+    await shot('08b3-order-on-chart');
+    await page.getByRole('button', { name: /Отменить заявку: покупка/ }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Отменить заявку' }).click();
+    await page.getByText('Открытые заявки · 1').waitFor({ state: 'detached', timeout: 10_000 });
+    await text('Отменена').waitFor({ timeout: 10_000 });
+    await shot('08c-limit-cancelled');
+    await page.getByRole('tab', { name: 'По рынку', exact: true }).click();
+  });
+  await step('portfolio: position, value and P&L of the demo account', async () => {
+    await page.locator('.tab', { hasText: 'Портфель' }).click();
+    await text('Стоимость демо-счёта').waitFor({ timeout: 10_000 });
+    await text('BTC').waitFor();
+    await shot('10-portfolio');
+    // Phase 4: allocation and risk of the same snapshot, marked DEMO.
+    await page.getByText(/Распределение и риск/i).scrollIntoViewIfNeeded();
+    await text('Концентрация вложений').waitFor({ timeout: 10_000 });
+    await page.getByText(/История стоимости/i).waitFor();
+    await text('Пока есть одна точка').waitFor({ timeout: 10_000 });
+    await text('Высокая').waitFor();
+    await shot('10b-portfolio-allocation');
+  });
+  await step('transaction history: orders and balance movements', async () => {
+    await button('История операций').click();
+    await text('Исполнена').waitFor({ timeout: 10_000 });
+    await shot('11-history');
+    await page.getByRole('tab', { name: 'Движения средств' }).click();
+    await text('Комиссия').waitFor();
+    await text('Начальный баланс').waitFor();
+    await shot('12-ledger');
+    await page.getByRole('button', { name: 'Назад' }).click();
+  });
+  await step('price alert checked on the server reaches the notification center', async () => {
+    const token = await page.evaluate(() => localStorage.getItem('veltrix-preview:veltrix.session.v1'));
+    const res = await fetch(`${API}/v1/alerts`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify({ coinId: 'bitcoin', symbol: 'btc', name: 'Bitcoin', condition: 'above', targetPrice: '50000' }) });
+    if (res.status !== 201) throw new Error(`alert not created: ${res.status}`);
+    await page.locator('.tab', { hasText: 'Главная' }).click();
+    await button('Оповещения').click();
+    await text('Bitcoin').waitFor({ timeout: 10_000 });
+    await page.waitForTimeout(4_000);
+    await page.getByRole('button', { name: 'Назад' }).click();
+    await page.getByRole('button', { name: 'Уведомления' }).click();
+    await text('BTC: цена выше 50 000').waitFor({ timeout: 15_000 });
+    await shot('14-notifications');
+    await page.getByRole('button', { name: 'Назад' }).click();
+    await button('Оповещения').click();
+    await text('Сработало').waitFor({ timeout: 10_000 }).catch(() => undefined);
+    await shot('13-alerts');
+    await page.getByRole('button', { name: 'Назад' }).click();
+  });
+  await step('converter uses the same market data', async () => {
+    await button('Конвертер').click();
+    await text('USD').waitFor({ timeout: 15_000 });
+    await page.waitForTimeout(800);
+    await shot('15-converter');
+    await page.getByRole('button', { name: 'Назад' }).click();
+  });
+  await step('settings change real behaviour (hide amounts)', async () => {
+    await page.locator('.tab', { hasText: 'Профиль' }).click();
+    await text(email).waitFor({ timeout: 10_000 });
+    await shot('16-profile');
+    await button('Настройки').click();
+    await page.getByRole('switch', { name: 'Скрывать суммы' }).click();
+    await page.waitForTimeout(400);
+    await shot('17-settings');
+    await page.getByRole('button', { name: 'Назад' }).click();
+    await page.locator('.tab', { hasText: 'Портфель' }).click();
+    await text('••••').waitFor({ timeout: 10_000 });
+    await shot('18-portfolio-hidden');
+  });
+  await step('AI Assistant says honestly that it is not connected', async () => {
+    await page.locator('.tab', { hasText: 'Профиль' }).click();
+    await button('AI Assistant').click();
+    await text('AI Assistant пока не подключён').waitFor({ timeout: 10_000 });
+    await shot('19-assistant');
+    await page.getByRole('button', { name: 'Назад' }).click();
+  });
+  await step('support: help center search and a ticket delivered to the support inbox', async () => {
+    await button('Поддержка').click();
+    await page.getByLabel('Поиск по справке').fill('комиссия');
+    await text('Комиссия демо-сделок').waitFor({ timeout: 10_000 });
+    await shot('20-support');
+    await page.getByRole('tab', { name: 'Обращения' }).click();
+    await page.getByLabel('Кратко').fill('Вопрос по комиссии');
+    await page.getByLabel('Что случилось').fill('Почему комиссия округляется вверх?');
+    await page.getByRole('button', { name: 'Отправить' }).click();
+    await text('Обращение передано в поддержку').waitFor({ timeout: 10_000 });
+    await shot('21-ticket');
+    await page.getByRole('button', { name: 'Назад' }).click();
+  });
+  await step('server restart: the app shows the outage and recovers, data persists', async () => {
+    await page.locator('.tab', { hasText: 'Торговля' }).click();
+    await liveBadge().waitFor({ timeout: 10_000 });
+    await page.getByLabel('Количество, BTC').fill('0.01');
+    await waitEnabled(buyButton(), 5_000);
+    if (process.env.E2E_DEBUG) console.log(`    [kill ${Date.now() - T0}ms]`);
+    backend.kill('SIGTERM');
+    await new Promise((resolve) => backend.once('exit', resolve));
+    if (process.env.E2E_DEBUG) console.log(`    [exited ${Date.now() - T0}ms]`);
+    await text('Нет связи').waitFor({ timeout: 15_000 });
+    if ((await buyButton().getAttribute('aria-disabled')) !== 'true') throw new Error('orders must be blocked while the feed is down');
+    await shot('22-offline');
+    backend = await startBackend();
+    if (process.env.E2E_DEBUG) console.log(`    [restarted ${Date.now() - T0}ms]`);
+    await liveBadge().waitFor({ timeout: 30_000 });
+    await text('Нет связи').waitFor({ state: 'hidden', timeout: 5_000 });
+    await waitEnabled(buyButton(), 5_000);
+    if (process.env.E2E_DEBUG) console.log(`    [live again ${Date.now() - T0}ms]`);
+    await page.locator('.tab', { hasText: 'Портфель' }).click();
+    await text('Стоимость демо-счёта').waitFor({ timeout: 10_000 });
+    // The position bought before the restart is still there (SQLite on disk).
+    await text('средняя').waitFor({ timeout: 10_000 });
+  });
+  await step('sign out and sign in again', async () => {
+    await page.locator('.tab', { hasText: 'Профиль' }).click();
+    await page.getByRole('button', { name: 'Выйти', exact: true }).click();
+    await text('Финансы').waitFor({ timeout: 10_000 });
+    await button('У меня есть аккаунт').click();
+    await page.getByLabel('Почта').fill(email);
+    await page.getByLabel('Пароль', { exact: true }).fill('wrong-pass-1');
+    await page.getByRole('button', { name: 'Войти' }).click();
+    await text('Неверная почта или пароль').waitFor({ timeout: 10_000 });
+    await shot('23-login-error');
+    await page.getByLabel('Пароль', { exact: true }).fill(password);
+    await page.getByRole('button', { name: 'Войти' }).click();
+    // Signed in = the tab bar and the dashboard are there («Демо-счёт» alone also appears on the
+    // login screen's subtitle).
+    await page.locator('.tab', { hasText: 'Главная' }).waitFor({ timeout: 15_000 });
+    await text('КАПИТАЛИЗАЦИЯ РЫНКА').waitFor({ timeout: 15_000 });
+    // «Скрывать суммы» was switched on before signing out: the setting lives on the server.
+    await page.getByLabel('Сумма скрыта').first().waitFor({ timeout: 10_000 });
+  });
+  const restartWith = async (env) => {
+    backend.kill('SIGTERM');
+    await new Promise((resolve) => backend.once('exit', resolve));
+    backend = await startBackend(env);
+  };
+  const signIn = async () => {
+    await button('У меня есть аккаунт').click();
+    await page.getByLabel('Почта').fill(email);
+    await page.getByLabel('Пароль', { exact: true }).fill(password);
+    await page.getByRole('button', { name: 'Войти' }).click();
+    await page.locator('.tab', { hasText: 'Главная' }).waitFor({ timeout: 15_000 });
+  };
+  const ask = async (question) => {
+    await page.getByLabel('Сообщение').fill(question);
+    await page.getByRole('button', { name: 'Отправить' }).click();
+  };
+  await step('e-mail verification: AI stays closed until the code from the e-mail is entered (wrong code first)', async () => {
+    await restartWith({ FAKE_AI: '1', FAKE_AI_DELAY_MS: '1800' });
+    await page.locator('.tab', { hasText: 'Профиль' }).click();
+    await text('Подтвердите почту').waitFor({ timeout: 10_000 });
+    await shot('23a-profile-verify');
+    await button('AI Assistant').click();
+    await text('Подтвердите почту').waitFor({ timeout: 10_000 });
+    const code = lastCode(email);
+    const wrong = code === '000000' ? '111111' : '000000';
+    await page.getByLabel('Код из письма').fill(wrong);
+    await page.getByRole('button', { name: 'Подтвердить' }).click();
+    await text('Неверный код').waitFor({ timeout: 10_000 });
+    await shot('23b-verify-wrong-code');
+    await page.getByLabel('Код из письма').fill(code);
+    await page.getByRole('button', { name: 'Подтвердить' }).click();
+    await text('Разберёмся вместе').waitFor({ timeout: 15_000 });
+    await page.getByRole('button', { name: 'Назад' }).click();
+    await page.locator('.tab', { hasText: 'Профиль' }).click();
+    await text('подтверждена').waitFor({ timeout: 10_000 });
+  });
+  await step('AI Assistant (LOCAL IMITATION, FAKE_AI=1): suggestions, typing indicator, article refs, new dialog and dialog history', async () => {
+    await page.locator('.tab', { hasText: 'Профиль' }).click();
+    await button('AI Assistant').click();
+    await text('Разберёмся вместе').waitFor({ timeout: 10_000 });
+    await text('Локальная имитация').waitFor();
+    await shot('24-assistant-start');
+    await page.getByRole('button', { name: 'Что такое спред и почему цена покупки выше?' }).click();
+    await text('ГОТОВИТ ОТВЕТ').waitFor({ timeout: 5_000 });
+    await shot('25-assistant-typing');
+    await text('Это ответ локальной имитации').waitFor({ timeout: 15_000 });
+    await page.getByRole('button', { name: /^Статья:/ }).first().waitFor();
+    await shot('26-assistant-answer');
+    await page.getByRole('button', { name: 'Новый диалог' }).first().click();
+    await text('Разберёмся вместе').waitFor({ timeout: 5_000 });
+    await ask('Как считается P&L моего демо-портфеля?');
+    await text('Это ответ локальной имитации').waitFor({ timeout: 15_000 });
+    await page.getByRole('button', { name: 'Диалоги' }).click();
+    await page.getByRole('button', { name: /^Открыть диалог: Что такое спред/ }).waitFor({ timeout: 5_000 });
+    await page.getByRole('button', { name: /^Открыть диалог: Как считается P&L/ }).waitFor();
+    await shot('27-assistant-dialogs');
+    await page.getByRole('button', { name: /^Открыть диалог: Что такое спред/ }).click();
+    await text('Что такое спред и почему цена покупки выше?').waitFor({ timeout: 10_000 });
+  });
+  await step('AI feedback: an answer is rated 👍 and the rating is saved on the server', async () => {
+    await page.getByRole('button', { name: 'Полезный ответ' }).last().click();
+    await text('Спасибо, учтём').waitFor({ timeout: 5_000 });
+    await shot('27b-assistant-feedback');
+  });
+  await step('coin → comparison → ask AI: shared coin ids, source and time, question with facts put into the input (not sent)', async () => {
+    await page.getByRole('button', { name: 'Назад' }).first().click();
+    await page.locator('.tab', { hasText: 'Рынок' }).click();
+    await text('Ethereum').click();
+    await page.getByRole('button', { name: 'Добавить в избранное' }).first().click();
+    await page.getByRole('button', { name: 'Убрать из избранного' }).first().waitFor({ timeout: 5_000 });
+    await page.getByRole('button', { name: 'Сравнить', exact: true }).click();
+    await text('Сравнение').waitFor({ timeout: 10_000 });
+    await text('Капитализация').waitFor({ timeout: 15_000 });
+    await text('Источник: CoinGecko').waitFor();
+    // Search on the comparison screen adds a second coin; the table then has two columns.
+    await page.getByPlaceholder('Найти монету для сравнения').fill('bitcoin');
+    await page.getByRole('button', { name: 'Добавить Bitcoin в сравнение' }).click({ timeout: 10_000 });
+    await page.getByRole('link', { name: 'Открыть Bitcoin' }).waitFor({ timeout: 15_000 });
+    await page.getByRole('link', { name: 'Открыть Ethereum' }).waitFor();
+    await shot('29b-compare');
+    await page.getByRole('button', { name: 'Назад' }).first().click();
+    await page.getByRole('button', { name: 'Спросить AI', exact: true }).click();
+    const input = page.getByLabel('Сообщение');
+    await input.waitFor({ timeout: 10_000 });
+    const value = await input.inputValue();
+    if (!value.includes('Ethereum (ETH)') || !value.includes('данные CoinGecko на')) throw new Error(`draft without facts: ${value}`);
+    await text('Вопрос подставлен автоматически').waitFor();
+    await shot('29c-assistant-draft');
+    await page.getByRole('button', { name: 'Назад' }).first().click();
+  });
+  await step('AI history survives an app restart: the last open dialog comes back', async () => {
+    await page.reload();
+    // Like SecureStore on a phone, the session survives a restart; sign in only if it did not.
+    await Promise.race([page.locator('.tab', { hasText: 'Главная' }).waitFor({ timeout: 15_000 }), button('У меня есть аккаунт').waitFor({ timeout: 15_000 })]);
+    if (await button('У меня есть аккаунт').isVisible()) await signIn();
+    await page.locator('.tab', { hasText: 'Профиль' }).click();
+    await button('AI Assistant').click();
+    await text('Что такое спред и почему цена покупки выше?').waitFor({ timeout: 10_000 });
+    await shot('28-assistant-restored');
+  });
+  await step('a lost answer is retried without a duplicate (same clientMessageId, replayed by the server)', async () => {
+    let lost = 0;
+    await page.route('**/v1/ai/conversations/*/messages', async (route) => {
+      lost += 1;
+      await route.fetch(); // the server stores the exchange…
+      await route.abort('failed'); // …but the answer never reaches the app
+    }, { times: 1 });
+    await ask('Что показывает стакан заявок?');
+    await text('НЕ ОТПРАВЛЕНО').waitFor({ timeout: 15_000 });
+    await page.getByRole('button', { name: 'Повторить' }).waitFor();
+    await shot('29-assistant-failed');
+    await page.getByRole('button', { name: 'Повторить' }).click();
+    await text('Это ответ локальной имитации').waitFor({ timeout: 15_000 });
+    await page.waitForTimeout(500);
+    if (lost !== 1) throw new Error(`expected one lost answer, got ${lost}`);
+    const copies = await page.getByText('Что показывает стакан заявок?', { exact: true }).count();
+    if (copies !== 1) throw new Error(`the question is shown ${copies} times`);
+    await page.getByRole('button', { name: 'Назад' }).click();
+  });
+  await step('AI Support (LOCAL IMITATION): live article matches while typing, answer with help articles', async () => {
+    await button('Поддержка').click();
+    await page.getByRole('tab', { name: 'AI Support' }).click();
+    await text('Что случилось?').waitFor({ timeout: 10_000 });
+    await page.getByLabel('Сообщение').fill('Не получается войти в аккаунт после смены телефона');
+    await page.getByRole('button', { name: /^Статья: Не получается войти/ }).first().waitFor({ timeout: 5_000 });
+    await shot('30-support-matches');
+    await page.getByRole('button', { name: 'Отправить' }).click();
+    await text('Это ответ локальной имитации').waitFor({ timeout: 15_000 });
+    await shot('31-support-answer');
+    await page.getByRole('button', { name: /^Статья: Не получается войти/ }).first().click();
+    await text('Не помогло?').waitFor({ timeout: 10_000 });
+    await shot('32-support-article');
+    await page.getByRole('button', { name: 'Назад' }).click();
+  });
+  await step('AI provider down (LOCAL IMITATION, FAKE_AI=down): Support answers from the help center and hands over to a person', async () => {
+    await restartWith({ FAKE_AI: 'down' });
+    await button('Поддержка').click();
+    await page.getByRole('tab', { name: 'AI Support' }).click();
+    await page.getByRole('button', { name: 'Новый диалог' }).first().click();
+    await ask('Не получается войти в аккаунт');
+    await text('Справочный центр · AI не ответил').waitFor({ timeout: 15_000 });
+    await text('AI с перебоями').waitFor();
+    await shot('33-support-fallback');
+    await page.getByRole('button', { name: 'Создать обращение в поддержку' }).first().click();
+    await text('Черновик из AI Support').waitFor({ timeout: 10_000 });
+    const draft = await page.getByLabel('Что случилось').inputValue();
+    if (!draft.startsWith('Мой вопрос: Не получается войти в аккаунт')) throw new Error(`the ticket draft does not carry the question: ${draft.slice(0, 80)}`);
+    await shot('34-ticket-draft');
+    await page.getByRole('button', { name: 'Отправить' }).click();
+    await text('Обращение передано в поддержку').waitFor({ timeout: 10_000 });
+    await text('Получено поддержкой').waitFor();
+    await page.getByRole('button', { name: 'Назад' }).click();
+  });
+  await step('CoinGecko down: the app marks prices as a saved copy, and clears the mark when data is fresh again', async () => {
+    // The gateway's own fallback (last saved copy + `X-VeltriX-Cache: stale`) is covered by the
+    // backend tests; here its answer is reproduced in the browser to check how the app reacts.
+    const savedAt = Date.now() - 12 * 60_000;
+    await page.locator('.tab', { hasText: 'Главная' }).click();
+    await button('Конвертер').click();
+    await text('1 BTC =').waitFor({ timeout: 15_000 });
+    // From here on the converter's market data comes back as the gateway's saved copy.
+    await page.route('**/v1/cg/**', async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({ response, headers: { ...response.headers(), 'x-veltrix-cache': 'stale', 'x-veltrix-fetched-at': String(savedAt) } });
+    });
+    await page.getByRole('button', { name: 'Обновить' }).click();
+    await text('CoinGecko не отвечает').waitFor({ timeout: 15_000 });
+    await shot('35-coingecko-stale');
+    await page.unroute('**/v1/cg/**');
+    await page.getByRole('button', { name: 'Обновить' }).click();
+    await text('CoinGecko не отвечает').waitFor({ state: 'hidden', timeout: 15_000 });
+  });
+  await step('phone sizes: AI Assistant and Support fit a small Android (360×640) and a large iPhone (430×932) without horizontal overflow', async () => {
+    const overflow = () =>
+      page.evaluate(() => {
+        const phone = document.querySelector('.phone');
+        if (!phone) return ['no phone frame'];
+        const right = phone.getBoundingClientRect().right + 0.5;
+        return [...phone.querySelectorAll('.rn-t, button, input, textarea')]
+          .filter((el) => {
+            const box = el.getBoundingClientRect();
+            return box.width > 0 && box.right > right && !el.closest('.rn-hscroll');
+          })
+          .slice(0, 5)
+          .map((el) => (el.textContent ?? el.getAttribute('aria-label') ?? el.tagName).slice(0, 40));
+      });
+    const back = page.getByRole('button', { name: 'Назад' }).first();
+    if (await back.isVisible()) await back.click();
+    for (const [w, h] of [[360, 640], [430, 932]]) {
+      await page.addStyleTag({ content: `.phone { width: ${w}px !important; height: ${h}px !important; }` });
+      await page.waitForTimeout(300);
+      await page.locator('.tab', { hasText: 'Профиль' }).click();
+      await button('AI Assistant').click();
+      await page.getByLabel('Сообщение').waitFor({ timeout: 10_000 });
+      const a = await overflow();
+      await shot(`36-assistant-${w}x${h}`);
+      await page.getByRole('button', { name: 'Назад' }).click();
+      await button('Поддержка').click();
+      await page.getByRole('tab', { name: 'AI Support' }).click();
+      await page.getByLabel('Сообщение').waitFor({ timeout: 10_000 });
+      const b = await overflow();
+      await shot(`37-support-${w}x${h}`);
+      await page.getByRole('button', { name: 'Назад' }).click();
+      if (a.length + b.length > 0) throw new Error(`overflow at ${w}×${h}: ${[...a, ...b].join(' | ')}`);
+    }
+  });
+  await step('session expiration: a session ended on the server sends the app back to sign-in, then sign-in works', async () => {
+    // «Выйти на всех устройствах» from another device: every session of the account ends on the server.
+    const other = await fetch(`${API}/v1/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, password }) }).then((r) => r.json());
+    const res = await fetch(`${API}/v1/auth/logout-all`, { method: 'POST', headers: { authorization: `Bearer ${other.data.session.token}`, 'content-type': 'application/json' }, body: '{}' });
+    if (res.status !== 200) throw new Error(`logout-all ${res.status}`);
+    const back = page.getByRole('button', { name: 'Назад' }).first();
+    if (await back.isVisible()) await back.click();
+    await page.locator('.tab', { hasText: 'Портфель' }).click();
+    await text('Сеанс завершён').waitFor({ timeout: 20_000 });
+    await shot('38-session-expired');
+    await signIn();
+    // The verified account keeps AI after signing in again; the last dialog is restored.
+    await page.locator('.tab', { hasText: 'Профиль' }).click();
+    await button('AI Assistant').click();
+    await page.getByLabel('Сообщение').waitFor({ timeout: 10_000 });
+    await text('Что показывает стакан заявок?').waitFor({ timeout: 10_000 });
+  });
+} catch {
+  // reported below
+} finally {
+  await browser.close();
+  backend.kill('SIGTERM');
+  server.close();
+  rmSync(dataDir, { recursive: true, force: true });
+}
+
+const failed = results.filter((r) => !r.ok);
+console.log(`\n${results.length - failed.length}/${results.length} steps passed${errors.length > 0 ? `, ${errors.length} page error(s)` : ''}`);
+for (const e of errors) console.log(`  page: ${e}`);
+process.exit(failed.length === 0 && errors.length === 0 ? 0 : 1);
