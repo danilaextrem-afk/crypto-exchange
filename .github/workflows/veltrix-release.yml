@@ -1,13 +1,14 @@
 name: VeltriX — publish APK as a release
 
-# Publish a release whose tag starts with veltrix-v → takes the APK and AAB of the latest SUCCESSFUL run of
+# Change RELEASE_VERSION on branch veltrix → takes the APK and AAB of the latest SUCCESSFUL run of
 # "VeltriX — tests, Android APK/AAB, emulator smoke test" on branch veltrix (tests passed,
 # launched on the emulator) and publishes them as a release of this private repository,
 # so the APK can be downloaded on a phone as one file. Nothing is rebuilt here.
 
 on:
-  release:
-    types: [published]
+  push:
+    branches: [veltrix]
+    paths: [RELEASE_VERSION]
 
 permissions:
   contents: write
@@ -15,10 +16,18 @@ permissions:
 
 jobs:
   release:
-    if: startsWith(github.event.release.tag_name, 'veltrix-v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: RELEASE_VERSION
+      - name: Version
+        id: version
+        run: |
+          V="$(tr -d '[:space:]' < RELEASE_VERSION)"
+          echo "$V" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[a-z0-9.]+)?$' || { echo "::error::bad version '$V'"; exit 1; }
+          echo "tag=veltrix-v$V" >> "$GITHUB_OUTPUT"
       - name: Find the latest successful build
         id: run
         env:
@@ -40,8 +49,9 @@ jobs:
           sha256sum VeltriX.apk VeltriX.aab | tee SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.event.release.tag_name }}
-          name: VeltriX ${{ github.event.release.tag_name }} (DEMO)
+          tag_name: ${{ steps.version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: VeltriX ${{ steps.version.outputs.tag }} (DEMO)
           prerelease: true
           body: |
             VeltriX — DEMO crypto exchange app for Android (no real money).
