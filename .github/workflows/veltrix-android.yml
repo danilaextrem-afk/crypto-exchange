@@ -126,7 +126,7 @@ jobs:
           docker exec vx node --disable-warning=ExperimentalWarning dist/ops/backup-cli.js --out /data/backups --keep 7 | tee backup.json
           grep -q '"ok":true' backup.json && grep -q '"integrity":"ok"' backup.json
           FILE=$(node -e "console.log(require('path').basename(JSON.parse(require('fs').readFileSync('backup.json','utf8')).file))")
-          ls -l data/backups
+          sudo ls -l data/backups   # 0700, owned by the container user: only the owner may read backups
           docker exec vx node --disable-warning=ExperimentalWarning dist/ops/backup-cli.js --verify "/data/backups/$FILE"
           docker rm -f vx
           mkdir -p restored && sudo cp "data/backups/$FILE" restored/veltrix.db && sudo chown -R 1000:1000 restored
