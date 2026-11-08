@@ -166,6 +166,9 @@ function query(params: Record<string, string | number | boolean | null | undefin
 /** What the server returns to the website instead of a token (the real one is in an HttpOnly cookie). */
 export const WEB_COOKIE_SESSION = 'cookie';
 
+/** Reply language of AI Assistant and AI Support (RU/EN switch); auto = the language of the question. */
+export type AiLanguage = 'ru' | 'en' | 'auto';
+
 export class VeltrixApi {
   private readonly options: VeltrixApiOptions;
   private readonly fetchImpl: typeof fetch;
@@ -411,9 +414,9 @@ export class VeltrixApi {
    * The server waits for the AI up to AI_TIMEOUT_MS (at most 120 s) and then answers from the help
    * center. Retrying with the same `clientMessageId` never asks the AI twice (`replayed: true`).
    */
-  sendMessage(conversationId: string, text: string, clientMessageId?: string): Promise<AiReply> {
+  sendMessage(conversationId: string, text: string, clientMessageId?: string, language: AiLanguage = 'auto'): Promise<AiReply> {
     return this.call<AiReply>('POST', `/v1/ai/conversations/${encodeURIComponent(conversationId)}/messages`, {
-      body: clientMessageId === undefined ? { text } : { text, clientMessageId },
+      body: { text, ...(clientMessageId === undefined ? {} : { clientMessageId }), ...(language === 'auto' ? {} : { language }) },
       timeoutMs: 130_000,
     });
   }

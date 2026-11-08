@@ -9,7 +9,8 @@ import type { Database } from '../db/database.ts';
 import { asksForHuman, checkOutput, cleanUserInput } from './guard.ts';
 import type { OutputIssue } from './guard.ts';
 import { getArticle, searchArticles } from './help-center.ts';
-import { ASSISTANT_SYSTEM_PROMPT, INSTRUCTION_LINES, PROMPT_CANARY, SUPPORT_SYSTEM_PROMPT, withReference } from './prompts.ts';
+import { ASSISTANT_SYSTEM_PROMPT, INSTRUCTION_LINES, languageInstruction, PROMPT_CANARY, SUPPORT_SYSTEM_PROMPT, withReference } from './prompts.ts';
+import type { AiLanguage } from './prompts.ts';
 import { AiProviderError } from './provider.ts';
 import type { AiErrorKind, AiMessage, AiProvider } from './provider.ts';
 
@@ -28,6 +29,8 @@ export interface AiServiceOptions {
   readonly provider: AiProvider | null;
   readonly clock: Clock;
   readonly logger: Logger;
+  /** Refreshes public market data used by assistantContext (bounded wait; failures are ignored). */
+  readonly prepareContext?: () => Promise<void>;
   /** Anonymous, numbers-only context for AI Assistant (no e-mail, name or ids). */
   readonly assistantContext: (userId: string) => string;
   readonly idFactory?: () => string;
@@ -304,7 +307,7 @@ export class AiService {
    * @param clientMessageId optional key from the app: sending the same key again (a retry after a
    *        lost connection) returns the stored exchange instead of asking the AI a second time.
    */
-  async sendMessage(userId: string, conversationId: string, text: string, clientMessageId?: string): Promise<AiReply> {
+  async sendMessage(userId: string, conversationId: string, text: string, clientMessageId?: string, language: AiLanguage = 'auto'): Promise<AiReply> {
     const { provider, config, clock } = this.options;
     const conversation = this.requireConversation(userId, conversationId);
     const product = conversation.product as AiProduct;
@@ -331,7 +334,13 @@ export class AiService {
     }
     // The request is prepared first: its size is part of the budget check.
     const paused = this.health.paused(clock.now());
-    const request = paused ? null : this.buildRequest(product, userId, conversation.id, input.text);
+    if (!paused && product === 'assistant' && this.options.prepareContext !== undefined) {
+      // At most 2 s: a slow exchange must not hold the answer; stale or missing data is said in the context.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([this.options.prepareContext().catch(() => undefined), new Promise((resolve) => (timer = setTimeout(resolve, 2_000)))]);
+      clearTimeout(timer);
+    }
+    const request = paused ? null : this.buildRequest(product, userId, conversation.id, input.text, language);
     const estimate = request === null ? 0 : estimateTokens(request) + config.maxOutputTokens;
     this.checkLimits(userId, estimate);
     const rate = this.perMinute.take(userId);
@@ -411,10 +420,12 @@ export class AiService {
     this.purgeTimer = null;
   }
 
-  private buildRequest(product: AiProduct, userId: string, conversationId: string, question: string): PreparedRequest {
+  private buildRequest(product: AiProduct, userId: string, conversationId: string, question: string, language: AiLanguage = 'auto'): PreparedRequest {
     const reference = this.reference(product, userId, question);
+    const base = product === 'assistant' ? ASSISTANT_SYSTEM_PROMPT : SUPPORT_SYSTEM_PROMPT;
+    const lang = languageInstruction(language);
     return {
-      system: withReference(product === 'assistant' ? ASSISTANT_SYSTEM_PROMPT : SUPPORT_SYSTEM_PROMPT, reference.text),
+      system: withReference(lang === '' ? base : `${base}\n${lang}`, reference.text),
       messages: [...this.history(conversationId), { role: 'user', content: question }],
       question,
       articles: reference.articles.map((article) => ({ id: article.id, title: article.title })),

@@ -29,6 +29,11 @@ export class CachedUpstream<T> {
     this.maxKeys = options.maxKeys ?? 256;
   }
 
+  /** The last good copy without any request (null if none). For context that must not wait. */
+  peek(key: string): { value: T; fetchedAt: number } | null {
+    return this.cache.get(key) ?? null;
+  }
+
   async get(key: string, freshMs: number, load: () => Promise<T>, onError?: (error: unknown) => void): Promise<CachedValue<T>> {
     const now = this.clock.now();
     const cached = this.cache.get(key);

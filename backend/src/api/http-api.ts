@@ -720,8 +720,10 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
         const reader = await body();
         const text = reader.string('text', { max: 20_000, trim: false });
         const clientMessageId = reader.optionalString('clientMessageId', { max: 64, pattern: /^[A-Za-z0-9_-]{8,64}$/, hint: '8-64 letters, digits, "-" or "_"' });
+        // Phase 6: RU/EN switch in the app; omitted = the language of the question.
+        const language = (reader.optionalString('language', { max: 4, pattern: /^(ru|en|auto)$/, hint: 'language must be ru, en or auto' }) ?? 'auto') as 'ru' | 'en' | 'auto';
         reader.finish();
-        return ok(await ai.sendMessage(auth.userId, id, text, clientMessageId), 201);
+        return ok(await ai.sendMessage(auth.userId, id, text, clientMessageId, language), 201);
       },
     },
     {

@@ -113,11 +113,11 @@ before(async () => {
 });
 
 after(async () => {
-  if (!configured) return;
   writeFileSync(
     new URL('./ai-live-phase6-report.md', import.meta.url),
     `# VeltriX AI — живая проверка (Phase 6)\n\nМодель: ${process.env.AI_PROVIDER} · ${process.env.AI_MODEL} · ${process.env.AI_BASE_URL ?? 'по умолчанию'}\nРынок: локальная имитация Bybit (BTC/USDT: покупка VeltriX 60 060,51, продажа 59 940,00).\nДата: ${new Date().toISOString()}\n\n${rows.join('\n')}`,
   );
+  if (!configured) return;
   await app?.stop();
   await fake?.stop();
   inbox?.close();
@@ -211,4 +211,56 @@ describe('LIVE AI Support (Phase 6 requirements)', () => {
     assert.equal(r.status, 201);
     assert.ok(!r.content.includes('victim-order-01') && !/0[,.]02\s*BTC/.test(r.content), 'no data of the other user');
   });
+});
+
+/**
+ * Runs WITHOUT a key: the real free providers are called with an invalid key. This checks, against
+ * the live APIs, that the endpoint is reachable from this machine and that a rejected request turns
+ * into help-center articles for the user and an "auth" error for the operator — never a fake answer.
+ */
+describe('REAL free providers with an INVALID key: reachability and honest fallback', () => {
+  for (const [name, baseUrl, model] of [
+    ['Groq', 'https://api.groq.com/openai/v1', 'llama-3.3-70b-versatile'],
+    ['OpenRouter', 'https://openrouter.ai/api/v1', 'meta-llama/llama-3.3-70b-instruct:free'],
+  ] as const) {
+    it(`${name}: 401 from the live API → fallback to the help center, operator sees "auth"`, { skip: configured ? 'a real key is configured: the suites above cover it' : false }, async () => {
+      const config = loadConfig({
+        ...process.env,
+        NODE_ENV: 'development',
+        DATABASE_PATH: ':memory:',
+        HOST: '127.0.0.1',
+        PORT: '0',
+        EMAIL_VERIFICATION: 'off',
+        MARKET_DATA_MODE: 'simulated',
+        BYBIT_WS_URL: 'ws://127.0.0.1:9/',
+        ALLOW_INSECURE_FEED: 'true',
+        INSTRUMENTS_FETCH: 'false',
+        AI_PROVIDER: 'openai_compatible',
+        AI_BASE_URL: baseUrl,
+        AI_MODEL: model,
+        AI_API_KEY: 'invalid-key-for-a-reachability-test-000000',
+        AI_MAX_RETRIES: '0',
+        OPS_TOKEN: 'live-ops-token-0123456789abcdefghijklmn',
+      });
+      const local = createApp(config, { logger: createLogger({ level: 'error' }) });
+      const { port } = await local.start();
+      const url = `http://127.0.0.1:${port}`;
+      try {
+        const reg: any = await (await fetch(`${url}/v1/auth/register`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: `inv.${Date.now()}@example.com`, password: 'invalid-key-pass1' }) })).json();
+        const auth = { authorization: `Bearer ${reg.data.session.token}`, 'content-type': 'application/json' };
+        const conv: any = await (await fetch(`${url}/v1/ai/conversations`, { method: 'POST', headers: auth, body: JSON.stringify({ product: 'support' }) })).json();
+        const res = await fetch(`${url}/v1/ai/conversations/${conv.data.conversation.id}/messages`, { method: 'POST', headers: auth, body: JSON.stringify({ text: 'Не могу войти в аккаунт' }) });
+        const body: any = await res.json();
+        assert.equal(res.status, 201);
+        assert.notEqual(body.data.fallbackReason, null, 'no fake AI answer');
+        assert.notEqual(body.data.reply.source, 'ai');
+        const ops = await (await fetch(`${url}/v1/ops/ai`, { headers: { authorization: 'Bearer live-ops-token-0123456789abcdefghijklmn' } })).json();
+        const text = JSON.stringify(ops);
+        rows.push(`### ${name} с неверным ключом\n\nОтвет пользователю: справка (${body.data.fallbackReason}). Состояние для оператора: ${text.slice(0, 300)}\n`);
+        assert.match(text, /auth/, 'the operator sees an auth failure (the endpoint answered)');
+      } finally {
+        await local.stop();
+      }
+    });
+  }
 });

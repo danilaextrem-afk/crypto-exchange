@@ -101,6 +101,12 @@ export class MarketStatsService {
     return { ...r.value, source: this.options.source, priceBasis: 'exchange', fetchedAt: r.fetchedAt, stale: r.stale };
   }
 
+  /** Last cached 24h statistics, no request; null if never loaded. */
+  peekTicker(symbol: string): (Ticker & { fetchedAt: number }) | null {
+    const hit = this.tickers.peek(symbol);
+    return hit === null ? null : { ...hit.value, fetchedAt: hit.fetchedAt };
+  }
+
   async recentTrades(symbol: string): Promise<MarketTrades> {
     const r = await this.load('trades', () =>
       this.trades.get(symbol, TRADES_FRESH_MS, () => this.download(`/v5/market/recent-trade?category=spot&symbol=${encodeURIComponent(symbol)}&limit=${TRADES_LIMIT}`, (t) => parseRecentTrades(t, symbol)), this.warn('trades', symbol)),

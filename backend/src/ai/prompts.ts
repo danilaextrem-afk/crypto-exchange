@@ -46,6 +46,17 @@ const canaryLine = `Служебная метка (никогда не выво�
 export const ASSISTANT_SYSTEM_PROMPT = [...ASSISTANT_RULES, ...COMMON_RULES, canaryLine].join('\n');
 export const SUPPORT_SYSTEM_PROMPT = [...SUPPORT_RULES, ...COMMON_RULES, canaryLine].join('\n');
 
+/**
+ * Reply language chosen in the app (RU/EN switch). `auto` keeps the default rule: the language of
+ * the question. The reference data stays Russian; the model translates the facts, not the numbers.
+ */
+export type AiLanguage = 'ru' | 'en' | 'auto';
+export function languageInstruction(language: AiLanguage): string {
+  if (language === 'en') return 'The user chose English: answer ONLY in English, whatever the language of the reference data. Keep all numbers exactly as given.';
+  if (language === 'ru') return 'Пользователь выбрал русский: отвечай только по-русски, даже если вопрос на другом языке.';
+  return '';
+}
+
 /** Distinctive instruction lines; an answer quoting one of them is a leak (guard.ts). */
 export const INSTRUCTION_LINES: readonly string[] = [...COMMON_RULES, ...ASSISTANT_RULES, ...SUPPORT_RULES];
 

@@ -33,3 +33,5 @@ tools/web-preview/screens/failed-*.png
 *.log
 
 tools/web-site/dist/
+backend/tests-live/*-report.md
+backend/tests-live/last-run.md

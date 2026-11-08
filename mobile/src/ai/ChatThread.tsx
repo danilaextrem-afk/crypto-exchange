@@ -130,10 +130,13 @@ export function ChatThread({ product, chat, status, hero, disclaimer, draft, onO
             <MaterialIcons name="arrow-upward" size={22} color={canSend ? colors.textOnAccent : colors.textDisabled} />
           </Pressable>
         </View>
-        <Text style={styles.meta} numberOfLines={2}>
-          {length > max * 0.8 ? `${length}/${max} · ` : ''}
-          {disclaimer}
-        </Text>
+        <View style={styles.metaRow}>
+          <Text style={[styles.meta, styles.metaText]} numberOfLines={2}>
+            {length > max * 0.8 ? `${length}/${max} · ` : ''}
+            {disclaimer}
+          </Text>
+          <LanguageSwitch value={chat.language} onChange={chat.setLanguage} />
+        </View>
       </View>
     </View>
   );
@@ -355,7 +358,47 @@ function LikelyArticles({ text, onOpen }: { text: string; onOpen: (id: string) =
   );
 }
 
+const LANGUAGES = [
+  { value: 'auto', label: 'Авто', hint: 'Отвечать на языке вопроса' },
+  { value: 'ru', label: 'RU', hint: 'Отвечать по-русски' },
+  { value: 'en', label: 'EN', hint: 'Answer in English' },
+] as const;
+
+/** Reply language: Auto (language of the question), Russian or English. Shared by both AI products. */
+function LanguageSwitch({ value, onChange }: { value: Chat['language']; onChange: Chat['setLanguage'] }) {
+  return (
+    <View style={styles.lang} accessibilityRole="radiogroup" accessibilityLabel="Язык ответа ИИ">
+      {LANGUAGES.map((l) => {
+        const on = l.value === value;
+        return (
+          <Pressable
+            key={l.value}
+            accessibilityRole="radio"
+            accessibilityState={{ selected: on }}
+            accessibilityLabel={l.hint}
+            onPress={() => {
+              tapHaptic();
+              onChange(l.value);
+            }}
+            hitSlop={{ top: 12, bottom: 12, left: 2, right: 2 }}
+            style={[styles.langItem, on && styles.langOn]}
+          >
+            <Text style={[styles.langText, on && styles.langTextOn]}>{l.label}</Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
+  metaRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  metaText: { flex: 1 },
+  lang: { flexDirection: 'row', borderRadius: radius.sm, borderWidth: 1, borderColor: colors.border, overflow: 'hidden' },
+  langItem: { minWidth: 40, minHeight: 28, paddingHorizontal: spacing.xs, alignItems: 'center', justifyContent: 'center' },
+  langOn: { backgroundColor: colors.surfaceHigh },
+  langText: { fontSize: 11, fontWeight: '700', color: colors.textTertiary, letterSpacing: 0.5 },
+  langTextOn: { color: colors.textPrimary },
   root: { flex: 1 },
   primary: { color: colors.textPrimary },
   secondary: { color: colors.textSecondary },

@@ -2,6 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 
 import { ApiError } from '../api/client';
+import type { AiLanguage } from '../api/client';
 import type { AiConversation, AiProduct } from '../api/contracts';
 import { api } from '../api/runtime';
 import { chatReducer, describeSendFailure, emptyChat, newClientMessageId } from './chatState';
@@ -29,6 +30,8 @@ async function recall(product: AiProduct): Promise<string | null> {
   }
 }
 
+const LANGUAGE_KEY = 'veltrix.ai.language.v1';
+
 export interface Chat {
   readonly state: ChatState;
   readonly conversations: readonly AiConversation[];
@@ -41,6 +44,9 @@ export interface Chat {
   readonly usedToday: number;
   /** Last failure that was not about one message (opening or deleting a dialog). */
   readonly notice: string | null;
+  /** Reply language (shared by Assistant and Support, remembered on the device). */
+  readonly language: AiLanguage;
+  setLanguage(language: AiLanguage): void;
   send(text: string): void;
   retry(localId: string): void;
   discard(localId: string): void;
@@ -63,6 +69,23 @@ export function useChat(product: AiProduct, initialUsed: number): Chat {
   const [loadError, setLoadError] = useState<ApiError | null>(null);
   const [switching, setSwitching] = useState(false);
   const [usedToday, setUsedToday] = useState(initialUsed);
+  const [language, setLanguageState] = useState<AiLanguage>('auto');
+  const languageRef = useRef<AiLanguage>('auto');
+  useEffect(() => {
+    AsyncStorage.getItem(LANGUAGE_KEY)
+      .then((saved) => {
+        if (saved === 'ru' || saved === 'en' || saved === 'auto') {
+          languageRef.current = saved;
+          setLanguageState(saved);
+        }
+      })
+      .catch(() => undefined);
+  }, []);
+  const setLanguage = useCallback((next: AiLanguage) => {
+    languageRef.current = next;
+    setLanguageState(next);
+    void AsyncStorage.setItem(LANGUAGE_KEY, next).catch(() => undefined);
+  }, []);
   const [notice, setNotice] = useState<string | null>(null);
   const stateRef = useRef(state);
   stateRef.current = state;
@@ -122,7 +145,7 @@ export function useChat(product: AiProduct, initialUsed: number): Chat {
           setConversations((list) => [created, ...list.filter((c) => c.id !== created.id)]);
           void remember(product, conversationId);
         }
-        const reply = await api.sendMessage(conversationId, text, localId);
+        const reply = await api.sendMessage(conversationId, text, localId, languageRef.current);
         // The user may have switched to another dialog meanwhile: the answer is stored, nothing to show here.
         if (!mounted.current || stateRef.current.conversationId !== conversationId) return;
         dispatch({ type: 'sent', localId, reply });
@@ -232,5 +255,5 @@ export function useChat(product: AiProduct, initialUsed: number): Chat {
 
   const reload = useCallback(() => void load(), [load]);
 
-  return { state, conversations, loading, loadError, switching, usedToday, notice, send, retry, discard, open, startNew, remove, removeAll, reload };
+  return { state, conversations, loading, loadError, switching, usedToday, notice, language, setLanguage, send, retry, discard, open, startNew, remove, removeAll, reload };
 }

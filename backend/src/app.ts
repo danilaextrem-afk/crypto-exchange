@@ -133,6 +133,9 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
     clock,
     logger: logger.child({ component: 'ai' }),
     assistantContext: (userId) => assistantContext(userId),
+    prepareContext: async () => {
+      await Promise.allSettled(hub.pairs.map((pair) => marketStats.ticker(pair.symbol)));
+    },
     canUseAi: (userId) => accounts.canUseAi(userId),
     onBlocked: (userId) => audit.record('ai.blocked_unverified', { userId }),
     ...ids,
@@ -180,6 +183,13 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
     for (const pair of hub.pairs) {
       const quote = pair.quotes.getQuote();
       lines.push(quote.ok ? `Котировка ${pair.symbol}: покупка ${quote.quote.ask.toString()}, продажа ${quote.quote.bid.toString()} (Bybit + спред VeltriX).` : `Котировка ${pair.symbol}: нет актуальных данных.`);
+      // Public 24h statistics (exchange prices, no VeltriX spread), with their age; never invented.
+      const day = marketStats.peekTicker(pair.symbol);
+      lines.push(
+        day === null
+          ? `Статистика 24 ч ${pair.symbol}: нет данных.`
+          : `Статистика 24 ч ${pair.symbol} (Bybit, без спреда, получена ${Math.round((clock.now() - day.fetchedAt) / 1000)} с назад): последняя цена ${day.lastPrice}, изменение ${day.changePercent24h}%, максимум ${day.high24h}, минимум ${day.low24h}, объём ${day.volume24h}.`,
+      );
     }
     return lines.join('\n');
   }
