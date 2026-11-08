@@ -61,7 +61,7 @@ describe('Phase 7: encrypted off-site snapshots', () => {
     assert.deepEqual(openSnapshot(sealed, KEY), plain);
     assert.throws(() => openSnapshot(sealed, `${KEY}-other`), /wrong REMOTE_BACKUP_KEY/);
     const bytes = Buffer.from(sealed, 'base64');
-    bytes[bytes.length - 1] ^= 1;
+    bytes[bytes.length - 1] = (bytes[bytes.length - 1] ?? 0) ^ 1;
     assert.throws(() => openSnapshot(bytes.toString('base64'), KEY), /damaged/);
   });
 
