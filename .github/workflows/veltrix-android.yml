@@ -12,7 +12,7 @@ name: VeltriX — tests, Android APK/AAB, emulator smoke test
 on:
   push:
     branches: [veltrix]
-    paths-ignore: ["**.md", "docs/**", ".github/workflows/veltrix-release.yml", "RELEASE_VERSION"]
+    paths-ignore: ["**.md", "docs/**", ".github/workflows/veltrix-release.yml", ".github/workflows/veltrix-ai-live.yml", "RELEASE_VERSION"]
   workflow_dispatch:
 
 concurrency:
