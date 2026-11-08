@@ -3,6 +3,7 @@ name: VeltriX — live AI tests (quick)
 # Only the live AI suites (about 2 minutes), on a fresh run so that newly added secrets are read.
 # The key lives ONLY in the repository secret VELTRIX_AI_API_KEY; it is never printed.
 on:
+  workflow_dispatch:
   push:
     branches: [veltrix]
     paths: [".github/workflows/veltrix-ai-live.yml", "backend/src/ai/**", "backend/tests-live/**"]
@@ -45,3 +46,4 @@ jobs:
           name: report-ai-live-quick
           path: backend/tests-live/*.md
           if-no-files-found: ignore
+          retention-days: 7
