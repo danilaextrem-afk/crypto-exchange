@@ -1,0 +1,52 @@
+name: VeltriX — publish APK as a release
+
+# Push a tag veltrix-v* → takes the APK and AAB of the latest SUCCESSFUL run of
+# "VeltriX — tests, Android APK/AAB, emulator smoke test" on branch veltrix (tests passed,
+# launched on the emulator) and publishes them as a release of this private repository,
+# so the APK can be downloaded on a phone as one file. Nothing is rebuilt here.
+
+on:
+  push:
+    tags: ["veltrix-v*"]
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Find the latest successful build
+        id: run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          RUN_ID=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow veltrix-android.yml --branch veltrix --status success --limit 1 --json databaseId --jq '.[0].databaseId')
+          if [ -z "$RUN_ID" ]; then echo "::error::no successful build on branch veltrix"; exit 1; fi
+          echo "id=$RUN_ID" >> "$GITHUB_OUTPUT"
+          echo "Using run $RUN_ID"
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ steps.run.outputs.id }}
+          github-token: ${{ github.token }}
+          pattern: VeltriX-a*
+          merge-multiple: true
+      - name: Checksums
+        run: |
+          ls -l VeltriX.apk VeltriX.aab
+          sha256sum VeltriX.apk VeltriX.aab | tee SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: VeltriX ${{ github.ref_name }} (DEMO)
+          prerelease: true
+          body: |
+            VeltriX — DEMO crypto exchange app for Android (no real money).
+            Built and checked by run ${{ steps.run.outputs.id }}: tests passed, launched on an Android 14 emulator without crashes.
+            On first launch the app asks for the address of a VeltriX server (https://…).
+            Signed with the Expo template test key unless VELTRIX_KEYSTORE_* secrets are set: fine to install, not for Google Play.
+          files: |
+            VeltriX.apk
+            VeltriX.aab
+            SHA256SUMS.txt

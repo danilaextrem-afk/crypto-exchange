@@ -102,6 +102,7 @@ ESLINT_PATH=/путь/к/node_modules/eslint node tools/lint/run.mjs      # ESLi
 | [docs/PHASE-4-NEXT-ROADMAP.md](docs/PHASE-4-NEXT-ROADMAP.md) | Что дальше |
 | [docs/DESIGN-AUDIT-HIG.md](docs/DESIGN-AUDIT-HIG.md) | Аудит дизайна по Apple HIG и исправления |
 | [docs/PHASE-5-M1-TRADING-TERMINAL.md](docs/PHASE-5-M1-TRADING-TERMINAL.md) | Phase 5 M1: свечной график и вспышка цены на экране «Торговля» |
+| [docs/PHASE-5-REPORT.md](docs/PHASE-5-REPORT.md) | Phase 5 M2–M3: лимитные заявки, статистика 24 ч, лента сделок, масштаб графика; сборка Android |
 | [docs/REAL-AI-TEST-RESULTS.md](docs/REAL-AI-TEST-RESULTS.md) | Проверки AI: имитация и настоящий провайдер (настоящий — не выполнен, нет ключа) |
 | [docs/SECURITY-REVIEW.md](docs/SECURITY-REVIEW.md) | Проверка безопасности Phase 3 и оставшиеся риски |
 | [docs/MOBILE-RELEASE-REPORT.md](docs/MOBILE-RELEASE-REPORT.md) | Проверка мобильного релиза: что собрано и что нет |
