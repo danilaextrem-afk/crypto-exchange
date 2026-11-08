@@ -25,6 +25,12 @@ jobs:
           cache: npm
           cache-dependency-path: backend/package-lock.json
       - run: npm ci --prefix backend
+      - name: Which secret and variable NAMES does this run see? (names only, values never printed)
+        env:
+          ALL_SECRETS: ${{ toJSON(secrets) }}
+          ALL_VARS: ${{ toJSON(vars) }}
+        run: |
+          node -e "const s=JSON.parse(process.env.ALL_SECRETS||'{}');const v=JSON.parse(process.env.ALL_VARS||'{}');console.log('secret names:',Object.keys(s).join(', ')||'(none)');console.log('variable names:',Object.keys(v).join(', ')||'(none)')"
       - name: Is the secret visible? (length and prefix only, never the value)
         run: |
           KEY="$AI_API_KEY"
