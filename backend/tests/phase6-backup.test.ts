@@ -73,3 +73,30 @@ describe('Phase 6: database backup and restore', () => {
     await assert.rejects(backupDatabase(':memory:', join(dir, 'x'), 3), /nothing to back up/);
   });
 });
+
+describe('Phase 6: scheduled backups inside the server', () => {
+  it('BACKUP_INTERVAL_HOURS makes a verified copy on schedule; off by default', async () => {
+    const { ManualClock } = await import('../src/common/clock.ts');
+    const { createApp } = await import('../src/app.ts');
+    const { loadConfig } = await import('../src/config/config.ts');
+    const { silentLogger } = await import('../src/common/logger.ts');
+    const base = { NODE_ENV: 'test', HOST: '127.0.0.1', PORT: '0', MARKET_DATA_MODE: 'simulated', BYBIT_WS_URL: 'ws://127.0.0.1:9/', ALLOW_INSECURE_FEED: 'true', INSTRUMENTS_FETCH: 'false' };
+    assert.equal(loadConfig({ ...base, DATABASE_PATH: join(dir, 'x.db') }).backup.intervalHours, 0);
+    assert.throws(() => loadConfig({ ...base, DATABASE_PATH: ':memory:', BACKUP_INTERVAL_HOURS: '1' }), /BACKUP_INTERVAL_HOURS needs a database file/);
+
+    const out = join(dir, 'scheduled');
+    const clock = new ManualClock(Date.UTC(2026, 10, 8, 12));
+    const app = createApp(loadConfig({ ...base, DATABASE_PATH: join(dir, 'sched.db'), BACKUP_INTERVAL_HOURS: '6', BACKUP_DIR: out, BACKUP_KEEP: '2' }), { clock, logger: silentLogger });
+    await app.start();
+    try {
+      clock.advance(6 * 3_600_000);
+      for (let i = 0; i < 50 && !(await import('node:fs')).existsSync(out); i++) await new Promise((r) => setTimeout(r, 50));
+      for (let i = 0; i < 50 && readdirSync(out).filter((n) => n.endsWith('.db')).length === 0; i++) await new Promise((r) => setTimeout(r, 50));
+      const files = readdirSync(out).filter((n) => n.endsWith('.db'));
+      assert.equal(files.length, 1, `one backup after 6 h, got ${files.join(', ')}`);
+      assert.equal(verifyBackup(join(out, files[0] ?? '')).integrity, 'ok');
+    } finally {
+      await app.stop();
+    }
+  });
+});

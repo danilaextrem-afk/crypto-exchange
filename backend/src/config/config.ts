@@ -239,6 +239,8 @@ export interface AppConfig {
   readonly logLevel: LogLevel;
   readonly trustProxy: boolean;
   readonly databasePath: string;
+  /** Phase 6: automatic verified database backups (intervalHours 0 = off). */
+  readonly backup: { readonly intervalHours: number; readonly dir: string; readonly keep: number };
   /** Feed settings; `symbol`/`baseAsset` are those of the first (default) pair. */
   readonly market: MarketConfig;
   readonly markets: MarketsConfig;
@@ -617,8 +619,10 @@ export function loadConfig(env: Env): AppConfig {
   const databasePath = r.str('DATABASE_PATH', './data/veltrix.db', /^(:memory:|[^\0]{1,1024})$/);
   if (production && databasePath === ':memory:') r.problems.push('DATABASE_PATH=:memory: is not allowed when NODE_ENV=production');
 
+  const backup = { intervalHours: r.int('BACKUP_INTERVAL_HOURS', 0, 0, 168), dir: r.str('BACKUP_DIR', './data/backups'), keep: r.int('BACKUP_KEEP', 14, 1, 1000) };
+  if (backup.intervalHours > 0 && databasePath === ':memory:') r.problems.push('BACKUP_INTERVAL_HOURS needs a database file (DATABASE_PATH is :memory:)');
   if (r.problems.length > 0) throw new ConfigError(r.problems);
-  return { nodeEnv, host, port, logLevel, trustProxy, databasePath, market, markets, spread, demo, api, auth, ws, coingecko, alerts, ai, support, email, ops };
+  return { nodeEnv, host, port, logLevel, trustProxy, databasePath, backup, market, markets, spread, demo, api, auth, ws, coingecko, alerts, ai, support, email, ops };
 }
 
 function toNumber(value: Decimal | undefined): number | null {
@@ -635,6 +639,7 @@ export function toSafeSummary(config: AppConfig): Record<string, unknown> {
     feedUrl: config.market.wsUrl,
     depth: config.market.depth,
     database: config.databasePath === ':memory:' ? ':memory:' : 'file',
+    backups: config.backup.intervalHours > 0 ? `every ${config.backup.intervalHours} h, keep ${config.backup.keep}` : 'off',
     spread: { bidPercent: config.spread.bidPercent.toString(), askPercent: config.spread.askPercent.toString() },
     demoFeePercent: config.demo.feePercent.toString(),
     coingeckoKeyConfigured: config.coingecko.apiKey !== undefined,

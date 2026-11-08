@@ -10,6 +10,7 @@ import { ServerSecrets } from './security/server-secrets.ts';
 import { WatchlistService } from './watchlist/watchlist-service.ts';
 import { CandleService } from './market-data/candles.ts';
 import { StaticSite } from './api/static-site.ts';
+import { backupDatabase } from './ops/backup.ts';
 import { MarketStatsService } from './market-data/market-stats.ts';
 import type { AiProvider } from './ai/provider.ts';
 import { SupportService } from './ai/support-service.ts';
@@ -171,7 +172,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
   /** Numbers only: no e-mail, name or ids reach the AI provider. */
   function assistantContext(userId: string): string {
     const view = portfolio.get(userId);
-    const lines = [`Время сервера: ${new Date(clock.now()).toISOString()}`, `Демо-счёт: свободно ${view.cash} ${view.quoteAsset}, начальный баланс ${view.initialBalance}.`];
+    const lines = [`Время сервера: ${new Date(clock.now()).toISOString()}`, `Демо-счёт: деньги ${view.cash} ${view.quoteAsset} (из них в резерве открытых лимитных заявок ${view.cashLocked}), начальный баланс ${view.initialBalance}.`];
     for (const p of view.positions.filter((x) => x.quantity !== '0')) {
       lines.push(`Позиция ${p.asset}: ${p.quantity}, средняя цена ${p.averageCost ?? '—'}, цена продажи VeltriX ${p.markPrice ?? 'нет данных'}, нереализованный результат ${p.unrealizedPnl ?? 'нет данных'}.`);
     }
@@ -242,6 +243,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
   let auditTimer: unknown = null;
   let snapshotTimer: unknown = null;
   let matchTimer: unknown = null;
+  let backupTimer: unknown = null;
 
   return {
     server,
@@ -278,6 +280,16 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
           logger.warn('DEMO value snapshot failed', { error });
         }
       }, 3_600_000);
+      // Phase 6: automatic verified backups (BACKUP_INTERVAL_HOURS > 0). A failed backup is logged as an
+      // error and retried at the next interval; it never stops the server.
+      if (config.backup.intervalHours > 0) {
+        const runBackup = () => {
+          backupDatabase(config.databasePath, config.backup.dir, config.backup.keep)
+            .then((report) => logger.info('Database backup created', { file: report.file, bytes: report.bytes, users: report.users, orders: report.orders, removed: report.removed.length }))
+            .catch((error: unknown) => logger.error('Database backup FAILED', { error: error instanceof Error ? error.message : String(error) }));
+        };
+        backupTimer = clock.setInterval(runBackup, config.backup.intervalHours * 3_600_000);
+      }
       // DEMO limit orders: compared with the live VeltriX price every DEMO_LIMIT_CHECK_MS.
       matchTimer = clock.setInterval(() => {
         try {
@@ -305,6 +317,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
       if (auditTimer !== null) clock.clearInterval(auditTimer);
       if (snapshotTimer !== null) clock.clearInterval(snapshotTimer);
       if (matchTimer !== null) clock.clearInterval(matchTimer);
+      if (backupTimer !== null) clock.clearInterval(backupTimer);
       alertMonitor.stop();
       wsApi.stop();
       hub.stop();

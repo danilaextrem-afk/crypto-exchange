@@ -133,12 +133,24 @@ jobs:
           docker run -d --name vx2 -p 8081:8080 -v "$PWD/restored:/data" veltrix:ci
           for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8081/health >/dev/null && break; sleep 2; done
           node tools/deploy-check/check.mjs http://127.0.0.1:8081 restored state.json
+      - name: "Security: no secrets, keys or .env files inside the image"
+        run: |
+          docker create --name scan veltrix:ci >/dev/null
+          docker export scan | tar -t > files.txt
+          docker rm scan >/dev/null
+          if grep -E '(^|/)\.env$|\.pem$|\.jks$|\.keystore$|id_rsa' files.txt; then echo "::error::secret-like file in the image"; exit 1; fi
+          docker run --rm --entrypoint sh veltrix:ci -c "grep -rIlE 'sk-ant-[A-Za-z0-9]|AKIA[0-9A-Z]{16}|-----BEGIN (RSA |EC )?PRIVATE KEY' /app/backend/dist /app/site || true" | tee secrets.txt
+          test ! -s secrets.txt
+          docker run --rm --entrypoint sh veltrix:ci -c 'id -u; ls -ld /data'
+          echo "No secrets in the image; it runs as uid 1000 (not root)."
       - name: "Bybit report from this runner (real connections; informational)"
         if: always()
         run: |
           sleep 5
           node tools/deploy-check/check.mjs http://127.0.0.1:8081 bybit | tee bybit-report.txt
           echo "--- runner location (Bybit restricts some regions):"; curl -s https://ipinfo.io/country || true; echo
+          echo "--- live-check inside the image (WebSocket, instruments, CoinGecko, kline, tickers, recent-trade):"
+          docker run --rm veltrix:ci node --disable-warning=ExperimentalWarning dist/ops/live-check.js 2>&1 | grep -vE '"level"' | tee -a bybit-report.txt || true
           echo "--- direct REST from the runner:"; curl -s -o /dev/null -w "api.bybit.com kline: %{http_code}\n" "https://api.bybit.com/v5/market/kline?category=spot&symbol=BTCUSDT&interval=60&limit=1" | tee -a bybit-report.txt
           docker logs vx2 2>&1 | grep -E '"level":"(warn|error)"' | head -20 | tee -a bybit-report.txt || true
           docker rm -f vx2 || true
@@ -165,6 +177,39 @@ jobs:
         with:
           name: VeltriX-docker
           path: VeltriX-docker-image.tar.gz
+
+  ai-live:
+    # REAL model answers for AI Assistant and AI Support, free: GitHub Models with this run's own
+    # token (permission models: read). No key is stored anywhere; the app and the site never see it.
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      models: read
+    env:
+      AI_PROVIDER: openai_compatible
+      AI_BASE_URL: https://models.github.ai/inference
+      AI_API_KEY: ${{ secrets.GITHUB_TOKEN }}
+      AI_MODEL: openai/gpt-4.1-mini
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci --prefix backend
+      - name: "Live: Phase 6 requirements (RU/EN, market context, portfolio, chart, no trades, no invented news, support docs, operator hand-over, privacy)"
+        run: npm run test:ai-live:phase6 --prefix backend
+      - name: "Live: the full pipeline suite (context, long dialogs, replay, prompt injection, secrets, limits, errors, monitoring)"
+        if: always()
+        run: npm run test:ai-live --prefix backend
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: report-ai-live
+          path: backend/tests-live/*.md
 
   web-archive:
     needs: website

@@ -20,7 +20,8 @@
     "test:mobile": "node scripts/check-node.mjs && node --experimental-strip-types --no-warnings --import ../tools/mobile-tests/register.mjs --import ../tools/mobile-tests/jest-globals.mjs --test --test-reporter=spec \"../mobile/src/**/__tests__/*.test.ts\"",
     "test:ai-live": "node scripts/check-node.mjs && node --experimental-strip-types --disable-warning=ExperimentalWarning --env-file-if-exists=.env --test --test-reporter=spec tests-live/ai-live.test.ts",
     "smoke:live": "node scripts/check-node.mjs && node --experimental-strip-types --disable-warning=ExperimentalWarning --env-file-if-exists=.env scripts/live-smoke.ts",
-    "backup": "node scripts/check-node.mjs && node --experimental-strip-types --disable-warning=ExperimentalWarning --env-file-if-exists=.env src/ops/backup-cli.ts"
+    "backup": "node scripts/check-node.mjs && node --experimental-strip-types --disable-warning=ExperimentalWarning --env-file-if-exists=.env src/ops/backup-cli.ts",
+    "test:ai-live:phase6": "node scripts/check-node.mjs && node --experimental-strip-types --disable-warning=ExperimentalWarning --env-file-if-exists=.env --test --test-reporter=spec tests-live/ai-live-phase6.test.ts"
   },
   "devDependencies": {
     "@types/node": "26.6.3",
