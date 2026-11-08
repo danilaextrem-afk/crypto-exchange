@@ -179,19 +179,19 @@ jobs:
           path: VeltriX-docker-image.tar.gz
 
   ai-live:
-    # REAL model answers for AI Assistant and AI Support, free: GitHub Models with this run's own
-    # token (permission models: read). No key is stored anywhere; the app and the site never see it.
+    # REAL model answers for AI Assistant and AI Support. The key lives ONLY in the repository secret
+    # VELTRIX_AI_API_KEY (Settings → Secrets and variables → Actions); the app and the site never see it.
+    # Without the secret the live suites are reported as SKIPPED (never as passed) and a notice says so.
+    # Free OpenAI-compatible options: Groq (https://api.groq.com/openai/v1) or OpenRouter
+    # (https://openrouter.ai/api/v1, ":free" models). GitHub Models was retired on 2026-07-30.
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    permissions:
-      contents: read
-      models: read
     env:
-      AI_PROVIDER: openai_compatible
-      AI_BASE_URL: https://models.github.ai/inference
-      AI_API_KEY: ${{ secrets.GITHUB_TOKEN }}
-      AI_MODEL: openai/gpt-4.1-mini
+      AI_PROVIDER: ${{ secrets.VELTRIX_AI_API_KEY != '' && 'openai_compatible' || 'none' }}
+      AI_BASE_URL: ${{ vars.VELTRIX_AI_BASE_URL || 'https://api.groq.com/openai/v1' }}
+      AI_API_KEY: ${{ secrets.VELTRIX_AI_API_KEY }}
+      AI_MODEL: ${{ vars.VELTRIX_AI_MODEL || 'llama-3.3-70b-versatile' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -200,12 +200,13 @@ jobs:
           cache: npm
           cache-dependency-path: backend/package-lock.json
       - run: npm ci --prefix backend
-      - name: "Diagnose: one direct request to the model endpoint (prints the HTTP status and the reply)"
+      - name: Provider
         run: |
-          curl -sS -w "\nHTTP %{http_code}\n" -X POST "$AI_BASE_URL/chat/completions" \
-            -H "authorization: Bearer $AI_API_KEY" -H 'content-type: application/json' \
-            -d "{\"model\":\"$AI_MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with the word OK\"}],\"max_tokens\":5}" | head -c 800
-          echo
+          if [ "$AI_PROVIDER" = "none" ]; then
+            echo "::notice::AI is NOT connected: no VELTRIX_AI_API_KEY secret. Live AI suites will be SKIPPED, not passed."
+          else
+            echo "Live AI tests with $AI_BASE_URL, model $AI_MODEL (key from the repository secret)."
+          fi
       - name: "Live: Phase 6 requirements (RU/EN, market context, portfolio, chart, no trades, no invented news, support docs, operator hand-over, privacy)"
         run: npm run test:ai-live:phase6 --prefix backend
       - name: "Live: the full pipeline suite (context, long dialogs, replay, prompt injection, secrets, limits, errors, monitoring)"
@@ -216,6 +217,7 @@ jobs:
         with:
           name: report-ai-live
           path: backend/tests-live/*.md
+          if-no-files-found: ignore
 
   web-archive:
     needs: website

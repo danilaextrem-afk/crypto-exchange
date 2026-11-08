@@ -100,14 +100,17 @@ docker exec veltrix node --disable-warning=ExperimentalWarning dist/ops/backup-c
 ## Подключить ИИ (AI Assistant и AI Support)
 Сервер поддерживает Claude (`AI_PROVIDER=anthropic`) и любые OpenAI-совместимые API (`AI_PROVIDER=openai_compatible`). Ключ хранится **только** в переменных окружения сервера: в APK и в браузер он не попадает, приложение и сайт обращаются к ИИ через сервер VeltriX.
 
-Бесплатные варианты, для каждого нужен ваш аккаунт и ключ:
+Бесплатного варианта без регистрации сейчас нет: GitHub Models закрыт 30 июля 2026 года. Бесплатные тарифы с аккаунтом и ключом, без банковской карты (по сравнению OpenRouter, обновлено в сентябре 2026; лимиты меняются — сверяйтесь с сайтом провайдера):
 
-| Провайдер | Настройки |
-|---|---|
-| GitHub Models (бесплатно, с лимитом запросов; так проверяется ИИ при каждой сборке) | `AI_BASE_URL=https://models.github.ai/inference`, `AI_MODEL=openai/gpt-4.1-mini`, `AI_API_KEY=<fine-grained токен GitHub с правом Models: read>` |
-| Свой сервер с Ollama (бесплатно, нужна мощная машина) | `AI_BASE_URL=http://127.0.0.1:11434/v1`, `AI_MODEL=<модель>`, ключ не нужен |
+| Провайдер | Настройки VeltriX | Бесплатно |
+|---|---|---|
+| Groq | `AI_BASE_URL=https://api.groq.com/openai/v1`, `AI_MODEL=llama-3.3-70b-versatile` | около 1000 запросов в день, 30 в минуту |
+| OpenRouter | `AI_BASE_URL=https://openrouter.ai/api/v1`, `AI_MODEL=<модель с суффиксом :free>` | около 50 запросов в день |
+| Свой сервер с Ollama | `AI_BASE_URL=http://127.0.0.1:11434/v1`, `AI_MODEL=<модель>`, ключ не нужен | бесплатно, нужна мощная машина |
 
-Бесплатные лимиты GitHub Models рассчитаны на разработку и пробный запуск, а не на нагрузку. Для живых пользователей понадобится платный тариф — подключается только с вашего согласия. Включение ИИ: `-e AI_PROVIDER=openai_compatible -e AI_BASE_URL=… -e AI_MODEL=… -e AI_API_KEY=…` при `docker run`.
+Бесплатных лимитов хватает на проверку и небольшое число пользователей. Платный тариф подключается только с вашего согласия. Включение на сервере: `-e AI_PROVIDER=openai_compatible -e AI_BASE_URL=… -e AI_MODEL=… -e AI_API_KEY=…` при `docker run`.
+
+**Живые тесты ИИ при каждой сборке.** Добавьте ключ в секрет репозитория `VELTRIX_AI_API_KEY`: GitHub → репозиторий → Settings → Secrets and variables → Actions → New repository secret. Для OpenRouter ещё нужны переменные `VELTRIX_AI_BASE_URL` и `VELTRIX_AI_MODEL`; для Groq они уже заданы по умолчанию. Пока секрета нет, живые тесты помечаются как **пропущенные**, а не пройденные.
 
 Обращения к оператору из AI Support доставляются на `SUPPORT_WEBHOOK_URL` (например, ваш сервис заявок). Без этой переменной создание обращений выключено, и приложение показывает справку и адрес `SUPPORT_EMAIL`.
 
