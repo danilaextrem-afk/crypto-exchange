@@ -1,3 +1,4 @@
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { PanResponder, Pressable, StyleSheet, Text, View } from 'react-native';
 import type { GestureResponderEvent } from 'react-native';
@@ -63,7 +64,7 @@ export interface OrderLine {
   readonly side: 'BUY' | 'SELL';
 }
 
-export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, terminal = false }: { symbol: string; orderLines?: readonly OrderLine[]; height?: number; /** Desktop terminal: intervals and indicators in a toolbar above the chart. */ terminal?: boolean }) {
+export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, terminal = false, toolColumn = false }: { symbol: string; orderLines?: readonly OrderLine[]; height?: number; /** Desktop terminal: intervals and indicators in a toolbar above the chart. */ terminal?: boolean; /** Phone (design v3): round tools in a column over the left edge of the chart. */ toolColumn?: boolean }) {
   const [interval, setPeriod] = useState<CandleInterval>('1h');
   const [indicatorsOn, setIndicatorsOn] = useState<Record<string, boolean>>({ ma7: true, ma25: true, ema20: false });
   const remote = useRemote<MarketCandles>(() => api.candles(symbol, interval), [symbol, interval]);
@@ -225,7 +226,7 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, te
           </View>
         ) : null}
       </View>
-      {indicatorBar}
+      {toolColumn ? null : indicatorBar}
 
       <View style={[styles.chart, { height }]} onLayout={(e) => setWidth(e.nativeEvent.layout.width)} {...responder.panHandlers} accessibilityRole="image" accessibilityHint="Проведите, чтобы листать историю; сведите или разведите пальцы для масштаба; удерживайте, чтобы увидеть цены свечи">
         {layout === null ? (
@@ -316,6 +317,21 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, te
             ) : null}
           </>
         )}
+        {toolColumn ? (
+          <View style={styles.column} pointerEvents="box-none">
+            <RoundTool
+              icon="show-chart"
+              active={INDICATORS.some((i) => indicatorsOn[i.id])}
+              hint={INDICATORS.some((i) => indicatorsOn[i.id]) ? 'Скрыть индикаторы MA' : 'Показать индикаторы MA 7 и MA 25'}
+              onPress={() => {
+                const anyOn = INDICATORS.some((i) => indicatorsOn[i.id]);
+                setIndicatorsOn(anyOn ? { ma7: false, ma25: false, ema20: false } : { ma7: true, ma25: true, ema20: false });
+              }}
+            />
+            <RoundTool icon="add" hint="Приблизить график" onPress={() => zoom(1.4)} />
+            <RoundTool icon="remove" hint="Отдалить график" onPress={() => zoom(1 / 1.4)} />
+          </View>
+        ) : null}
       </View>
 
       {terminal ? null : (
@@ -324,12 +340,14 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, te
             <Segmented options={INTERVALS} value={interval} onChange={setPeriod} accessibilityLabel="Период свечи" />
           </View>
           {/* Gestures have button alternatives (HIG: don't make a gesture the only way). */}
-          <View style={styles.tools}>
-            <ToolButton label="−" hint="Отдалить график" onPress={() => zoom(1 / 1.4)} />
-            <ToolButton label="+" hint="Приблизить график" onPress={() => zoom(1.4)} />
-            <View style={styles.flex} />
-            {scrolledBack ? <ToolButton label="К последним →" hint="Вернуться к последним свечам" onPress={() => setView((v) => ({ ...v, offset: 0 }))} wide /> : null}
-          </View>
+          {toolColumn && !scrolledBack ? null : (
+            <View style={styles.tools}>
+              {toolColumn ? null : <ToolButton label="−" hint="Отдалить график" onPress={() => zoom(1 / 1.4)} />}
+              {toolColumn ? null : <ToolButton label="+" hint="Приблизить график" onPress={() => zoom(1.4)} />}
+              <View style={styles.flex} />
+              {scrolledBack ? <ToolButton label="К последним →" hint="Вернуться к последним свечам" onPress={() => setView((v) => ({ ...v, offset: 0 }))} wide /> : null}
+            </View>
+          )}
         </>
       )}
       {data !== null ? (
@@ -348,6 +366,15 @@ function ToolButton({ label, hint, onPress, wide = false, small = false }: { lab
   return (
     <Pressable accessibilityRole="button" accessibilityLabel={hint} onPress={onPress} hitSlop={small ? 6 : undefined} style={({ pressed }) => [styles.tool, small && styles.toolSmall, wide && styles.toolWide, pressed && styles.toolPressed]}>
       <Text style={[typography.bodyStrong, styles.toolText]}>{label}</Text>
+    </Pressable>
+  );
+}
+
+/** Round tool over the chart (phone): lime when its mode is on. */
+function RoundTool({ icon, hint, onPress, active = false }: { icon: keyof typeof MaterialIcons.glyphMap; hint: string; onPress: () => void; active?: boolean }) {
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel={hint} accessibilityState={{ selected: active }} onPress={onPress} hitSlop={4} style={({ pressed }) => [styles.round, active && styles.roundActive, pressed && styles.toolPressed]}>
+      <MaterialIcons name={icon} size={20} color={active ? colors.onSheet : colors.textSecondary} />
     </Pressable>
   );
 }
@@ -389,6 +416,9 @@ const styles = StyleSheet.create({
   tools: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   tool: { minWidth: 44, minHeight: 44, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, alignItems: 'center', justifyContent: 'center' },
   toolWide: { paddingHorizontal: spacing.md },
+  column: { position: 'absolute', left: spacing.sm, top: spacing.sm, gap: spacing.sm },
+  round: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(37, 43, 43, 0.92)' },
+  roundActive: { backgroundColor: colors.sheet },
   toolSmall: { minWidth: 32, minHeight: 32, borderRadius: radius.pill, borderColor: colors.hairlineStrong },
   toolbar: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, flexWrap: 'wrap' },
   intervals: { flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap' },

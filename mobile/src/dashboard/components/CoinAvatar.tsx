@@ -24,6 +24,6 @@ export function CoinAvatar({ imageUrl, symbol, size = 36 }: CoinAvatarProps) {
 }
 
 const styles = StyleSheet.create({
-  fallback: { backgroundColor: dashboardColors.surfaceElevated, alignItems: 'center', justifyContent: 'center' },
+  fallback: { backgroundColor: '#22262A', alignItems: 'center', justifyContent: 'center' },
   letter: { color: dashboardColors.textSecondary, fontWeight: '700' },
 });

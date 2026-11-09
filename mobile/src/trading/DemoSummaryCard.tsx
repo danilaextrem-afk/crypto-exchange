@@ -4,14 +4,18 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { api } from '../api/runtime';
 import { useSettings } from '../auth/AuthProvider';
-import { DemoBadge } from '../components';
-import { colors, elevation, numeric, radius, spacing, typography } from '../theme';
-import { Amount } from '../ui/kit';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+
+import { colors, numeric, radius, spacing, typography } from '../theme';
+import { InkPill, LimeSheet, RoundAction } from '../ui/kit';
 import { formatDecimal, formatSigned, formatSignedPercent, signOf } from './format';
 import { useRemote } from './hooks';
 
-/** Dashboard header: value and result of the DEMO account, one tap to the portfolio. */
-export function DemoSummaryCard({ onPress }: { onPress: () => void }) {
+/**
+ * Dashboard header — the lime sheet (design v3): the DEMO balance in big black figures, the result
+ * as black pills, and the round shortcuts under it. One tap on the balance opens the portfolio.
+ */
+export function DemoSummaryCard({ onPress, actions }: { onPress: () => void; actions?: readonly { key: string; label: string; icon: keyof typeof MaterialIcons.glyphMap; onPress?: () => void }[] }) {
   const hidden = useSettings().hideBalances;
   const portfolio = useRemote(() => api.portfolio(), []);
   const { reload } = portfolio;
@@ -29,30 +33,58 @@ export function DemoSummaryCard({ onPress }: { onPress: () => void }) {
   );
   const p = portfolio.data;
   const pnl = p?.totals.totalPnl ?? null;
-  const color = signOf(pnl) > 0 ? colors.positive : signOf(pnl) < 0 ? colors.negative : colors.textSecondary;
+  const up = signOf(pnl) >= 0;
+  const positions = p?.positions.filter((x) => x.quantity !== '0').length ?? 0;
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel="Открыть портфель" onPress={onPress} style={({ pressed }) => [styles.card, pressed && styles.pressed]}>
-      <View style={styles.row}>
-        <Text style={[typography.label, styles.muted]}>Демо-счёт</Text>
-        <DemoBadge />
-      </View>
-      {p === null ? (
-        <Text style={[typography.body, styles.muted]}>{portfolio.error !== null ? 'Портфель не загрузился — нажмите, чтобы открыть' : 'Загружаем…'}</Text>
-      ) : (
-        <>
-          <Amount text={p.totals.equity === null ? '—' : formatDecimal(p.totals.equity, 2, 2)} suffix={p.quoteAsset} size="display" hidden={hidden} />
-          <Text style={[typography.caption, numeric, { color }]}>
-            {pnl === null ? 'Нет живой цены по одной из позиций' : hidden ? '••••' : `${formatSigned(pnl)} ${p.quoteAsset} · ${formatSignedPercent(p.totals.totalPnlPercent)} · позиций: ${p.positions.filter((x) => x.quantity !== '0').length}`}
-          </Text>
-        </>
-      )}
-    </Pressable>
+    <LimeSheet style={styles.sheet}>
+      <Pressable accessibilityRole="button" accessibilityLabel="Открыть портфель" onPress={onPress} style={({ pressed }) => [styles.top, pressed && styles.pressed]}>
+        <View style={styles.row}>
+          <Text style={[typography.bodyStrong, styles.ink]}>Демо-счёт{p !== null ? ` · ${p.quoteAsset}` : ''}</Text>
+          <View style={styles.demo}>
+            <Text style={[typography.micro, styles.ink]}>DEMO</Text>
+          </View>
+        </View>
+        {p === null ? (
+          <Text style={[typography.body, styles.inkMuted]}>{portfolio.error !== null ? 'Портфель не загрузился — нажмите, чтобы открыть' : 'Загружаем…'}</Text>
+        ) : (
+          <>
+            <Text style={[styles.balance, numeric]} numberOfLines={1} adjustsFontSizeToFit>
+              {hidden ? '••••••' : p.totals.equity === null ? '—' : formatDecimal(p.totals.equity, 2, 2)}
+            </Text>
+            <View style={styles.pills}>
+              {pnl === null ? (
+                <InkPill label="Нет живой цены по позиции" />
+              ) : (
+                <>
+                  <InkPill label={hidden ? 'PnL ••••' : `PnL ${formatSigned(pnl)}`} accessibilityLabel={`Результат ${formatSigned(pnl)} ${p.quoteAsset}`} />
+                  <InkPill label={hidden ? '••••' : `${up ? '▲' : '▼'} ${formatSignedPercent(p.totals.totalPnlPercent)}`} />
+                </>
+              )}
+              <Text style={[typography.caption, styles.inkMuted]}>позиций: {positions}</Text>
+            </View>
+          </>
+        )}
+      </Pressable>
+      {actions !== undefined && actions.length > 0 ? (
+        <View style={styles.actions}>
+          {actions.map((a) => (
+            <RoundAction key={a.key} icon={a.icon} label={a.label} onPress={a.onPress} />
+          ))}
+        </View>
+      ) : null}
+    </LimeSheet>
   );
 }
 
 const styles = StyleSheet.create({
-  card: { backgroundColor: colors.surface, borderRadius: radius.xl, borderWidth: 1, borderColor: colors.accentBorder, padding: spacing.lg, marginBottom: spacing.lg, gap: spacing.xs, boxShadow: `${elevation.panel}, ${elevation.glowSoft}` },
-  pressed: { opacity: 0.85 },
-  row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: spacing.xs },
-  muted: { color: colors.textSecondary },
+  sheet: { marginBottom: spacing.lg },
+  top: { gap: spacing.sm },
+  pressed: { opacity: 0.8 },
+  row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  ink: { color: colors.onSheet },
+  inkMuted: { color: colors.onSheetMuted },
+  demo: { borderWidth: 1.5, borderColor: colors.onSheetLine, borderRadius: radius.pill, paddingHorizontal: spacing.sm, paddingVertical: 2 },
+  balance: { color: colors.onSheet, fontSize: 44, lineHeight: 50, fontWeight: '700', letterSpacing: -1.5 },
+  pills: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, flexWrap: 'wrap' },
+  actions: { flexDirection: 'row', justifyContent: 'space-between', gap: spacing.sm, marginTop: spacing.md },
 });

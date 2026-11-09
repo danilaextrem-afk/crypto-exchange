@@ -105,7 +105,7 @@ let overflowFound = false;
 for (const [name, path, signedIn] of pages) {
   const cells = [];
   for (const width of WIDTHS) {
-    const ctx = await browser.newContext({ viewport: { width, height: width < 700 ? 844 : 900 }, deviceScaleFactor: 1, locale: 'ru-RU', ...(signedIn ? { storageState: state } : {}) });
+    const ctx = await browser.newContext({ viewport: { width, height: process.env.SHOTS_TALL ? 2200 : width < 700 ? 844 : 900 }, deviceScaleFactor: 1, locale: 'ru-RU', ...(signedIn ? { storageState: state } : {}) });
     const page = await ctx.newPage();
     page.on('pageerror', (e) => errors.push(`${name}@${width}: ${e.message}`));
     await page.goto(`${BASE}${path}`);

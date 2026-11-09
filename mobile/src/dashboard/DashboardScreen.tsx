@@ -1,5 +1,5 @@
 import { ActivityIndicator, Platform, Pressable, RefreshControl, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
-import { ReactNode, useMemo } from 'react';
+import { cloneElement, isValidElement, ReactNode, useMemo } from 'react';
 
 import { CoinSection } from './components/CoinSection';
 import { QuickAction, QuickActions } from './components/QuickActions';
@@ -36,6 +36,8 @@ export interface DashboardScreenProps {
   header?: ReactNode;
   /** Rendered on the right of the title row (VeltriX 1.0: notifications bell). */
   titleRight?: ReactNode;
+  /** Phone (design v3): a full-width lime hero instead of the title row and the header; the lists follow on a black sheet. */
+  phoneHero?: ReactNode;
   /** Сколько популярных монет показать (по умолчанию 8). */
   popularCount?: number;
   /** Сколько лидеров роста и падения показать (по умолчанию 5). */
@@ -69,11 +71,13 @@ export default function DashboardScreen({
   onOpenCompare,
   header,
   titleRight,
+  phoneHero,
 }: DashboardScreenProps) {
   const source = dataSource ?? getDefaultSource();
   const data = useDashboardData(source, favoriteIds);
   const { width } = useWindowDimensions();
   const { desktop } = useLayout();
+  const sheet = phoneHero !== undefined && !desktop;
   // Website on a computer: a two-column board up to 1320 px next to the 236 px sidebar (rail below 1200 px).
   const boardWidth = Math.min(width - (width < 1200 ? 76 : 236) - H_PADDING * 2, DESKTOP_MAX_WIDTH);
   const statsWidth = Math.floor((boardWidth - dashboardSpacing.lg) * 0.58);
@@ -96,6 +100,9 @@ export default function DashboardScreen({
     { key: 'converter', label: 'Конвертер', icon: 'sync', onPress: onOpenConverter },
     { key: 'alerts', label: 'Оповещения', icon: 'notifications-active', onPress: onOpenAlerts },
   ];
+
+  // The round shortcuts live on the lime sheet of the header (design v3), when the header accepts them.
+  const hero = isValidElement<{ actions?: QuickAction[] }>(header) ? cloneElement(header, { actions }) : header;
 
   const staleNotes: string[] = [];
   if (data.globalStale && data.globalAt !== null) {
@@ -137,8 +144,8 @@ export default function DashboardScreen({
 
   return (
     <ScrollView
-      style={styles.screen}
-      contentContainerStyle={[styles.content, desktop ? undefined : readable, { paddingTop: paddingTop + dashboardSpacing.lg }]}
+      style={[styles.screen, sheet && styles.screenSheet]}
+      contentContainerStyle={sheet ? styles.contentSheet : [styles.content, desktop ? undefined : readable, { paddingTop: paddingTop + dashboardSpacing.lg }]}
       refreshControl={
         <RefreshControl
           refreshing={data.refreshing && data.status !== 'loading'}
@@ -149,7 +156,9 @@ export default function DashboardScreen({
         />
       }
     >
-      <View style={[styles.column, desktop && styles.columnDesk]}>
+      {sheet ? phoneHero : null}
+      <View style={[styles.column, desktop && styles.columnDesk, sheet && styles.blackSheet]}>
+        {sheet ? null : (
         <View style={styles.titleRow}>
           <View>
             <Text style={styles.brand}>
@@ -165,7 +174,8 @@ export default function DashboardScreen({
           </View>
           {titleRight ?? null}
         </View>
-        {desktop ? null : header ?? null}
+        )}
+        {desktop || sheet ? null : hero ?? null}
 
         {data.status === 'loading' ? (
           <View style={styles.centerBox}>
@@ -199,7 +209,7 @@ export default function DashboardScreen({
             {desktop ? (
               <>
                 <View style={styles.deskRow}>
-                  <View style={styles.deskHeader}>{header ?? null}</View>
+                  <View style={styles.deskHeader}>{hero ?? null}</View>
                   <View style={{ width: statsWidth, gap: dashboardSpacing.sm }}>
             <View style={styles.statsGrid}>
               <StatCard
@@ -224,7 +234,7 @@ export default function DashboardScreen({
               />
             </View>
 
-                    <QuickActions actions={actions} columns={4} containerWidth={statsWidth} />
+                    {hero === header ? <QuickActions actions={actions} columns={4} containerWidth={statsWidth} /> : null}
                   </View>
                 </View>
                 <View style={styles.deskRow}>
@@ -272,6 +282,40 @@ export default function DashboardScreen({
                   </View>
                 </View>
               </>
+            ) : sheet ? (
+              <>
+                <CoinSection
+                  title="Популярные монеты"
+                  subtitle="Крупнейшие по рыночной капитализации"
+                  coins={popular}
+                  onOpenCoin={onOpenCoin}
+                  actionLabel={onOpenMarket ? 'Весь рынок' : undefined}
+                  onAction={onOpenMarket}
+                  emptyText={coinsLoadedEmpty ? 'Сервис не вернул список монет.' : 'Нет данных. Потяните вниз, чтобы обновить.'}
+                  flat
+                />
+                {favoriteIds !== undefined ? (
+                  <CoinSection
+                    title="Избранное"
+                    coins={data.favorites}
+                    onOpenCoin={onOpenCoin}
+                    actionLabel={onOpenFavorites ? 'Все' : undefined}
+                    onAction={onOpenFavorites}
+                    emptyText={favoriteIds.length === 0 ? 'Пока нет избранных монет. Добавьте их на экране монеты.' : data.favoritesLoading ? 'Загружаем избранное…' : 'Нет данных по избранным монетам.'}
+                    flat
+                  />
+                ) : null}
+                <CoinSection title="Лидеры роста" subtitle="Среди топ-100 по капитализации, 24 ч" coins={gainers} onOpenCoin={onOpenCoin} emptyText={data.coinsAt === null ? NO_DATA : 'Среди загруженных монет нет растущих.'} flat />
+                <CoinSection title="Лидеры падения" subtitle="Среди топ-100 по капитализации, 24 ч" coins={losers} onOpenCoin={onOpenCoin} emptyText={data.coinsAt === null ? NO_DATA : 'Среди загруженных монет нет падающих.'} flat />
+                <View style={styles.statsGrid}>
+                  <StatCard label="КАПИТАЛИЗАЦИЯ РЫНКА" value={formatCompactUsd(data.global?.totalMarketCapUsd)} changePercent={data.global === null ? undefined : data.global.marketCapChange24hPercent} hint={data.global === null ? 'Нет данных' : undefined} width={statWidth} />
+                  <StatCard label="ОБЪЁМ ЗА 24 Ч" value={formatCompactUsd(data.global?.totalVolume24hUsd)} hint={data.global === null ? 'Нет данных' : 'Все торговые пары'} width={statWidth} />
+                  <StatCard label="ДОМИНИРОВАНИЕ BTC" value={formatPlainPercent(data.global?.btcDominancePercent)} hint={data.global === null ? 'Нет данных' : 'Доля в общей капитализации'} width={statColumns === 2 ? contentWidth : statWidth} />
+                </View>
+                <Text style={styles.updatedText}>
+                  {data.lastUpdatedAt === null ? 'Ещё не обновлялось' : `Обновлено ${formatTime(data.lastUpdatedAt)}`} · данные CoinGecko
+                </Text>
+              </>
             ) : (
               <>
             <View style={styles.statsGrid}>
@@ -297,7 +341,7 @@ export default function DashboardScreen({
               />
             </View>
 
-            <QuickActions actions={actions} columns={actionColumns} containerWidth={contentWidth} />
+            {hero === header ? <QuickActions actions={actions} columns={actionColumns} containerWidth={contentWidth} /> : null}
 
             {favoriteIds !== undefined ? (
               <CoinSection
@@ -351,6 +395,10 @@ export default function DashboardScreen({
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: dashboardColors.background },
+  screenSheet: { backgroundColor: '#000000' },
+  contentSheet: { paddingBottom: dashboardSpacing.xxl, backgroundColor: '#000000' },
+  // The black sheet rides over the bottom of the lime hero with a big radius (owner's reference).
+  blackSheet: { maxWidth: undefined, marginTop: -36, backgroundColor: '#000000', borderTopLeftRadius: 36, borderTopRightRadius: 36, paddingHorizontal: H_PADDING, paddingTop: dashboardSpacing.lg },
   content: { paddingHorizontal: H_PADDING, paddingBottom: dashboardSpacing.xxl, alignItems: 'center' },
   column: { width: '100%', maxWidth: MAX_CONTENT_WIDTH },
   columnDesk: { maxWidth: DESKTOP_MAX_WIDTH },

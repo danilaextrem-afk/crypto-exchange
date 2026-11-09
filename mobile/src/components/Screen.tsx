@@ -13,11 +13,11 @@ import { formatDateTime } from '../trading/format';
  * synthetic numbers can never be mistaken for market data. A second strip appears while CoinGecko
  * does not answer and the server shows its last saved copy (src/api/marketData.ts).
  */
-export function Screen({ children }: { children: ReactNode }) {
+export function Screen({ children, tint }: { children: ReactNode; /** Colour behind the status bar when the screen starts with a lime sheet. */ tint?: string }) {
   const { config } = useAuth();
   const freshness = useSyncExternalStore(subscribeMarketDataFreshness, getMarketDataFreshness);
   return (
-    <SafeAreaView edges={['top']} style={styles.root}>
+    <SafeAreaView edges={['top']} style={[styles.root, tint !== undefined && { backgroundColor: tint }]}>
       {config?.dataMode === 'simulated' ? (
         <View style={styles.simulated} accessibilityRole="alert">
           <Text style={[typography.label, styles.simulatedText]}>Симуляция · данные рынка не настоящие</Text>

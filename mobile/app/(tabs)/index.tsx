@@ -5,16 +5,36 @@ import { DashboardScreen } from '../../src/dashboard';
 import { useNotificationsBadge } from '../../src/notifications/NotificationsProvider';
 import { useFavorites } from '../../src/providers/FavoritesProvider';
 import { DemoSummaryCard } from '../../src/trading/DemoSummaryCard';
+import { HomeHero } from '../../src/dashboard/HomeHero';
+import { colors } from '../../src/theme';
 import { IconButton } from '../../src/ui/kit';
+import { useLayout } from '../../src/ui/layout';
 
 /** «Главная»: demo account summary + the stage 12 market dashboard. */
 export default function HomeRoute() {
   const router = useRouter();
   const { favoriteIds } = useFavorites();
   const { unreadCount } = useNotificationsBadge();
+  const { desktop } = useLayout();
   return (
-    <Screen>
+    <Screen tint={desktop ? undefined : colors.sheet}>
       <DashboardScreen
+        phoneHero={
+          <HomeHero
+            onOpenPortfolio={() => router.navigate('/portfolio')}
+            onOpenProfile={() => router.navigate('/profile')}
+            onOpenAssistant={() => router.push('/assistant')}
+            onOpenNotifications={() => router.push('/notifications')}
+            unread={unreadCount}
+            actions={[
+              { key: 'favorites', label: 'Избранное', icon: 'star-border', onPress: () => router.push('/favorites') },
+              { key: 'compare', label: 'Сравнение', icon: 'compare-arrows', onPress: () => router.push('/compare') },
+              { key: 'converter', label: 'Конвертер', icon: 'sync', onPress: () => router.push('/converter') },
+              { key: 'alerts', label: 'Оповещения', icon: 'notifications-active', onPress: () => router.push('/price-alerts') },
+              { key: 'trade', label: 'Новая сделка', icon: 'add', onPress: () => router.navigate('/trade') },
+            ]}
+          />
+        }
         topInset={0}
         favoriteIds={favoriteIds}
         header={<DemoSummaryCard onPress={() => router.navigate('/portfolio')} />}

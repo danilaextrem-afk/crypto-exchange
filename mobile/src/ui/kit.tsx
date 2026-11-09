@@ -112,7 +112,7 @@ export function Segmented<T extends string>({ options, value, onChange, accessib
             hitSlop={{ top: 2, bottom: 2 }}
             style={[styles.segment, active && styles.segmentActive]}
           >
-            <Text style={[typography.caption, styles.segmentText, { color: active ? colors.textPrimary : colors.textSecondary }]}>{option.label}</Text>
+            <Text style={[typography.caption, styles.segmentText, { color: active ? colors.onSheet : colors.textSecondary }]}>{option.label}</Text>
           </Pressable>
         );
       })}
@@ -346,7 +346,51 @@ export function Stat({ label, value, tone = 'default', align = 'left' }: { label
   );
 }
 
+/**
+ * Lime sheet (design v3): the soft-lime plate with black type that carries the main number of a
+ * screen — the balance, the price of the pair. Large radius, no border; one per screen.
+ */
+export function LimeSheet({ children, style }: { children: ReactNode; style?: StyleProp<ViewStyle> }) {
+  return <View style={[styles.limeSheet, style]}>{children}</View>;
+}
+
+/** Black sheet under a lime one: lists and forms sit on pure black with a big top radius. */
+export function BlackSheet({ children, style }: { children: ReactNode; style?: StyleProp<ViewStyle> }) {
+  return <View style={[styles.blackSheet, style]}>{children}</View>;
+}
+
+/** Black pill on a lime sheet: «PnL +901,50», «▲ 3,42%». */
+export function InkPill({ label, accessibilityLabel }: { label: string; accessibilityLabel?: string }) {
+  return (
+    <View style={styles.inkPill} accessibilityLabel={accessibilityLabel}>
+      <Text style={[typography.caption, numeric, styles.inkPillText]}>{label}</Text>
+    </View>
+  );
+}
+
+/** Round outlined button on a lime sheet, with a caption under it. */
+export function RoundAction({ icon, label, onPress }: { icon: keyof typeof MaterialIcons.glyphMap; label: string; onPress?: () => void }) {
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={onPress === undefined} onPress={onPress} style={({ pressed }) => [styles.roundAction, pressed && styles.roundPressed]}>
+      <View style={styles.roundCircle}>
+        <MaterialIcons name={icon} size={22} color={colors.onSheet} />
+      </View>
+      <Text style={[typography.caption, styles.roundLabel]} numberOfLines={1}>
+        {label}
+      </Text>
+    </Pressable>
+  );
+}
+
 const styles = StyleSheet.create({
+  limeSheet: { backgroundColor: colors.sheet, borderRadius: radius.xxl, padding: spacing.xl, gap: spacing.sm },
+  blackSheet: { backgroundColor: colors.blackSheet, borderRadius: radius.xxl, padding: spacing.lg, borderWidth: 1, borderColor: colors.hairline },
+  inkPill: { alignSelf: 'flex-start', backgroundColor: colors.onSheet, borderRadius: radius.pill, paddingHorizontal: spacing.md, paddingVertical: 5 },
+  inkPillText: { color: colors.sheet, fontWeight: '700' },
+  roundAction: { alignItems: 'center', gap: spacing.xs, flex: 1, minWidth: 0 },
+  roundPressed: { transform: [{ scale: 0.95 }] },
+  roundCircle: { width: 52, height: 52, borderRadius: 26, borderWidth: 1.5, borderColor: colors.onSheetLine, alignItems: 'center', justifyContent: 'center' },
+  roundLabel: { color: colors.onSheet, fontWeight: '600', fontSize: 12, letterSpacing: -0.2 },
   card: { backgroundColor: colors.surface, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.hairlineStrong, padding: spacing.lg, boxShadow: elevation.panel },
   cardAccent: { borderColor: colors.accentBorder, boxShadow: `${elevation.panel}, ${elevation.glowSoft}` },
   panel: { backgroundColor: colors.surface, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.hairlineStrong, boxShadow: elevation.panel, overflow: 'hidden' },
@@ -379,10 +423,11 @@ const styles = StyleSheet.create({
   dot: { width: 8, height: 8, borderRadius: 4 },
   freshness: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
   pill: { alignSelf: 'flex-start', borderRadius: radius.pill, paddingHorizontal: spacing.sm, paddingVertical: 3 },
-  segmented: { flexDirection: 'row', backgroundColor: colors.surfaceSunken, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.hairlineStrong, padding: 3 },
+  segmented: { flexDirection: 'row', backgroundColor: colors.blackSheet, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.hairlineStrong, padding: 4 },
   segment: { flex: 1, minHeight: 40, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.sm },
   // Selection is a raised neutral segment, as in iOS: lime stays the colour of the main action.
-  segmentActive: { backgroundColor: colors.surfaceHigh, borderWidth: 1, borderColor: colors.borderStrong, boxShadow: '0 1px 0 0 rgba(255, 255, 255, 0.06) inset, 0 4px 12px -4px rgba(0, 0, 0, 0.6)' },
+  // v3: the chosen value is a soft lime pill with black type (owner's reference).
+  segmentActive: { backgroundColor: colors.sheet, boxShadow: '0 4px 14px -6px rgba(210, 245, 160, 0.45)' },
   segmentText: { fontWeight: '700' },
   field: { marginBottom: spacing.lg },
   fieldLabel: { color: colors.textSecondary, marginBottom: spacing.sm },
@@ -390,10 +435,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     minHeight: sizes.inputHeight,
-    borderRadius: radius.md,
+    borderRadius: radius.lg,
     borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surfaceSunken,
+    borderColor: colors.hairlineStrong,
+    backgroundColor: colors.surfaceElevated,
     paddingHorizontal: spacing.lg,
     gap: spacing.sm,
   },

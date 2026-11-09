@@ -38,6 +38,9 @@ export const palette = {
   white: '#F4F6F2', // Ice White
   lime: '#C6FF00', // Neon Lime
   limePressed: '#ACDD00',
+  // «Lime Sheet» (v3, mobile): a soft lime plate under black type, as in the owner's reference.
+  limeSheet: '#D2F5A0',
+  limeSheetPressed: '#C2EA8A',
   mint: '#3BE0A1',
   coral: '#FF5F57',
   amber: '#FFB547',
@@ -79,6 +82,14 @@ export const colors = {
   infoMuted: 'rgba(127, 176, 255, 0.13)',
 
   overlay: 'rgba(4, 6, 6, 0.76)',
+
+  // Lime sheets (design v3): hero plates in soft lime with near-black type; black sheets below them.
+  sheet: palette.limeSheet,
+  sheetPressed: palette.limeSheetPressed,
+  onSheet: '#0A0D0A',
+  onSheetMuted: 'rgba(10, 13, 10, 0.62)',
+  onSheetLine: 'rgba(10, 13, 10, 0.85)',
+  blackSheet: '#000000',
 
   // Design system v2 («Obsidian Terminal»): glass, soft hairlines and the lime glow.
   surfaceGlass: 'rgba(23, 27, 27, 0.78)',

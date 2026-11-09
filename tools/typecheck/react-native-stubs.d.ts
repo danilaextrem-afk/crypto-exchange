@@ -20,6 +20,8 @@ declare module 'react' {
   export function useRef<T>(init: T): { current: T };
   export function useRef<T>(init: T | null): { current: T | null };
   export function useMemo<T>(fn: () => T, deps: readonly unknown[]): T;
+  export function isValidElement<P = unknown>(value: unknown): value is JSX.Element & { props: P };
+  export function cloneElement<P>(element: JSX.Element & { props: P }, props?: Partial<P>): JSX.Element;
   export interface Context<T> {
     Provider: (props: { value: T; children?: ReactNode }) => JSX.Element;
   }
