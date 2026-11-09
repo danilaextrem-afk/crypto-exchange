@@ -74,7 +74,7 @@ function fromModel(reply: Reply): void {
   assert.equal(reply.source, 'ai');
 }
 const digits = (t: string) => t.replace(/[\s  ,.]/g, '');
-const NO_DATA = /нет (данных|информации|доступа|сведений)|не располага|не (могу|имею|вижу|получаю|знаю|содерж)|недоступн|отсутству|no data|not available/i;
+const NO_DATA = /нет\s+(данных|информации|доступа|сведений|цен[ыа]?|котиров\p{L}*|истори\p{L}*)|не располага|не (могу|имею|вижу|получаю|знаю|содерж)|недоступн|отсутству|no data|not available/iu;
 
 before(async () => {
   if (!configured) return;
