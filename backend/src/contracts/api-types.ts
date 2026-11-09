@@ -148,6 +148,8 @@ export interface UserSettings {
   notifyOrderFills: boolean;
   /** Show new notifications as system notifications on the device (while the app runs). */
   deviceNotifications: boolean;
+  /** Phase 11: notify about sharp moves of the VeltriX pairs (server check every few minutes). */
+  notifyMarketMoves: boolean;
 }
 
 export interface SessionView {
@@ -590,6 +592,9 @@ export interface PriceAlertView {
   currency: string;
   condition: AlertCondition;
   targetPrice: string;
+  /** Phase 11: a «change by N %» alert — the percent and the price it was counted from (else null). */
+  changePercent: string | null;
+  basePrice: string | null;
   enabled: boolean;
   /** waiting = armed; triggered = fired, re-arms when the price moves 0.5% back. */
   status: 'waiting' | 'triggered';
@@ -608,7 +613,10 @@ export interface CreateAlertRequest {
   image?: string | null;
   currency?: string;
   condition: AlertCondition;
-  targetPrice: string;
+  /** Either targetPrice, or changePercent (Phase 11): the server takes the current price and sets the
+   *  target N % above (condition "above") or below ("below") it. */
+  targetPrice?: string;
+  changePercent?: string;
 }
 
 export interface UpdateAlertRequest {
@@ -944,4 +952,50 @@ export interface JournalStats {
   /** Orders with a fill / of them with notes. */
   entries: number;
   annotated: number;
+}
+
+// ---------------------------------------------------------------- Phase 11: market intelligence
+
+export interface MarketAnomaly {
+  kind: 'price_move' | 'volume_spike';
+  direction: 'up' | 'down' | null;
+  /** z-score of the move, or volume ÷ median volume. */
+  value: string;
+  text: string;
+}
+
+/** Figures of one VeltriX pair from Bybit data (raw exchange prices, no VeltriX spread); null = no data. */
+export interface PairIntelligence {
+  symbol: string;
+  lastPrice: string | null;
+  changePercent24h: string | null;
+  high24h: string | null;
+  low24h: string | null;
+  volume24h: string | null;
+  turnover24h: string | null;
+  /** Daily volatility (σ of hourly log returns × √24), %, over 24 h / 7 d. */
+  volatility24hPercent: string | null;
+  volatility7dPercent: string | null;
+  /** Where the last price is in the 24 h range, 0–100 %. */
+  rangePosition24hPercent: string | null;
+  move1hPercent: string | null;
+  /** The last closed hour's return in σ of the previous hours. */
+  moveZScore: string | null;
+  /** The last closed hour's volume ÷ median of the 24 before it. */
+  volumeRatio: string | null;
+  anomalies: MarketAnomaly[];
+  /** Closed 1 h candles used. */
+  candles: number;
+  tickerFetchedAt: number | null;
+  candlesFetchedAt: number | null;
+  /** true when any part is the last good copy after a failed refresh. */
+  stale: boolean;
+}
+
+/** GET /v1/market/intelligence */
+export interface MarketIntelligence {
+  source: 'bybit' | 'simulated';
+  priceBasis: 'exchange';
+  pairs: PairIntelligence[];
+  generatedAt: number;
 }

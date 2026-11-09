@@ -37,6 +37,8 @@ import type { WebSocketFactory } from './market-data/bybit-feed.ts';
 import { CoinGeckoGateway } from './market-data/coingecko-gateway.ts';
 import { MarketHub } from './market-data/market-hub.ts';
 import { NotificationsService } from './notifications/notifications-service.ts';
+import { loadIntelligence } from './market-data/intelligence.ts';
+import { MarketMoveWatcher } from './market-data/market-move-watcher.ts';
 import { JournalService } from './journal/journal-service.ts';
 import { PortfolioService } from './portfolio/portfolio-service.ts';
 import { WsApiServer } from './websocket/ws-api-server.ts';
@@ -156,6 +158,13 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
   const watchlist = new WatchlistService({ db, clock });
   const marketStats = new MarketStatsService({ http, restUrl: config.markets.restUrl, clock, logger: logger.child({ component: 'market-stats' }), source: config.markets.dataMode === 'simulated' ? 'simulated' : 'bybit' });
   const candles = new CandleService({ http, restUrl: config.markets.restUrl, clock, logger: logger.child({ component: 'candles' }), source: config.markets.dataMode === 'simulated' ? 'simulated' : 'bybit' });
+  const marketMoves = new MarketMoveWatcher({
+    db,
+    notifications,
+    clock,
+    logger: logger.child({ component: 'market-moves' }),
+    load: () => loadIntelligence(hub.symbols(), { source: config.markets.dataMode === 'simulated' ? 'simulated' : 'bybit', candles: (s) => candles.get(s, '1h'), ticker: (s) => marketStats.ticker(s) }, clock.now()),
+  });
   const alertMonitor = new AlertMonitor({ alerts, gateway, clock, logger: logger.child({ component: 'alerts' }), intervalMs: config.alerts.checkIntervalMs });
   const provider = deps.aiProvider !== undefined ? deps.aiProvider : createAiProvider(config.ai, http, clock);
   const ai = new AiService({
@@ -339,6 +348,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
       hub.start();
       wsApi.start();
       alertMonitor.start();
+      marketMoves.start();
       support.start();
       ai.start();
       audit.purge();
@@ -398,6 +408,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
       if (backupTimer !== null) clock.clearInterval(backupTimer);
       if (remoteTimer !== null) clock.clearInterval(remoteTimer);
       alertMonitor.stop();
+      marketMoves.stop();
       wsApi.stop();
       hub.stop();
       await new Promise<void>((resolve) => {

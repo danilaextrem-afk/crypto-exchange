@@ -331,7 +331,7 @@ CREATE INDEX demo_orders_open ON demo_orders(is_open, symbol) WHERE is_open = 1;
   },
   {
     version: 10,
-    name: 'Phase 11: trading journal (notes, tags, entry and exit reasons per DEMO order)',
+    name: 'Phase 11: trading journal; percent price alerts',
     sql: `
 CREATE TABLE trade_journal (
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -343,6 +343,10 @@ CREATE TABLE trade_journal (
   updated_at INTEGER NOT NULL,
   PRIMARY KEY (user_id, order_id)
 );
+-- «change by N %» alerts keep the percent and the price it was counted from (display only; the
+-- target_price is what the checker compares).
+ALTER TABLE price_alerts ADD COLUMN change_percent TEXT;
+ALTER TABLE price_alerts ADD COLUMN base_price TEXT;
 `,
   },
 ];

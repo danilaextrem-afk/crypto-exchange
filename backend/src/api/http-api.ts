@@ -13,7 +13,8 @@ import { AppError, ErrorCodes, isAppError } from '../common/errors.ts';
 import type { Logger } from '../common/logger.ts';
 import { clientIp } from '../common/net.ts';
 import { RateLimiter } from '../common/rate-limiter.ts';
-import { badRequest, BodyReader, cursorParam, intParam } from '../common/validate.ts';
+import { badRequest, BodyReader, cursorParam, intParam, plainDecimalFromNumber } from '../common/validate.ts';
+import { Decimal } from '../common/decimal.ts';
 import type { AppConfig } from '../config/config.ts';
 import type { AlertCondition, ApiErrorBody, TicketCategory, UserSettings } from '../contracts/api-types.ts';
 import type { DemoLedger } from '../demo-trading/demo-ledger.ts';
@@ -25,6 +26,7 @@ import type { MarketStatsService } from '../market-data/market-stats.ts';
 import type { CandleInterval } from '../contracts/api-types.ts';
 import type { NotificationsService } from '../notifications/notifications-service.ts';
 import type { PortfolioService } from '../portfolio/portfolio-service.ts';
+import { loadIntelligence } from '../market-data/intelligence.ts';
 import { JournalService, parseJournalUpdate } from '../journal/journal-service.ts';
 import { parsePlaceOco, parsePlaceOrder } from './order-request.ts';
 import { toBookView, toPublicConfig, toQuoteView, toStatusView } from './presenters.ts';
@@ -87,7 +89,7 @@ const COIN_ID_RE = /^[a-z0-9][a-z0-9-]{0,99}$/;
 const SYMBOL_PARAM_RE = /^[A-Z0-9]{4,20}$/;
 const EMAIL_FIELD = { max: 254, hint: 'email must be an e-mail address' } as const;
 const PASSWORD_FIELD = { min: 1, max: 128, trim: false } as const;
-const SETTING_NAMES: ReadonlyArray<keyof UserSettings> = ['hideBalances', 'confirmOrders', 'notifyOrderFills', 'deviceNotifications'];
+const SETTING_NAMES: ReadonlyArray<keyof UserSettings> = ['hideBalances', 'confirmOrders', 'notifyOrderFills', 'deviceNotifications', 'notifyMarketMoves'];
 const TICKET_CATEGORIES: readonly TicketCategory[] = ['account', 'trading', 'market_data', 'bug', 'other'];
 
 const BASE_HEADERS: Readonly<Record<string, string>> = {
@@ -132,8 +134,33 @@ function alertInput(reader: BodyReader): AlertInput {
     image: image ?? null,
     currency: reader.optionalString('currency', { max: 5, pattern: /^[a-z]{2,5}$/, hint: 'currency must be a CoinGecko vs_currency like "usd"' }) ?? 'usd',
     condition: reader.oneOf<AlertCondition>('condition', ['above', 'below']),
-    targetPrice: reader.decimal('targetPrice', { positive: true }),
+    targetPrice: reader.has('changePercent') ? Decimal.ZERO : reader.decimal('targetPrice', { positive: true }),
+    ...(reader.has('changePercent') ? { changePercent: reader.decimal('changePercent', { positive: true }) } : {}),
   };
+}
+
+/**
+ * Phase 11: a «change by N %» alert gets its target from the current CoinGecko price (the same source
+ * the checker uses): N % above it for "above", N % below for "below". No price → 503, nothing stored.
+ */
+async function withPercentTarget(input: AlertInput, gateway: CoinGeckoGateway): Promise<AlertInput> {
+  if (input.changePercent === undefined) return input;
+  if (input.changePercent.gt(Decimal.fromInt(1000)) || (input.condition === 'below' && input.changePercent.gte(Decimal.fromInt(100)))) {
+    throw badRequest('changePercent must be above 0 and below 100 for "below" (at most 1000 for "above")');
+  }
+  let price: Decimal | null = null;
+  try {
+    const { data } = await gateway.getJson('simple/price', new URLSearchParams({ ids: input.coinId, vs_currencies: input.currency, precision: 'full' }));
+    const value = (data as Record<string, Record<string, unknown>> | null)?.[input.coinId]?.[input.currency];
+    const text = typeof value === 'number' && value > 0 ? plainDecimalFromNumber(value) : null;
+    price = text === null ? null : Decimal.tryParse(text);
+  } catch {
+    price = null;
+  }
+  if (price === null || !price.isPositive()) throw new AppError(ErrorCodes.MARKET_DATA_UNAVAILABLE, 'Нет текущей цены монеты: оповещение в процентах сейчас не создать', 503, { coinId: input.coinId });
+  const move = price.percentOf(input.changePercent);
+  const target = (input.condition === 'above' ? price.add(move) : price.sub(move)).roundToScale(8, 'half-up');
+  return { ...input, targetPrice: target, basePrice: price };
 }
 
 /** Builds the request handler for node:http. No framework, no runtime dependencies. */
@@ -273,6 +300,16 @@ function symbolFilter(url: URL): string | null {
     { method: 'GET', pattern: /^\/v1\/config$/, auth: false, handler: () => ok(toPublicConfig(config, hub.pairs, features(), now())) },
 
     // ---------------------------------------------------------------- market data (public)
+    {
+      method: 'GET',
+      pattern: /^\/v1\/market\/intelligence$/,
+      auth: false,
+      handler: async () => {
+        const { candles, marketStats } = options;
+        if (candles === undefined || marketStats === undefined) throw new AppError(ErrorCodes.MARKET_DATA_UNAVAILABLE, 'Market statistics are not available on this server', 503);
+        return ok(await loadIntelligence(hub.symbols(), { source: config.markets.dataMode === 'simulated' ? 'simulated' : 'bybit', candles: (s) => candles.get(s, '1h'), ticker: (s) => marketStats.ticker(s) }, now()));
+      },
+    },
     { method: 'GET', pattern: /^\/v1\/market\/status$/, auth: false, handler: ({ url }) => ok(toStatusView(pairParam(url).market.getState(), config.market.staleAfterMs, now())) },
     {
       method: 'GET',
@@ -693,8 +730,10 @@ function symbolFilter(url: URL): string | null {
       auth: true,
       handler: async ({ auth, body }) => {
         const reader = await body();
-        const input = alertInput(reader);
+        const parsed = alertInput(reader);
+        if (reader.has('changePercent') && reader.has('targetPrice')) throw badRequest('give targetPrice or changePercent, not both');
         reader.finish();
+        const input = await withPercentTarget(parsed, gateway);
         return ok({ alert: alerts.create(auth.userId, input) }, 201);
       },
     },

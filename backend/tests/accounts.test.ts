@@ -84,7 +84,7 @@ describe('Accounts over HTTP', () => {
     assert.equal((await http(stack, '/v1/me')).status, 401);
     const me = await http(stack, '/v1/me', { headers: user.auth });
     assert.equal(me.body.data.user.email, user.email);
-    assert.deepEqual(me.body.data.settings, { hideBalances: false, confirmOrders: true, notifyOrderFills: true, deviceNotifications: true });
+    assert.deepEqual(me.body.data.settings, { hideBalances: false, confirmOrders: true, notifyOrderFills: true, deviceNotifications: true, notifyMarketMoves: false });
     const lower = await http(stack, '/v1/me', { headers: { authorization: `bearer ${user.token}` } });
     assert.equal(lower.status, 200, 'the scheme is case-insensitive');
     const forged = await http(stack, '/v1/me', { headers: { authorization: `Bearer ${user.token.slice(0, -1)}${user.token.endsWith('A') ? 'B' : 'A'}` } });
