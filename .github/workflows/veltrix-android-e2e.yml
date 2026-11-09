@@ -105,7 +105,7 @@ jobs:
             adb reverse tcp:8080 tcp:8080
             mkdir -p tools/android-e2e/shots
             sleep 20; adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS || true
-            adb shell monkey -p com.veltrix.app -c android.intent.category.LAUNCHER 1; sleep 40; adb exec-out screencap -p > tools/android-e2e/shots/00-first-launch.png
+            for i in 1 2 3; do adb shell am start -W -n com.veltrix.app/.MainActivity || true; sleep 30; adb shell dumpsys activity activities | grep -m1 -E "topResumedActivity|mResumedActivity" | grep -q com.veltrix.app && { echo "VeltriX is in front (attempt $i)"; break; }; echo "VeltriX is not in front yet (attempt $i)"; done; adb exec-out screencap -p > tools/android-e2e/shots/00-first-launch.png
             command -v maestro >/dev/null || { echo "::error::Maestro is not installed — the test did not run"; exit 1; }; cd tools/android-e2e && maestro test flow.yaml -e EMAIL=android.e2e.$(date +%s)@example.com --format junit --output report.xml --debug-output debug; echo $? > exit.txt; cd ../..
             adb exec-out screencap -p > tools/android-e2e/shots/99-last.png
             maestro hierarchy > tools/android-e2e/hierarchy.json 2>/dev/null || true; grep -oE '"(accessibilityText|text|resource-id)" *: *"[^"]+"' tools/android-e2e/hierarchy.json | sort | uniq | head -120 || true

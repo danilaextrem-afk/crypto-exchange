@@ -4,16 +4,20 @@
 # the LOCAL AI imitation (FAKE_AI=1) — its answers say so.
 appId: com.veltrix.app
 ---
-# The APK was just installed, so the app has no state yet; it is already open (first-launch photo).
-- launchApp:
-    stopApp: false
-# A system «isn't responding» dialog of the slow emulator, if one still appears, is not VeltriX: wait it out.
-- tapOn:
-    text: "Wait"
-    optional: true
-- extendedWaitUntil:
-    visible: "Создать аккаунт"
-    timeout: 120000
+# The APK was just installed, so the app has no state yet. On the slow software-GPU emulator the first
+# launch sometimes leaves the home screen in front: launch again (up to 3 times) until the welcome shows.
+- retry:
+    maxRetries: 2
+    commands:
+      - launchApp:
+          stopApp: false
+      # A system «isn't responding» dialog of the slow emulator is not VeltriX: wait it out.
+      - tapOn:
+          text: "Wait"
+          optional: true
+      - extendedWaitUntil:
+          visible: "Создать аккаунт"
+          timeout: 90000
 - takeScreenshot: shots/01-welcome
 - tapOn: "Создать аккаунт"
 - tapOn: "Почта"
