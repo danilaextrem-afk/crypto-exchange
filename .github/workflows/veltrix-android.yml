@@ -283,6 +283,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4   # caches the Gradle distribution and dependencies between runs
       - name: Install app dependencies
         run: npm ci --prefix mobile
       - name: Generate the native Android project
@@ -330,7 +331,10 @@ jobs:
       - name: Build release APK and AAB
         working-directory: mobile/android
         # Phones are arm64; x86_64 is only for the emulator test below.
-        run: ./gradlew --no-daemon -PreactNativeArchitectures=arm64-v8a,x86_64 assembleRelease bundleRelease
+        # The Gradle download from GitHub returned 504 twice on 9 Nov: retry instead of failing the build.
+        run: |
+          for i in 1 2 3 4; do ./gradlew --no-daemon -PreactNativeArchitectures=arm64-v8a,x86_64 assembleRelease bundleRelease && exit 0; echo "::warning::gradle attempt $i failed, retrying"; sleep $((i * 30)); done
+          exit 1
       - name: Inspect
         run: |
           cp mobile/android/app/build/outputs/apk/release/app-release.apk VeltriX.apk

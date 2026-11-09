@@ -73,7 +73,7 @@ export function Numpad({ onKey, onDone, target }: { onKey: (key: string) => void
           <Pressable
             key={key}
             accessibilityRole="button"
-            accessibilityLabel={key === 'back' ? 'Стереть' : key === ',' ? 'Запятая' : key}
+            accessibilityLabel={key === 'back' ? 'Стереть' : key === ',' ? 'Запятая' : `Цифра ${key}`}
             onPressIn={() => tapHaptic('light')}
             onPress={() => onKey(key)}
             style={({ pressed }) => [styles.key, pressed && styles.keyPressed]}

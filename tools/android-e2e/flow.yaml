@@ -1,0 +1,164 @@
+# VeltriX on a real Android build (release APK + cleartext to the local test server), Android 14
+# emulator set to 390 dp wide. Every screen is visited and photographed; trading goes through the
+# VeltriX numpad. The server is the real VeltriX backend on local Bybit/CoinGecko imitations, with
+# the LOCAL AI imitation (FAKE_AI=1) — its answers say so.
+appId: com.veltrix.app
+---
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible: "Создать аккаунт"
+    timeout: 60000
+- takeScreenshot: shots/01-welcome
+- tapOn: "Создать аккаунт"
+- tapOn: "Почта"
+- inputText: ${EMAIL}
+- tapOn: "Пароль"
+- inputText: "android-e2e-2026"
+- hideKeyboard
+- tapOn:
+    text: "Создать аккаунт"
+    index: 0
+- extendedWaitUntil:
+    visible: "Демо-счёт \\(USDT\\)"
+    timeout: 30000
+- extendedWaitUntil:
+    visible: "Популярные монеты"
+    timeout: 30000
+- takeScreenshot: shots/02-home
+
+# Market
+- tapOn: "Рынок"
+- extendedWaitUntil:
+    visible: "Bitcoin"
+    timeout: 30000
+- takeScreenshot: shots/03-market
+
+# Trade: market order typed on the VeltriX numpad
+- tapOn: "Торговля"
+- extendedWaitUntil:
+    visible: "LIVE"
+    timeout: 30000
+- takeScreenshot: shots/04-trade
+- tapOn: "По рынку"
+- tapOn: "Количество, BTC"
+- extendedWaitUntil:
+    visible: "Цифра 7"
+    timeout: 10000
+- tapOn: "Цифра 0"
+- tapOn: "Запятая"
+- tapOn: "Цифра 0"
+- tapOn: "Цифра 1"
+- tapOn: "Цифра 5"
+- tapOn: "Стереть"
+- assertVisible: "0,01"
+- takeScreenshot: shots/05-numpad
+- tapOn: "Готово, скрыть клавиатуру"
+- tapOn: "Купить BTC"
+- extendedWaitUntil:
+    visible: "DEMO: купить 0,01 BTC\\?"
+    timeout: 10000
+- takeScreenshot: shots/06-confirm
+- tapOn: "КУПИТЬ|Купить"
+- extendedWaitUntil:
+    visible: "Исполнена"
+    timeout: 20000
+- takeScreenshot: shots/07-filled
+
+# Limit order: the price is typed on the numpad too
+- scrollUntilVisible:
+    element: "Лимит"
+    direction: UP
+- tapOn: "Лимит"
+- tapOn: "Цена, USDT"
+- repeat:
+    times: 10
+    commands:
+      - tapOn: "Стереть"
+- tapOn: "Цифра 5"
+- tapOn: "Цифра 9"
+- tapOn: "Цифра 0"
+- tapOn: "Цифра 0"
+- tapOn: "Цифра 0"
+- assertVisible: "59000"
+- tapOn: "Количество, BTC"
+- tapOn: "Цифра 0"
+- tapOn: "Запятая"
+- tapOn: "Цифра 0"
+- tapOn: "Цифра 0"
+- tapOn: "Цифра 1"
+- tapOn: "Готово, скрыть клавиатуру"
+- tapOn: "Выставить: покупка BTC"
+- extendedWaitUntil:
+    visible: "Лимит 59 000 USDT.*"
+    timeout: 10000
+- tapOn: "КУПИТЬ|Купить"
+- extendedWaitUntil:
+    visible: "Заявка ждёт цену.*"
+    timeout: 20000
+- takeScreenshot: shots/08-limit-open
+- scrollUntilVisible:
+    element: "Отменить заявку: покупка.*"
+    direction: DOWN
+- tapOn: "Отменить заявку: покупка.*"
+- tapOn: "ОТМЕНИТЬ ЗАЯВКУ|Отменить заявку"
+- extendedWaitUntil:
+    visible: "Отменена.*"
+    timeout: 20000
+
+# Portfolio
+- tapOn: "Портфель"
+- extendedWaitUntil:
+    visible: "Стоимость демо-счёта.*"
+    timeout: 20000
+- takeScreenshot: shots/09-portfolio
+
+# Profile, history
+- tapOn: "Профиль"
+- extendedWaitUntil:
+    visible: "История операций"
+    timeout: 20000
+- takeScreenshot: shots/10-profile
+- tapOn: "История операций"
+- extendedWaitUntil:
+    visible: "Исполнена.*"
+    timeout: 20000
+- takeScreenshot: shots/11-history
+- back
+
+# AI Assistant (local imitation)
+- tapOn: "AI Assistant"
+- extendedWaitUntil:
+    visible: "Сообщение"
+    timeout: 20000
+- takeScreenshot: shots/12-assistant
+- tapOn: "Сообщение"
+- inputText: "Что такое спред?"
+- hideKeyboard
+- tapOn: "Отправить"
+- extendedWaitUntil:
+    visible: ".*локальной имитации.*"
+    timeout: 30000
+- takeScreenshot: shots/13-assistant-answer
+- back
+
+# AI Support
+- tapOn: "Поддержка"
+- extendedWaitUntil:
+    visible: "Справка"
+    timeout: 20000
+- takeScreenshot: shots/14-support
+- tapOn: "AI Support"
+- extendedWaitUntil:
+    visible: "Сообщение"
+    timeout: 20000
+- takeScreenshot: shots/15-support-chat
+- back
+
+# Session survives a restart of the app
+- stopApp
+- launchApp
+- extendedWaitUntil:
+    visible: "Демо-счёт \\(USDT\\)"
+    timeout: 60000
+- takeScreenshot: shots/16-after-restart
