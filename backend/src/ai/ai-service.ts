@@ -149,6 +149,13 @@ class ProviderHealth {
     return now < this.pausedUntil;
   }
 
+  /** For the status shown to people: paused, or the last provider call failed on the provider's side. */
+  troubled(now: number): boolean {
+    if (this.paused(now)) return true;
+    if (this.consecutiveFailures === 0) return false;
+    return this.lastFailureKind === 'timeout' || this.lastFailureKind === 'unavailable' || this.lastFailureKind === 'rate_limited' || this.lastFailureKind === 'auth';
+  }
+
   /** Until when the provider's free daily quota is known to be used up (no calls until then). */
   quotaUntil = 0;
 
@@ -270,7 +277,8 @@ export class AiService {
       support: { available, reason, helpCenter: true },
       provider: provider?.name ?? null,
       model: provider?.model ?? null,
-      degraded: configured && this.health.paused(clock.now()),
+      degraded: configured && this.health.troubled(clock.now()),
+      quotaExhausted: configured && clock.now() < this.health.quotaUntil,
       limits: {
         maxInputChars: config.maxInputChars,
         dailyRequests: config.userDailyRequests,

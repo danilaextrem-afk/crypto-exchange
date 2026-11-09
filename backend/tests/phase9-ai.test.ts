@@ -148,6 +148,10 @@ describe('Phase 9: free quota of the provider', () => {
     const second = await ask('support', 'Как сменить пароль?');
     assert.equal(second.body.data.fallbackReason, 'QUOTA_EXHAUSTED');
     assert.equal(mock.requests.length, calls, 'no provider call while the quota is used up');
+    // The status every client reads says it plainly (AI Support diagnostics shows it).
+    const status = (await http(stack, '/v1/ai/status', { headers: user.auth })).body.data;
+    assert.equal(status.quotaExhausted, true);
+    assert.equal(status.degraded, true);
   });
 });
 

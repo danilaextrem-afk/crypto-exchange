@@ -17,6 +17,8 @@ import type { ChatHero } from './ChatThread';
 import { ConversationsSheet } from './ConversationsSheet';
 import { Mono, TerminalStrip } from './terminal';
 import { useChat } from './useChat';
+import { aiCheck, marketCheck, serverCheck, ticketsCheck } from './diagnostics';
+import type { CheckResult, Outcome } from './diagnostics';
 import { readable, useLayout } from '../ui/layout';
 import { AiAside } from './AiAside';
 
@@ -343,6 +345,7 @@ function HelpCenter({
     <View>
       <TextField label="Поиск по справке" value={query} onChangeText={setQuery} placeholder="Например: комиссия, нет связи, пароль" returnKeyType="search" />
       {error !== null ? <Banner tone="error" title={error} /> : null}
+      {query === '' ? <Diagnostics onOpen={setArticleId} /> : null}
       {query === '' && common.length > 0 ? (
         <>
           <SectionLabel>Частые проблемы</SectionLabel>
@@ -377,6 +380,69 @@ function HelpCenter({
         </Pressable>
       ))}
     </View>
+  );
+}
+
+async function settle<T>(p: Promise<T>): Promise<Outcome<T>> {
+  try {
+    return { ok: true, value: await p };
+  } catch (error) {
+    return { ok: false, error };
+  }
+}
+
+const CHECK_TONE: Readonly<Record<CheckResult['tone'], { icon: keyof typeof MaterialIcons.glyphMap; color: string; label: string }>> = {
+  ok: { icon: 'check-circle', color: colors.positive, label: 'В порядке' },
+  warn: { icon: 'error-outline', color: colors.warning, label: 'Внимание' },
+  error: { icon: 'cancel', color: colors.negative, label: 'Проблема' },
+};
+
+/** «Проверить приложение»: the common problems checked on the real server, with the article for each. */
+function Diagnostics({ onOpen }: { onOpen: (id: string) => void }) {
+  const [running, setRunning] = useState(false);
+  const [results, setResults] = useState<CheckResult[] | null>(null);
+  const run = async () => {
+    setRunning(true);
+    const [me, quotes, ai, support] = await Promise.all([
+      settle(api.me()),
+      settle(api.quotes().then((r) => ({ total: r.quotes.length, live: r.quotes.filter((q) => q.quote !== null).length }))),
+      settle(api.aiStatus()),
+      settle(api.supportStatus()),
+    ]);
+    setResults([serverCheck(me), marketCheck(quotes), aiCheck(ai), ticketsCheck(support)]);
+    setRunning(false);
+  };
+  return (
+    <Card style={styles.diag}>
+      <View style={styles.diagHead}>
+        <MaterialIcons name="health-and-safety" size={20} color={colors.accent} />
+        <View style={styles.flex}>
+          <Text style={[typography.bodyStrong, styles.primary]}>Диагностика</Text>
+          <Text style={[typography.caption, styles.secondary]}>Проверим связь, вход, котировки, AI и обращения на сервере VeltriX.</Text>
+        </View>
+      </View>
+      {results?.map((r) => {
+        const t = CHECK_TONE[r.tone];
+        return (
+          <Pressable
+            key={r.id}
+            accessibilityRole={r.articleId !== undefined ? 'button' : 'text'}
+            accessibilityLabel={`${r.title}: ${t.label}. ${r.text}`}
+            disabled={r.articleId === undefined}
+            onPress={() => r.articleId !== undefined && onOpen(r.articleId)}
+            style={({ pressed }) => [styles.diagRow, pressed && styles.pressed]}
+          >
+            <MaterialIcons name={t.icon} size={18} color={t.color} />
+            <View style={styles.flex}>
+              <Text style={[typography.label, styles.primary]}>{r.title}</Text>
+              <Text style={[typography.caption, styles.secondary]}>{r.text}</Text>
+            </View>
+            {r.articleId !== undefined ? <MaterialIcons name="chevron-right" size={18} color={colors.textTertiary} /> : null}
+          </Pressable>
+        );
+      }) ?? null}
+      <Button label={running ? 'Проверяем…' : results === null ? 'Проверить приложение' : 'Проверить ещё раз'} variant="secondary" disabled={running} onPress={() => void run()} />
+    </Card>
   );
 }
 
@@ -530,6 +596,9 @@ function Tickets({ status, draft }: { status: SupportStatus; draft: TicketDraft 
 }
 
 const styles = StyleSheet.create({
+  diag: { gap: spacing.sm, marginTop: spacing.md },
+  diagHead: { flexDirection: 'row', gap: spacing.md, alignItems: 'flex-start' },
+  diagRow: { flexDirection: 'row', gap: spacing.sm, alignItems: 'flex-start', paddingVertical: spacing.xs, minHeight: 44 },
   desk: { flex: 1, flexDirection: 'row', gap: spacing.md, padding: spacing.md, width: '100%', maxWidth: 1480, alignSelf: 'center', minHeight: 0 },
   deskNav: { width: 240, gap: spacing.xs },
   deskNavItem: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, padding: spacing.md, borderRadius: radius.md, borderWidth: 1, borderColor: 'transparent' },

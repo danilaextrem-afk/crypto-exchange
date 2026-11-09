@@ -497,6 +497,14 @@ try {
     await page.getByRole('button', { name: 'Отправить' }).click();
     await text('Обращение передано в поддержку').waitFor({ timeout: 10_000 });
     await text('Получено поддержкой').waitFor();
+    // Diagnostics of common problems: real checks on the server, the AI line tells the model is down.
+    await page.getByRole('tab', { name: 'Справка' }).click();
+    await page.getByRole('button', { name: 'Проверить приложение' }).click();
+    await text('Сервер VeltriX отвечает, вход выполнен.').waitFor({ timeout: 10_000 });
+    await text('Обращения принимаются и сразу передаются сотруднику.').waitFor();
+    const aiLine = await page.getByLabel(/^AI Assistant и AI Support:/).first().getAttribute('aria-label');
+    if (aiLine === null || /В порядке/.test(aiLine)) throw new Error(`diagnostics call a down AI «ok»: ${aiLine}`);
+    await shot('35-support-diagnostics');
     await page.getByRole('button', { name: 'Назад' }).click();
   });
   await step('CoinGecko down: the app marks prices as a saved copy, and clears the mark when data is fresh again', async () => {

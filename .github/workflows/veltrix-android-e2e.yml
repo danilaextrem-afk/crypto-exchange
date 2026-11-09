@@ -71,10 +71,18 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      # The install script's download sometimes gets a 504 and the step still «passed» — then the test
+      # never ran («maestro: not found»). Download the release zip with retries and FAIL if it is missing.
       - name: Install Maestro
         run: |
-          curl -fsSL "https://get.maestro.mobile.dev" | bash
-          echo "$HOME/.maestro/bin" >> "$GITHUB_PATH"
+          set -euo pipefail
+          for i in 1 2 3 4 5; do
+            if curl -fsSL --retry 3 --retry-all-errors -o /tmp/maestro.zip "https://github.com/mobile-dev-inc/maestro/releases/latest/download/maestro.zip"; then break; fi
+            echo "Maestro download failed (attempt $i), retrying in 20 s"; sleep 20
+          done
+          unzip -q -o /tmp/maestro.zip -d "$HOME/.maestro-dist"
+          echo "$HOME/.maestro-dist/maestro/bin" >> "$GITHUB_PATH"
+          "$HOME/.maestro-dist/maestro/bin/maestro" --version
       - name: Every screen on Android 14 (390 dp)
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -98,7 +106,7 @@ jobs:
             mkdir -p tools/android-e2e/shots
             sleep 20; adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS || true
             adb shell monkey -p com.veltrix.app -c android.intent.category.LAUNCHER 1; sleep 40; adb exec-out screencap -p > tools/android-e2e/shots/00-first-launch.png
-            cd tools/android-e2e && maestro test flow.yaml -e EMAIL=android.e2e.$(date +%s)@example.com --format junit --output report.xml --debug-output debug; echo $? > exit.txt; cd ../..
+            command -v maestro >/dev/null || { echo "::error::Maestro is not installed — the test did not run"; exit 1; }; cd tools/android-e2e && maestro test flow.yaml -e EMAIL=android.e2e.$(date +%s)@example.com --format junit --output report.xml --debug-output debug; echo $? > exit.txt; cd ../..
             adb exec-out screencap -p > tools/android-e2e/shots/99-last.png
             adb logcat -d > tools/android-e2e/logcat.txt
             grep -B2 -A12 "FATAL EXCEPTION" tools/android-e2e/logcat.txt | head -60 || true

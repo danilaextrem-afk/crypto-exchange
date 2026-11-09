@@ -591,6 +591,8 @@ export interface AiStatus {
   model: string | null;
   /** true while the provider keeps failing: answers come from the help center until it recovers. */
   degraded: boolean;
+  /** The provider's FREE daily quota is used up: answers come from the help center until it renews. */
+  quotaExhausted: boolean;
   limits: { maxInputChars: number; dailyRequests: number; dailyTokens: number; usedRequests: number; usedTokens: number; requestsPerMinute: number };
 }
 
