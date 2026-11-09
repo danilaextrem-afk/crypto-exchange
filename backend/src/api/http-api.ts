@@ -218,18 +218,37 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
     return id;
   }
 
-  /** Operator endpoints: bearer OPS_TOKEN (constant-time compare). Without OPS_TOKEN they do not exist. */
-  function requireOps(req: IncomingMessage, ip: string): void {
-    const expected = config.ops.token;
-    if (expected === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
+  /**
+   * Operator endpoints (constant-time compares). Two roles (Phase 10):
+   *  - OPS_TOKEN: full access, including routes that spend money (the AI probe);
+   *  - OPS_READONLY_TOKEN: reading only (metrics, audit, health), meant for dashboards and alerting.
+   * Without any token the endpoints do not exist; a route that needs `write` does not exist either
+   * unless OPS_TOKEN is set. A read-only token on a `write` route is refused with 403.
+   */
+  function requireOps(req: IncomingMessage, ip: string, access: 'read' | 'write' = 'read'): void {
+    const fullToken = config.ops.token;
+    const readToken = config.ops.readOnlyToken;
+    if (fullToken === undefined && readToken === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
+    if (access === 'write' && fullToken === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
     throttleAuth(ip);
     const given = Buffer.from(bearer(req) ?? '', 'utf8');
-    const wanted = Buffer.from(expected, 'utf8');
-    if (given.length !== wanted.length || !timingSafeEqual(given, wanted)) {
+    const matches = (expected: string | undefined): boolean => {
+      if (expected === undefined) return false;
+      const wanted = Buffer.from(expected, 'utf8');
+      return given.length === wanted.length && timingSafeEqual(given, wanted);
+    };
+    // Both are always evaluated: the time does not show which token was close.
+    const isFull = matches(fullToken);
+    const isRead = matches(readToken);
+    if (!isFull && !isRead) {
       audit?.record('ops.denied', { ip });
       throw unauthorized();
     }
-    audit?.record('ops.access', { ip, details: { path: 'ops' } });
+    if (access === 'write' && !isFull) {
+      audit?.record('ops.denied', { ip, details: { reason: 'read_only_token' } });
+      throw new AppError(ErrorCodes.UNAUTHORIZED, 'This token is read-only', 403);
+    }
+    audit?.record('ops.access', { ip, details: { path: 'ops', role: isFull ? 'full' : 'read' } });
   }
 
   function idParam(params: readonly string[], prefix: string): string {
@@ -753,7 +772,7 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
       pattern: /^\/v1\/ops\/ai\/probe$/,
       auth: false,
       handler: async ({ req, ip }) => {
-        requireOps(req, ip);
+        requireOps(req, ip, 'write');
         return ok(await ai.probe());
       },
     },
@@ -816,9 +835,12 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
     };
   }
 
+  /** Phase 10: Strict-Transport-Security (browsers ignore it on plain http, so it is safe behind a TLS proxy). */
+  const hstsHeaders: Record<string, string> = config.api.hstsMaxAgeSeconds > 0 ? { 'strict-transport-security': `max-age=${config.api.hstsMaxAgeSeconds}` } : {};
+
   function send(res: ServerResponse, status: number, text: string, extra: Record<string, string>): void {
     if (res.headersSent) return;
-    res.writeHead(status, { ...BASE_HEADERS, ...extra, 'content-length': String(Buffer.byteLength(text)) });
+    res.writeHead(status, { ...BASE_HEADERS, ...hstsHeaders, ...extra, 'content-length': String(Buffer.byteLength(text)) });
     res.end(text);
   }
 

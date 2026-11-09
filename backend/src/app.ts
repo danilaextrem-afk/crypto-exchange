@@ -127,7 +127,10 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
 
   const hub = new MarketHub({ config, clock, logger, http, ...(deps.wsFactory ? { wsFactory: deps.wsFactory } : {}) });
   const notifications = new NotificationsService({ db, clock, ...ids });
-  const secrets = new ServerSecrets(db);
+  const secrets = new ServerSecrets(db, config.auth.serverSecret);
+  if (config.nodeEnv === 'production' && !secrets.external) {
+    logger.warn('SERVER_SECRET is not set: the key of the IP and e-mail-code hashes is stored in the database, so a copy of the database or of a backup contains it. Set SERVER_SECRET (see .env.example).');
+  }
   const audit = new AuditLog({ db, clock, secrets });
   const accountsLog = logger.child({ component: 'accounts' });
   const accounts = new AccountsService({
@@ -234,7 +237,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
   const httpLog = logger.child({ component: 'http-api' });
   const api = createHttpHandler({ config, clock, logger: httpLog, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist, candles, marketStats });
   // Phase 6: the website is served by the same server (one origin for site, API and WebSocket).
-  const site = config.api.webDistDir === '' ? null : new StaticSite(config.api.webDistDir);
+  const site = config.api.webDistDir === '' ? null : new StaticSite(config.api.webDistDir, config.api.hstsMaxAgeSeconds);
   const server = createServer(
     {
       requestTimeout: config.api.requestTimeoutMs,

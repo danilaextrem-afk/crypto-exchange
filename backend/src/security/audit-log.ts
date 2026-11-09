@@ -10,6 +10,7 @@ export type AuditEvent =
   | 'auth.login_locked'
   | 'auth.logout'
   | 'auth.logout_all'
+  | 'auth.session_aged_out'
   | 'auth.password_changed'
   | 'auth.email_code_sent'
   | 'auth.email_code_failed'

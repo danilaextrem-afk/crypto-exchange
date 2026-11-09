@@ -107,6 +107,8 @@ export interface ApiConfig {
   readonly corsAllowedOrigins: readonly string[];
   /** Phase 6: folder with the website build (expo export -p web); empty = the server serves no site. */
   readonly webDistDir: string;
+  /** Phase 10: Strict-Transport-Security max-age in seconds; 0 = the header is not sent. */
+  readonly hstsMaxAgeSeconds: number;
 }
 
 export interface AuthConfig {
@@ -120,10 +122,28 @@ export interface AuthConfig {
   readonly webCookieSecure: boolean;
   /** Register/login attempts per IP. */
   readonly rateLimit: { readonly capacity: number; readonly perMinute: number };
+  /** Failed logins in a row for one e-mail FROM ONE ADDRESS before that pair is locked (Phase 10). */
   readonly maxLoginFailures: number;
   readonly lockoutMs: number;
   /** New accounts per IP address in 24 h (sliding). Generous: mobile carriers share addresses. */
   readonly registrationsPerIpPerDay: number;
+  /**
+   * Phase 10. Hard limit on a session's age: a sliding session never lives longer than this, even if
+   * it is used every day. Optional so that older code and tests keep working; default 90 days.
+   */
+  readonly sessionMaxAgeMs?: number;
+  /**
+   * Phase 10. Failed logins for one e-mail from ANY addresses before the e-mail is locked for everybody.
+   * Much higher than `maxLoginFailures`, so one attacker can not lock somebody else's account.
+   * Default 10 x maxLoginFailures.
+   */
+  readonly maxLoginFailuresPerEmail?: number;
+  /**
+   * Phase 10. Secret kept OUTSIDE the database (SERVER_SECRET). It keys the hashes of IP addresses and
+   * e-mail codes. Without it a key stored in the database itself is used, and a copy of the database
+   * then contains everything needed to undo those hashes.
+   */
+  readonly serverSecret?: string | undefined;
 }
 
 export type EmailProviderName = 'none' | 'log' | 'outbox' | 'resend' | 'webhook';
@@ -146,9 +166,14 @@ export interface EmailConfig {
   readonly maxAttempts: number;
 }
 
-/** Operator access to monitoring (GET /v1/ops/ai). Without a token the endpoint does not exist. */
+/**
+ * Operator access to monitoring (/v1/ops/*). Without any token the endpoints do not exist.
+ * `token` may do everything (including the paid AI probe); `readOnlyToken` (Phase 10) may only read:
+ * dashboards and alerting get that one, so a leaked monitoring token can not spend money.
+ */
 export interface OpsConfig {
   readonly token: string | undefined;
+  readonly readOnlyToken?: string | undefined;
 }
 
 export interface WsConfig {
@@ -493,18 +518,29 @@ export function loadConfig(env: Env): AppConfig {
     orderRateLimit: { capacity: r.int('ORDER_RATE_LIMIT_BURST', 10, 1, 1_000), refillPerSec: r.int('ORDER_RATE_LIMIT_PER_SEC', 2, 1, 1_000) },
     corsAllowedOrigins,
     webDistDir: r.str('WEB_DIST_DIR', ''),
+    // 180 days in production (browsers ignore the header on plain http, so it is harmless behind a proxy).
+    hstsMaxAgeSeconds: r.int('HSTS_MAX_AGE_SECONDS', production ? 15_552_000 : 0, 0, 63_072_000),
   };
   const scryptCost = r.int('PASSWORD_SCRYPT_COST', 15, 10, 20);
   if (production && scryptCost < 15) r.problems.push('PASSWORD_SCRYPT_COST must be at least 15 when NODE_ENV=production');
   if (production && !r.bool('WEB_COOKIE_SECURE', true)) r.problems.push('WEB_COOKIE_SECURE=false is for http development only, not for NODE_ENV=production');
+  const sessionTtlMs = r.int('SESSION_TTL_DAYS', 30, 1, 365) * 86_400_000;
+  const sessionMaxAgeMs = r.int('SESSION_MAX_AGE_DAYS', 90, 1, 3_650) * 86_400_000;
+  if (sessionMaxAgeMs < sessionTtlMs) r.problems.push('SESSION_MAX_AGE_DAYS must not be smaller than SESSION_TTL_DAYS');
+  const maxLoginFailures = r.int('LOGIN_MAX_FAILURES', 5, 1, 100);
+  const serverSecret = r.optionalStr('SERVER_SECRET');
+  if (serverSecret !== undefined && !/^[^\s]{32,256}$/.test(serverSecret)) r.problems.push('SERVER_SECRET must be 32-256 characters without spaces (for example: openssl rand -base64 48)');
   const auth: AuthConfig = {
     scryptCost,
-    sessionTtlMs: r.int('SESSION_TTL_DAYS', 30, 1, 365) * 86_400_000,
+    sessionTtlMs,
+    sessionMaxAgeMs,
     webCookieSecure: r.bool('WEB_COOKIE_SECURE', true),
     rateLimit: { capacity: r.int('AUTH_RATE_LIMIT_BURST', 10, 1, 10_000), perMinute: r.int('AUTH_RATE_LIMIT_PER_MIN', 10, 1, 10_000) },
-    maxLoginFailures: r.int('LOGIN_MAX_FAILURES', 5, 1, 100),
+    maxLoginFailures,
+    maxLoginFailuresPerEmail: r.int('LOGIN_MAX_FAILURES_PER_EMAIL', maxLoginFailures * 10, 1, 10_000),
     lockoutMs: r.int('LOGIN_LOCKOUT_MS', 900_000, 1_000, 86_400_000),
     registrationsPerIpPerDay: r.int('REGISTRATIONS_PER_IP_PER_DAY', 20, 1, 100_000),
+    serverSecret,
   };
 
   // ---- WebSocket API
@@ -616,7 +652,10 @@ export function loadConfig(env: Env): AppConfig {
 
   const opsToken = r.optionalStr('OPS_TOKEN');
   if (opsToken !== undefined && !/^[A-Za-z0-9_-]{32,256}$/.test(opsToken)) r.problems.push('OPS_TOKEN must be 32-256 characters: letters, digits, "-" or "_"');
-  const ops: OpsConfig = { token: opsToken };
+  const opsReadOnlyToken = r.optionalStr('OPS_READONLY_TOKEN');
+  if (opsReadOnlyToken !== undefined && !/^[A-Za-z0-9_-]{32,256}$/.test(opsReadOnlyToken)) r.problems.push('OPS_READONLY_TOKEN must be 32-256 characters: letters, digits, "-" or "_"');
+  if (opsReadOnlyToken !== undefined && opsReadOnlyToken === opsToken) r.problems.push('OPS_READONLY_TOKEN must differ from OPS_TOKEN (otherwise it is not read-only)');
+  const ops: OpsConfig = { token: opsToken, readOnlyToken: opsReadOnlyToken };
 
   const port = r.int('PORT', 8080, 0, 65_535);
   const host = r.str('HOST', '127.0.0.1', /^[A-Za-z0-9.:-]{1,253}$/);
@@ -674,6 +713,10 @@ export function toSafeSummary(config: AppConfig): Record<string, unknown> {
     aiCostTracked: config.ai.priceInputPerMTok !== null && config.ai.priceOutputPerMTok !== null,
     aiDailyCostLimitUsd: config.ai.dailyCostLimitUsd,
     opsEndpoint: config.ops.token !== undefined,
+    opsReadOnlyEndpoint: config.ops.readOnlyToken !== undefined,
+    serverSecretConfigured: config.auth.serverSecret !== undefined,
+    hstsMaxAgeSeconds: config.api.hstsMaxAgeSeconds,
+    sessionMaxAgeDays: Math.round((config.auth.sessionMaxAgeMs ?? 0) / 86_400_000),
     trustProxy: config.trustProxy,
     corsAllowedOrigins: config.api.corsAllowedOrigins,
     wsAllowedOrigins: config.ws.allowedOrigins,
