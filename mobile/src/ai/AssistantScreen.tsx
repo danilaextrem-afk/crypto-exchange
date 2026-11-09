@@ -18,7 +18,7 @@ import type { StripTone } from './terminal';
 import { useChat } from './useChat';
 import type { Chat } from './useChat';
 import { readable, useLayout } from '../ui/layout';
-import { AiAside, MarketContextPanel } from './AiAside';
+import { AiAside, AiOrb, MarketContextPanel } from './AiAside';
 
 const HERO: ChatHero = {
   tone: 'accent',
@@ -68,6 +68,9 @@ export function AssistantScreen({ onBack, onOpenSupport, onOpenArticle, draft }:
         {status.data !== null ? (
           <>
             <TerminalStrip tone="idle" cells={['Не подключён', 'Assistant']} />
+            <View style={styles.orb}>
+              <AiOrb />
+            </View>
             <EmptyState
               title="AI Assistant пока не подключён"
               message="Ассистент работает через AI-провайдера на сервере VeltriX, а на этом сервере он ещё не включён. Рынок, торговля и портфель работают как обычно; ответы на вопросы о приложении есть в справке."
@@ -144,6 +147,7 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   actions: { flexDirection: 'row', gap: 4 },
   content: { padding: spacing.lg, gap: spacing.md },
+  orb: { alignItems: 'center', marginTop: spacing.xl },
   desk: { flex: 1, flexDirection: 'row', gap: spacing.md, padding: spacing.md, width: '100%', maxWidth: 1480, alignSelf: 'center', minHeight: 0 },
   deskChat: { flex: 1, minWidth: 0 },
 });
