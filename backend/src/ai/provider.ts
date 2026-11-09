@@ -117,12 +117,19 @@ async function send(http: OutboundHttp, url: string, headers: Record<string, str
  * OpenAI-style: insufficient_quota) — not a short overload. Marked so the user is told plainly.
  */
 export function isDailyQuota(status: number, text: string): boolean {
-  return status === 429 && /per day|\bTPD\b|\bRPD\b|daily|insufficient_quota|quota/i.test(text);
+  return status === 429 && /per day|\(TPD\)|\(RPD\)|insufficient_quota/i.test(text);
+}
+
+/** Which provider limit a 429 hit (Groq names it in brackets: TPM, RPM, TPD, RPD). Safe to log: no user data. */
+export function limitScope(text: string): string | null {
+  const m = /\((TPM|RPM|TPD|RPD|ASH|ASD)\)/.exec(text);
+  return m?.[1] ?? (/insufficient_quota/i.test(text) ? 'insufficient_quota' : null);
 }
 
 function failure(response: OutboundResponse, requestIdHeader: string, now: number): AiProviderError {
   const kind = classifyStatus(response.status);
-  return new AiProviderError(kind, `AI provider error (HTTP ${response.status})`, {
+  const scope = response.status === 429 ? limitScope(response.text) : null;
+  return new AiProviderError(kind, `AI provider error (HTTP ${response.status}${scope !== null ? `, limit ${scope}` : ''})`, {
     status: response.status,
     providerType: isDailyQuota(response.status, response.text) ? 'daily_quota' : providerErrorType(response.text),
     retryAfterMs: retryAfter(response.headers, now),

@@ -13,7 +13,7 @@ import { after, before, describe, it } from 'node:test';
 import { buildAssistantContext, candleSummary, topicsOf } from '../src/ai/assistant-context.ts';
 import type { ContextSources } from '../src/ai/assistant-context.ts';
 import { classifySupportText } from '../src/ai/support-classifier.ts';
-import { isDailyQuota } from '../src/ai/provider.ts';
+import { isDailyQuota, limitScope } from '../src/ai/provider.ts';
 import { FakeBybitServer } from '../src/dev/fake-bybit-server.ts';
 import type { Stack, TestUser } from './e2e-support.ts';
 import { http, jsonPost, register, startStack, waitLive } from './e2e-support.ts';
@@ -132,6 +132,12 @@ describe('Phase 9: free quota of the provider', () => {
     assert.equal(isDailyQuota(429, '{"error":{"message":"Rate limit reached for model on tokens per day (TPD): Limit 200000"}}'), true);
     assert.equal(isDailyQuota(429, '{"error":{"message":"Rate limit reached on requests per minute (RPM)"}}'), false);
     assert.equal(isDailyQuota(503, 'per day'), false);
+    // Groq's per-minute message mentions an upgrade, not a day: it is NOT the daily quota.
+    const tpm = '{"error":{"message":"Rate limit reached for model `openai/gpt-oss-120b` in organization `org_x` service tier `on_demand` on tokens per minute (TPM): Limit 8000, Used 7600, Requested 900. Please try again in 3.7s. Need more tokens? Upgrade to Dev Tier today","type":"tokens","code":"rate_limit_exceeded"}}';
+    assert.equal(isDailyQuota(429, tpm), false);
+    assert.equal(limitScope(tpm), 'TPM');
+    assert.equal(limitScope('on tokens per day (TPD): Limit 200000'), 'TPD');
+    assert.equal(isDailyQuota(429, '{"error":{"code":"insufficient_quota"}}'), true);
     mock.queue({ status: 429, body: { error: { message: 'Rate limit reached for model `openai/gpt-oss-120b` on tokens per day (TPD): Limit 200000, Used 199990', type: 'tokens', code: 'rate_limit_exceeded' } }, headers: { 'retry-after': '600' } });
     const first = await ask('assistant', 'Что такое ликвидность?');
     assert.equal(first.status, 201);
