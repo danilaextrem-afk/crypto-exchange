@@ -30,6 +30,7 @@ import SettingsRoute from '../../mobile/app/settings';
 import AssistantRoute from '../../mobile/app/assistant';
 import CompareRoute from '../../mobile/app/compare';
 import SupportRoute from '../../mobile/app/support';
+import AboutRoute from '../../mobile/app/about';
 
 const ReactDOM = (globalThis as unknown as { ReactDOM: { createRoot(el: Element): { render(node: unknown): void } } }).ReactDOM;
 
@@ -54,6 +55,7 @@ const ROUTES: RouteTable = {
   assistant: AssistantRoute,
   compare: CompareRoute,
   support: SupportRoute,
+  about: AboutRoute,
 };
 
 function NotificationBanner() {

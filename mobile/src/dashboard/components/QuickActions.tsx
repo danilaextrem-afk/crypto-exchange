@@ -1,3 +1,4 @@
+import { elevation } from '../../theme';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
@@ -64,6 +65,8 @@ const styles = StyleSheet.create({
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: dashboardSpacing.sm },
   item: {
     backgroundColor: dashboardColors.surface,
+    // Design system v2: light on graphite — a hairline on top and a soft shadow below.
+    boxShadow: elevation.panel,
     borderColor: dashboardColors.border,
     borderWidth: 1,
     borderRadius: dashboardRadius.lg,

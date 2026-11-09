@@ -1,3 +1,4 @@
+import { elevation } from '../../theme';
 import { ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
@@ -61,6 +62,8 @@ export function CoinSection({
 const styles = StyleSheet.create({
   card: {
     backgroundColor: dashboardColors.surface,
+    // Design system v2: light on graphite — a hairline on top and a soft shadow below.
+    boxShadow: elevation.panel,
     borderColor: dashboardColors.border,
     borderWidth: 1,
     borderRadius: dashboardRadius.lg,

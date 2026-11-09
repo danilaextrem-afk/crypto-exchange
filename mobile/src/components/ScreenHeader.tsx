@@ -1,8 +1,13 @@
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { ReactNode } from 'react';
+import { usePathname } from 'expo-router';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { colors, radius, sizes, spacing, typography } from '../theme';
+import { useLayout } from '../ui/layout';
+
+/** Pages that are in the desktop sidebar: on a computer they need no back button. */
+const SIDEBAR_PAGES = new Set(['/history', '/assistant', '/support', '/settings', '/about']);
 
 interface ScreenHeaderProps {
   title: string;
@@ -14,9 +19,12 @@ interface ScreenHeaderProps {
 }
 
 export function ScreenHeader({ title, subtitle, onBack, right }: ScreenHeaderProps) {
+  const { desktop } = useLayout();
+  const path = usePathname();
+  const showBack = onBack !== undefined && !(desktop && SIDEBAR_PAGES.has(path));
   return (
-    <View style={styles.container}>
-      {onBack ? (
+    <View style={[styles.container, desktop && styles.containerDesk]}>
+      {showBack ? (
         <Pressable accessibilityRole="button" accessibilityLabel="Назад" onPress={onBack} hitSlop={8} style={({ pressed }) => [styles.back, pressed && styles.pressed]}>
           <MaterialIcons name="arrow-back" size={22} color={colors.textPrimary} />
         </Pressable>
@@ -51,6 +59,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  containerDesk: { paddingHorizontal: spacing.xl, paddingTop: spacing.lg },
   pressed: { backgroundColor: colors.surfaceElevated },
   texts: { flex: 1 },
   subtitle: { marginTop: spacing.xxs, color: colors.textSecondary },

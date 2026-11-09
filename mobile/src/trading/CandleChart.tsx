@@ -6,10 +6,10 @@ import type { CandleInterval, MarketCandles } from '../api/contracts';
 import { describeError } from '../api/client';
 import { api } from '../api/runtime';
 import { colors, numeric, radius, spacing, typography } from '../theme';
-import { Pill, Segmented } from '../ui/kit';
+import { Chip, Pill, Segmented } from '../ui/kit';
 import { tapHaptic } from '../ui/motion';
 import type { CandleBox, ChartView } from './candleModel';
-import { boxAtX, candleChangePercent, candleTime, clampView, DEFAULT_VIEW, intervalLabel, layoutCandles, panView, priceDigits, rangeChangePercent, zoomView } from './candleModel';
+import { boxAtX, candleChangePercent, candleTime, clampView, DEFAULT_VIEW, INDICATORS, indicatorSegments, intervalLabel, layoutCandles, movingAverage, panView, PRICE_SHARE, priceDigits, rangeChangePercent, zoomView } from './candleModel';
 import { formatAge, formatDecimal } from './format';
 import { useNow, useRemote } from './hooks';
 
@@ -46,6 +46,8 @@ const CROSSHAIR = 'rgba(244, 246, 242, 0.45)';
 /** Volume sits under the candles at a third of their strength: readable, never competing with price. */
 const VOLUME_UP = 'rgba(59, 224, 161, 0.34)';
 const VOLUME_DOWN = 'rgba(255, 95, 87, 0.34)';
+/** Indicator colours: amber / violet / cyan — never the mint/coral of price direction. */
+const INDICATOR_COLOR: Record<string, string> = { ma7: colors.indicatorA, ma25: colors.indicatorB, ema20: colors.indicatorC };
 
 /**
  * Candlestick chart of the pair on the trading screen, Bybit-style: OHLC readout, price axis on the
@@ -61,8 +63,9 @@ export interface OrderLine {
   readonly side: 'BUY' | 'SELL';
 }
 
-export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT }: { symbol: string; orderLines?: readonly OrderLine[]; height?: number }) {
+export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, terminal = false }: { symbol: string; orderLines?: readonly OrderLine[]; height?: number; /** Desktop terminal: intervals and indicators in a toolbar above the chart. */ terminal?: boolean }) {
   const [interval, setPeriod] = useState<CandleInterval>('1h');
+  const [indicatorsOn, setIndicatorsOn] = useState<Record<string, boolean>>({ ma7: true, ma25: true, ema20: false });
   const remote = useRemote<MarketCandles>(() => api.candles(symbol, interval), [symbol, interval]);
   const now = useNow();
   const [width, setWidth] = useState(0);
@@ -80,6 +83,12 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT }: 
   const plotWidth = Math.max(0, width - AXIS_WIDTH);
   const total = data?.candles.length ?? 0;
   const layout = useMemo(() => (data === null ? null : layoutCandles(data.candles, plotWidth, height, view)), [data, plotWidth, view, height]);
+  // Indicators are computed on the whole series (history before the visible window counts), drawn on the visible part.
+  const indicatorValues = useMemo(() => (data === null ? {} : Object.fromEntries(INDICATORS.map((i) => [i.id, movingAverage(data.candles, i.period, i.kind)]))), [data]);
+  const indicatorLines = useMemo(
+    () => (layout === null ? [] : INDICATORS.filter((i) => indicatorsOn[i.id]).map((i) => ({ id: i.id, segments: indicatorSegments(layout, indicatorValues[i.id] ?? [], height * PRICE_SHARE) }))),
+    [layout, indicatorValues, indicatorsOn, height],
+  );
 
   // Gestures, Bybit-style but interruptible: drag = scroll history, pinch = zoom, hold = crosshair.
   // Handlers read the latest values through a ref, so the responder is created once.
@@ -156,6 +165,32 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT }: 
   const latestCandle = layout?.latest ?? null;
   const lastRising = latestCandle === null ? true : Number(latestCandle.close) >= Number(latestCandle.open);
   const age = data === null ? null : formatAge(Math.max(0, now - data.fetchedAt));
+  const focusIndex = active?.index ?? (data === null ? -1 : data.candles.length - 1);
+  const toggle = (id: string) => setIndicatorsOn((on) => ({ ...on, [id]: !on[id] }));
+  const indicatorBar = (
+    <View style={styles.indicators} accessibilityLabel="Индикаторы">
+      {INDICATORS.map((i) => {
+        const value = indicatorValues[i.id]?.[focusIndex] ?? null;
+        return (
+          <Chip
+            key={i.id}
+            label={indicatorsOn[i.id] && value !== null ? `${i.label} ${fmt(value)}` : i.label}
+            selected={indicatorsOn[i.id] === true}
+            dot={INDICATOR_COLOR[i.id]}
+            onPress={() => toggle(i.id)}
+            accessibilityLabel={`${i.label}: ${indicatorsOn[i.id] ? 'показан, нажмите чтобы скрыть' : 'скрыт, нажмите чтобы показать'}`}
+          />
+        );
+      })}
+    </View>
+  );
+  const intervalBar = (
+    <View style={styles.intervals} accessibilityRole="tablist" accessibilityLabel="Период свечи">
+      {INTERVALS.map((option) => (
+        <Chip key={option.value} label={option.label} selected={interval === option.value} onPress={() => setPeriod(option.value)} accessibilityLabel={`Период ${option.label}`} />
+      ))}
+    </View>
+  );
 
   const summary =
     focus === null
@@ -164,6 +199,15 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT }: 
 
   return (
     <View style={styles.wrap}>
+      {terminal ? (
+        <View style={styles.toolbar}>
+          {intervalBar}
+          <View style={styles.flex} />
+          <ToolButton label="−" hint="Отдалить график" onPress={() => zoom(1 / 1.4)} small />
+          <ToolButton label="+" hint="Приблизить график" onPress={() => zoom(1.4)} small />
+          {scrolledBack ? <ToolButton label="К последним →" hint="Вернуться к последним свечам" onPress={() => setView((v) => ({ ...v, offset: 0 }))} wide small /> : null}
+        </View>
+      ) : null}
       <View style={styles.readout} accessible accessibilityLabel={summary}>
         <Text style={[typography.mono, styles.time]}>{focus === null ? '—' : active !== null ? candleTime(active.candle.openTime, interval) : `${intervalLabel(interval)} · ${shownCandles.length} св.`}</Text>
         {focus !== null ? (
@@ -181,6 +225,7 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT }: 
           </View>
         ) : null}
       </View>
+      {indicatorBar}
 
       <View style={[styles.chart, { height }]} onLayout={(e) => setWidth(e.nativeEvent.layout.width)} {...responder.panHandlers} accessibilityRole="image" accessibilityHint="Проведите, чтобы листать историю; сведите или разведите пальцы для масштаба; удерживайте, чтобы увидеть цены свечи">
         {layout === null ? (
@@ -215,6 +260,20 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT }: 
                 </View>
               );
             })}
+            {indicatorLines.map((line) =>
+              line.segments.map((seg, i) => {
+                const dx = seg.x2 - seg.x1;
+                const dy = seg.y2 - seg.y1;
+                const length = Math.hypot(dx, dy);
+                return (
+                  <View
+                    key={`${line.id}-${i}`}
+                    pointerEvents="none"
+                    style={[styles.abs, { left: (seg.x1 + seg.x2) / 2 - length / 2, top: (seg.y1 + seg.y2) / 2 - 0.75, width: length, height: 1.5, backgroundColor: INDICATOR_COLOR[line.id], transform: [{ rotate: `${Math.atan2(dy, dx)}rad` }] }]}
+                  />
+                );
+              }),
+            )}
             {layout.lastY !== null && latestCandle !== null && layout.lastY >= 0 && layout.lastY <= height * 0.82 ? (
               <View pointerEvents="none" style={[styles.gridRow, { top: layout.lastY }]}>
                 <View style={[styles.lastLine, { width: plotWidth, borderColor: lastRising ? colors.positive : colors.negative }]} />
@@ -259,16 +318,20 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT }: 
         )}
       </View>
 
-      <View style={styles.footer}>
-        <Segmented options={INTERVALS} value={interval} onChange={setPeriod} accessibilityLabel="Период свечи" />
-      </View>
-      {/* Gestures have button alternatives (HIG: don't make a gesture the only way). */}
-      <View style={styles.tools}>
-        <ToolButton label="−" hint="Отдалить график" onPress={() => zoom(1 / 1.4)} />
-        <ToolButton label="+" hint="Приблизить график" onPress={() => zoom(1.4)} />
-        <View style={styles.flex} />
-        {scrolledBack ? <ToolButton label="К последним →" hint="Вернуться к последним свечам" onPress={() => setView((v) => ({ ...v, offset: 0 }))} wide /> : null}
-      </View>
+      {terminal ? null : (
+        <>
+          <View style={styles.footer}>
+            <Segmented options={INTERVALS} value={interval} onChange={setPeriod} accessibilityLabel="Период свечи" />
+          </View>
+          {/* Gestures have button alternatives (HIG: don't make a gesture the only way). */}
+          <View style={styles.tools}>
+            <ToolButton label="−" hint="Отдалить график" onPress={() => zoom(1 / 1.4)} />
+            <ToolButton label="+" hint="Приблизить график" onPress={() => zoom(1.4)} />
+            <View style={styles.flex} />
+            {scrolledBack ? <ToolButton label="К последним →" hint="Вернуться к последним свечам" onPress={() => setView((v) => ({ ...v, offset: 0 }))} wide /> : null}
+          </View>
+        </>
+      )}
       {data !== null ? (
         <View style={styles.source}>
           <Text style={[typography.caption, styles.muted, styles.flex]}>
@@ -281,9 +344,9 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT }: 
   );
 }
 
-function ToolButton({ label, hint, onPress, wide = false }: { label: string; hint: string; onPress: () => void; wide?: boolean }) {
+function ToolButton({ label, hint, onPress, wide = false, small = false }: { label: string; hint: string; onPress: () => void; wide?: boolean; small?: boolean }) {
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={hint} onPress={onPress} style={({ pressed }) => [styles.tool, wide && styles.toolWide, pressed && styles.toolPressed]}>
+    <Pressable accessibilityRole="button" accessibilityLabel={hint} onPress={onPress} hitSlop={small ? 6 : undefined} style={({ pressed }) => [styles.tool, small && styles.toolSmall, wide && styles.toolWide, pressed && styles.toolPressed]}>
       <Text style={[typography.bodyStrong, styles.toolText]}>{label}</Text>
     </Pressable>
   );
@@ -326,6 +389,10 @@ const styles = StyleSheet.create({
   tools: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   tool: { minWidth: 44, minHeight: 44, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, alignItems: 'center', justifyContent: 'center' },
   toolWide: { paddingHorizontal: spacing.md },
+  toolSmall: { minWidth: 32, minHeight: 32, borderRadius: radius.pill, borderColor: colors.hairlineStrong },
+  toolbar: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, flexWrap: 'wrap' },
+  intervals: { flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap' },
+  indicators: { flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap' },
   toolPressed: { backgroundColor: colors.surfaceHigh, transform: [{ scale: 0.97 }] },
   toolText: { color: colors.textPrimary },
   source: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },

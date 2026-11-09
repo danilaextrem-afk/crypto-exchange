@@ -7,13 +7,13 @@ import { api } from '../api/runtime';
 import { useAuth, useSettings } from '../auth/AuthProvider';
 import { Button, DemoBadge, ErrorState, LoadingState } from '../components';
 import { colors, numeric, radius, spacing, typography } from '../theme';
-import { Amount, Banner, Card, Freshness, KeyValue, Pill, SectionLabel, Segmented, TextField } from '../ui/kit';
+import { Amount, Banner, Card, Chip, Freshness, KeyValue, Panel, Pill, SectionLabel, Segmented, Tabs, TextField } from '../ui/kit';
 import { checkPriceInput, checkQuantityInput, estimateNotional, formatAge, formatAsset, formatDateTime, formatDecimal, formatUsdt, limitReserve } from './format';
 import { STATUS_LABEL } from './orderLabels';
 import { MarketStatsRow } from './MarketStatsRow';
 import { OpenOrdersCard } from './OpenOrdersCard';
-import { OrderBookPanel } from './OrderBookScreen';
-import { TERMINAL_WIDTH, useLayout } from '../ui/layout';
+import { TerminalBook } from './OrderBookScreen';
+import { useLayout } from '../ui/layout';
 import { coinForPair } from '../utils/assetLinks';
 import { feedLabel, useLiveQuote, useNow, useRemote } from './hooks';
 import { CandleChart } from './CandleChart';
@@ -124,7 +124,8 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
   const recent = useRemote(() => api.orders({ limit: 5 }), []);
   const [side, setSide] = useState<OrderSide>('BUY');
   // Desktop terminal (website on a computer): market on the left, order panel on the right.
-  const { desktop } = useLayout();
+  const { desktop, width } = useLayout();
+  const [ordersTab, setOrdersTab] = useState<'open' | 'recent'>('open');
   const [orderType, setOrderType] = useState<OrderType>('MARKET');
   const [limitText, setLimitText] = useState('');
   const openOrders = useRemote(() => (symbol === null ? Promise.resolve({ items: [], nextCursor: null }) : api.openOrders(symbol)), [symbol]);
@@ -234,10 +235,336 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
   if (config === null) return <LoadingState message="Загружаем торговые пары…" />;
   if (pairs.length === 0) return <ErrorState title="Нет торговых пар" message="Сервер не вернул ни одной пары." />;
 
+  const quoteAsset = pair?.quoteAsset ?? 'USDT';
+  const baseAsset = pair?.baseAsset ?? '';
+  const setPercent = (share: number) => {
+    // A share of what is available: the quote balance at the current price for a buy, the coin for a sell.
+    if (pair === null) return;
+    const step = Number(pair.quantityStep);
+    const decimals = (pair.quantityStep.split('.')[1] ?? '').replace(/0+$/, '').length;
+    const px = Number(effectivePrice ?? price ?? '0');
+    const available = side === 'BUY' ? (px > 0 ? Number(balance(pair.quoteAsset)) / px / (1 + Number(fee) / 100) : 0) : Number(balance(pair.baseAsset));
+    const raw = Math.floor((available * share) / step) * step;
+    setQuantity(raw > 0 ? raw.toFixed(decimals) : '0');
+    setResult(null);
+  };
+
+  const pairPicker = (
+    <Segmented options={pairs.map((p) => ({ value: p.symbol, label: `${p.baseAsset}/${p.quoteAsset}` }))} value={symbol ?? ''} onChange={(next) => { setSymbol(next); setResult(null); setSendError(null); }} accessibilityLabel="Торговая пара" />
+  );
+
+  const links = (
+    <View style={styles.links}>
+      {onOpenCoin !== undefined && coinId !== null ? (
+        <Pressable accessibilityRole="button" accessibilityLabel="Открыть страницу монеты" onPress={() => onOpenCoin(coinId)} hitSlop={8}>
+          <Text style={[typography.label, { color: colors.accent }]}>О монете →</Text>
+        </Pressable>
+      ) : null}
+      {desktop ? null : (
+        <Pressable accessibilityRole="button" accessibilityLabel="Открыть стакан" onPress={() => symbol !== null && onOpenBook(symbol)} hitSlop={8}>
+          <Text style={[typography.label, { color: colors.accent }]}>Стакан →</Text>
+        </Pressable>
+      )}
+    </View>
+  );
+
+  const quoteCard = (
+    <Card style={styles.quoteCard} accent={live}>
+      <View style={styles.between}>
+        <Freshness state={feed.dot} label={feed.label} />
+        {links}
+      </View>
+      <View style={[styles.prices, !live && styles.dimmed]}>
+        <View style={styles.flex}>
+          <Text style={[typography.label, styles.muted]}>Покупка</Text>
+          <TickAmount text={formatDecimal(quoteState.quote?.ask, 2, 2)} direction={live ? askTick : null} />
+        </View>
+        <View style={styles.flex}>
+          <Text style={[typography.label, styles.muted]}>Продажа</Text>
+          <TickAmount text={formatDecimal(quoteState.quote?.bid, 2, 2)} direction={live ? bidTick : null} />
+        </View>
+      </View>
+      {quoteState.quote !== null ? (
+        <Text style={[typography.caption, styles.muted]}>
+          Bybit: {formatDecimal(quoteState.quote.source.ask, 2, 2)} / {formatDecimal(quoteState.quote.source.bid, 2, 2)} · спред VeltriX {formatDecimal(quoteState.quote.spread.askPercent, 3)}% · {ageText}
+        </Text>
+      ) : null}
+      {pair !== null ? <MarketStatsRow symbol={pair.symbol} baseAsset={pair.baseAsset} /> : null}
+      {!live && quoteState.quote !== null ? <Text style={[typography.caption, { color: colors.warning }]}>Цены выше — последние полученные, торговля приостановлена до восстановления данных.</Text> : null}
+    </Card>
+  );
+
+  // Desktop: one dense bar instead of the quote card — pair, prices, 24h statistics, live state.
+  const pairBar = (
+    <Panel style={styles.pairBar} glow={live}>
+      <View style={styles.pairBarRow}>
+        <View style={styles.pairPick}>{pairPicker}</View>
+        <View style={[styles.barPrices, !live && styles.dimmed]}>
+          <View>
+            <Text style={[typography.micro, styles.muted]}>Покупка</Text>
+            <TickAmount text={formatDecimal(quoteState.quote?.ask, 2, 2)} direction={live ? askTick : null} />
+          </View>
+          <View>
+            <Text style={[typography.micro, styles.muted]}>Продажа</Text>
+            <TickAmount text={formatDecimal(quoteState.quote?.bid, 2, 2)} direction={live ? bidTick : null} />
+          </View>
+        </View>
+        <View style={styles.barStats}>{pair !== null ? <MarketStatsRow symbol={pair.symbol} baseAsset={pair.baseAsset} /> : null}</View>
+        <View style={styles.barRight}>
+          <Freshness state={feed.dot} label={feed.label} />
+          {links}
+        </View>
+      </View>
+      <Text style={[typography.caption, styles.muted]} numberOfLines={1}>
+        {quoteState.quote !== null ? `Bybit ${formatDecimal(quoteState.quote.source.ask, 2, 2)} / ${formatDecimal(quoteState.quote.source.bid, 2, 2)} · спред VeltriX ${formatDecimal(quoteState.quote.spread.askPercent, 3)}% · ${ageText}` : 'Ждём котировку…'}
+        {!live && quoteState.quote !== null ? ' · торговля приостановлена до восстановления данных' : ''}
+      </Text>
+    </Panel>
+  );
+
+  const chart = symbol !== null ? <CandleChart symbol={symbol} orderLines={orderLines} height={desktop ? 430 : 240} terminal={desktop} /> : null;
+
+  const balancesBlock =
+    account.error !== null && account.data === null ? (
+      <Banner tone="error" title="Баланс не загружен" message={describeError(account.error)} action={{ label: 'Повторить', onPress: () => void account.reload() }} />
+    ) : (
+      <>
+        <View style={styles.balances}>
+          <KeyValue label={`Доступно ${quoteAsset}`} value={settings.hideBalances ? '••••' : formatDecimal(balance(quoteAsset), 2, 2)} />
+          <KeyValue label={`Доступно ${baseAsset}`} value={settings.hideBalances ? '••••' : formatDecimal(balance(baseAsset), 8)} />
+        </View>
+        {pair !== null && !settings.hideBalances && (lockedOf(pair.quoteAsset) !== '0' || lockedOf(pair.baseAsset) !== '0') ? (
+          <Text style={[typography.caption, numeric, styles.muted]}>
+            В резерве заявок: {[lockedOf(pair.quoteAsset) !== '0' ? `${formatDecimal(lockedOf(pair.quoteAsset), 4, 2)} ${pair.quoteAsset}` : null, lockedOf(pair.baseAsset) !== '0' ? `${formatDecimal(lockedOf(pair.baseAsset), 8)} ${pair.baseAsset}` : null].filter(Boolean).join(' · ')}
+          </Text>
+        ) : null}
+      </>
+    );
+
+  const sideToggle = (
+    <View style={styles.sideToggle} accessibilityRole="tablist" accessibilityLabel="Направление">
+      {(['BUY', 'SELL'] as const).map((value) => {
+        const active = side === value;
+        const buy = value === 'BUY';
+        return (
+          <Pressable
+            key={value}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: active }}
+            onPress={() => setSide(value)}
+            style={[styles.sideButton, active && (buy ? styles.sideBuy : styles.sideSell)]}
+          >
+            <Text style={[typography.bodyStrong, { color: active ? (buy ? colors.positive : colors.negative) : colors.textSecondary }]}>{buy ? 'Купить' : 'Продать'}</Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+
+  const orderForm = (
+    <>
+      {sideToggle}
+      <View style={styles.typeRow}>
+        <Segmented
+          options={[{ value: 'MARKET', label: 'По рынку' }, { value: 'LIMIT', label: 'Лимит' }]}
+          value={orderType}
+          onChange={(next) => {
+            setOrderType(next as OrderType);
+            setResult(null);
+            // Start a limit from the current price of this side: the most common edit is a small step from it.
+            if (next === 'LIMIT' && limitText === '' && price !== null) setLimitText(price);
+          }}
+          accessibilityLabel="Тип заявки"
+        />
+      </View>
+      {limit ? (
+        <View style={styles.formTop}>
+          <TextField
+            label={`Цена, ${quoteAsset}`}
+            value={limitText}
+            onChangeText={(text) => {
+              setLimitText(text);
+              setResult(null);
+            }}
+            keyboardType="decimal-pad"
+            placeholder={price ?? '0'}
+            error={touched && priceCheck !== null && !priceCheck.ok ? priceCheck.message : null}
+            hint={`${side === 'BUY' ? 'Купится по этой цене или ниже' : 'Продастся по этой цене или выше'} · сейчас ${formatDecimal(price, 2, 2)}`}
+          />
+          {price !== null ? (
+            <Pressable accessibilityRole="button" accessibilityLabel="Подставить текущую цену" onPress={() => setLimitText(price)} hitSlop={8} style={styles.allButton}>
+              <Text style={[typography.label, { color: colors.accent }]}>Сейчас</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
+      <View style={styles.formTop}>
+        <TextField
+          label={`Количество, ${baseAsset}`}
+          value={quantity}
+          onChangeText={(text) => {
+            setQuantity(text);
+            setResult(null);
+          }}
+          keyboardType="decimal-pad"
+          placeholder={pair === null ? '0' : formatDecimal(pair.minQuantity)}
+          error={touched && check !== null && !check.ok ? check.message : null}
+          hint={
+            pair === null
+              ? undefined
+              : `Шаг ${formatDecimal(pair.quantityStep)} · минимум ${formatDecimal(pair.minQuantity)} · комиссия ${formatDecimal(fee, 4)}%${reserve !== null ? ` · резерв ${side === 'BUY' ? `${formatDecimal(reserve, 4, 2)} ${pair.quoteAsset}` : `${formatDecimal(reserve)} ${pair.baseAsset}`}` : ''}`
+          }
+        />
+        {side === 'SELL' && pair !== null && balance(pair.baseAsset) !== '0' ? (
+          <Pressable accessibilityRole="button" accessibilityLabel="Продать всё" onPress={() => setQuantity(balance(pair.baseAsset))} hitSlop={8} style={styles.allButton}>
+            <Text style={[typography.label, { color: colors.accent }]}>Всё</Text>
+          </Pressable>
+        ) : null}
+      </View>
+      <View style={styles.percents} accessibilityLabel="Доля доступного баланса">
+        {[0.25, 0.5, 0.75, 1].map((share) => (
+          <Chip key={share} label={`${share * 100}%`} onPress={() => setPercent(share)} accessibilityLabel={`${share * 100}% доступного ${side === 'BUY' ? quoteAsset : baseAsset}`} />
+        ))}
+      </View>
+      <View style={styles.summary}>
+        <Text style={[typography.caption, styles.muted]}>Сумма ≈</Text>
+        <Text style={[typography.bodyStrong, numeric, styles.text]}>{estimate !== null ? `${formatDecimal(estimate, 2, 2)} ${quoteAsset}` : '—'}</Text>
+      </View>
+      <Button
+        label={pending !== null && sendError !== null ? 'Повторить отправку' : `${limit ? 'Выставить: ' : ''}${side === 'BUY' ? (limit ? 'покупка' : 'Купить') : limit ? 'продажа' : 'Продать'} ${baseAsset}`}
+        onPress={pending !== null && sendError !== null ? () => void submit(pending) : onPress}
+        loading={sending}
+        disabled={!live && pending === null}
+        accessibilityHint="Демо-заявка, реальные деньги не используются"
+      />
+      {!live ? <Text style={[typography.caption, styles.notice]}>Кнопка доступна, когда котировка LIVE: заявки по устаревшим ценам не принимаются.</Text> : null}
+      {sendError !== null ? (
+        <View style={styles.gap}>
+          <Banner
+            tone="error"
+            title="Заявка не отправлена"
+            message={sendError}
+            action={onExplainError !== undefined ? { label: 'Что это значит?', onPress: () => onExplainError(`Что значит ошибка при демо-заявке: «${sendError}»?`) } : undefined}
+          />
+        </View>
+      ) : null}
+      {result !== null ? (
+        <Card style={styles.result} accent={result.status !== 'REJECTED'}>
+          <View style={styles.between}>
+            <Text style={[typography.heading, styles.text]}>{STATUS_LABEL[result.status]}</Text>
+            <DemoBadge />
+          </View>
+          {result.status === 'REJECTED' ? (
+            <>
+              <Text style={[typography.body, { color: colors.negative }]}>{REJECT_LABEL[result.rejectReason ?? ''] ?? 'Заявка отклонена'}. Баланс не изменился.</Text>
+              {onExplainError !== undefined ? (
+                <Text
+                  accessibilityRole="link"
+                  onPress={() => onExplainError(`Почему отклонена демо-заявка: «${REJECT_LABEL[result.rejectReason ?? ''] ?? 'Заявка отклонена'}»?`)}
+                  style={[typography.bodyStrong, { color: colors.accent }]}
+                >
+                  Что это значит?
+                </Text>
+              ) : null}
+            </>
+          ) : result.open && result.filledQuantity === '0' ? (
+            <Text style={[typography.body, styles.muted]}>
+              Заявка ждёт цену {formatDecimal(result.limitPrice, 2, 2)} {result.quoteAsset}. Зарезервировано {result.lockedAsset === result.quoteAsset ? `${formatDecimal(result.lockedAmount, 4, 2)} ${result.quoteAsset}` : formatAsset(result.lockedAmount, result.lockedAsset)}; при отмене резерв вернётся.
+            </Text>
+          ) : (
+            <>
+              <View style={styles.balances}>
+                <KeyValue label="Исполнено" value={formatAsset(result.filledQuantity, result.baseAsset)} />
+                <KeyValue label="Средняя цена" value={formatDecimal(result.averagePrice, 2, 2)} />
+              </View>
+              <View style={styles.balances}>
+                <KeyValue label="Сумма" value={formatUsdt(result.notional)} />
+                <KeyValue label="Комиссия" value={formatUsdt(result.fee, 4)} tone="muted" />
+              </View>
+              {result.type === 'LIMIT' && result.open ? <Text style={[typography.caption, { color: colors.warning }]}>Остаток {formatAsset(result.remainingQuantity, result.baseAsset)} ждёт цену {formatDecimal(result.limitPrice, 2, 2)}.</Text> : null}
+              {result.type === 'MARKET' && result.status === 'PARTIALLY_FILLED' ? <Text style={[typography.caption, { color: colors.warning }]}>Часть не исполнена ({formatAsset(result.remainingQuantity, result.baseAsset)}): не хватило объёма стакана в пределах допустимого проскальзывания. Остаток отменён.</Text> : null}
+              <Text style={[typography.caption, styles.muted]}>Издержки спреда: {formatUsdt(result.spreadCost, 4)} · исполнено по {result.fills.length} уровн. стакана</Text>
+            </>
+          )}
+        </Card>
+      ) : null}
+    </>
+  );
+
+  const historyLink = (
+    <Pressable accessibilityRole="button" onPress={onOpenHistory} hitSlop={8}>
+      <Text style={[typography.label, { color: colors.accent }]}>Вся история →</Text>
+    </Pressable>
+  );
+  const recentList =
+    recent.data === null ? (
+      recent.error !== null ? <Banner tone="error" title="История не загружена" message={describeError(recent.error)} action={{ label: 'Повторить', onPress: () => void recent.reload() }} /> : <LoadingState message="Загружаем заявки…" />
+    ) : recent.data.items.length === 0 ? (
+      <Text style={[typography.body, styles.muted]}>Заявок пока нет. Первая сделка займёт пару секунд.</Text>
+    ) : (
+      <View>{recent.data.items.map((order) => <OrderSummary key={order.orderId} order={order} />)}</View>
+    );
+  const footnote = (
+    <Text style={[typography.caption, styles.footnote]}>
+      Цены VeltriX — цены стакана Bybit со спредом: покупка дороже, продажа дешевле, округление в пользу VeltriX. Только DEMO: реальные деньги не используются.
+    </Text>
+  );
+
+  if (desktop) {
+    // Desktop terminal: pair bar on top; chart | order book & trades | order panel; orders under the chart.
+    const wide = width >= 1280;
+    const book = symbol !== null ? (
+      <Panel style={wide ? styles.bookCol : styles.bookBelow}>
+        <TerminalBook symbol={symbol} rows={wide ? 11 : 8} />
+      </Panel>
+    ) : null;
+    return (
+      <ScrollView contentContainerStyle={styles.terminal} refreshControl={<RefreshControl tintColor={colors.accent} refreshing={account.refreshing} onRefresh={() => void Promise.all([account.reload(), recent.reload()])} />}>
+        {pairBar}
+        <View style={styles.terminalRow}>
+          <View style={styles.mainCol}>
+            <Panel>{chart}</Panel>
+            {wide ? null : book}
+            <Panel padded={false}>
+              <View style={styles.ordersHead}>
+                <Tabs
+                  options={[
+                    { value: 'open', label: 'Открытые заявки', count: pairOpenOrders.length },
+                    { value: 'recent', label: 'Последние заявки' },
+                  ]}
+                  value={ordersTab}
+                  onChange={(v) => setOrdersTab(v as 'open' | 'recent')}
+                  accessibilityLabel="Заявки"
+                />
+                <View style={styles.flex} />
+                {historyLink}
+              </View>
+              <View style={styles.ordersBody}>
+                {ordersTab === 'open' ? (
+                  pairOpenOrders.length > 0 ? <OpenOrdersCard orders={pairOpenOrders} onCancel={cancelOrder} confirm={settings.confirmOrders} /> : <Text style={[typography.body, styles.muted]}>Открытых лимитных заявок по {pair === null ? 'паре' : `${pair.baseAsset}/${pair.quoteAsset}`} нет.</Text>
+                ) : (
+                  recentList
+                )}
+              </View>
+            </Panel>
+          </View>
+          {wide ? book : null}
+          <View style={styles.formCol}>
+            <Panel title="Демо-счёт" right={<DemoBadge />}>
+              {balancesBlock}
+            </Panel>
+            <Panel title="Новая заявка">{orderForm}</Panel>
+            {footnote}
+          </View>
+        </View>
+      </ScrollView>
+    );
+  }
+
   return (
     <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView
-        contentContainerStyle={[styles.content, desktop && styles.contentWide]}
+        contentContainerStyle={styles.content}
         keyboardShouldPersistTaps="handled"
         refreshControl={<RefreshControl tintColor={colors.accent} refreshing={account.refreshing} onRefresh={() => void Promise.all([account.reload(), recent.reload()])} />}
       >
@@ -247,188 +574,15 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
           </Text>
           <DemoBadge />
         </View>
-        <Segmented options={pairs.map((p) => ({ value: p.symbol, label: `${p.baseAsset}/${p.quoteAsset}` }))} value={symbol ?? ''} onChange={(next) => { setSymbol(next); setResult(null); setSendError(null); }} accessibilityLabel="Торговая пара" />
-
-        <View style={desktop ? styles.columns : undefined}>
-        <View style={desktop ? styles.leftCol : undefined}>
-        <Card style={styles.quoteCard} accent={live}>
-          <View style={styles.between}>
-            <Freshness state={feed.dot} label={feed.label} />
-            <View style={styles.links}>
-              {onOpenCoin !== undefined && coinId !== null ? (
-                <Pressable accessibilityRole="button" accessibilityLabel="Открыть страницу монеты" onPress={() => onOpenCoin(coinId)} hitSlop={8}>
-                  <Text style={[typography.label, { color: colors.accent }]}>О монете →</Text>
-                </Pressable>
-              ) : null}
-              <Pressable accessibilityRole="button" accessibilityLabel="Открыть стакан" onPress={() => symbol !== null && onOpenBook(symbol)} hitSlop={8}>
-                <Text style={[typography.label, { color: colors.accent }]}>Стакан →</Text>
-              </Pressable>
-            </View>
-          </View>
-          <View style={[styles.prices, !live && styles.dimmed]}>
-            <View style={styles.flex}>
-              <Text style={[typography.label, styles.muted]}>Покупка</Text>
-              <TickAmount text={formatDecimal(quoteState.quote?.ask, 2, 2)} direction={live ? askTick : null} />
-            </View>
-            <View style={styles.flex}>
-              <Text style={[typography.label, styles.muted]}>Продажа</Text>
-              <TickAmount text={formatDecimal(quoteState.quote?.bid, 2, 2)} direction={live ? bidTick : null} />
-            </View>
-          </View>
-          {quoteState.quote !== null ? (
-            <Text style={[typography.caption, styles.muted]}>
-              Bybit: {formatDecimal(quoteState.quote.source.ask, 2, 2)} / {formatDecimal(quoteState.quote.source.bid, 2, 2)} · спред VeltriX {formatDecimal(quoteState.quote.spread.askPercent, 3)}% · {ageText}
-            </Text>
-          ) : null}
-          {pair !== null ? <MarketStatsRow symbol={pair.symbol} baseAsset={pair.baseAsset} /> : null}
-          {!live && quoteState.quote !== null ? <Text style={[typography.caption, { color: colors.warning }]}>Цены выше — последние полученные, торговля приостановлена до восстановления данных.</Text> : null}
-        </Card>
-
-        {symbol !== null ? (
-          <Card style={styles.chartCard}>
-            <CandleChart symbol={symbol} orderLines={orderLines} height={desktop ? 420 : 240} />
-          </Card>
-        ) : null}
-        {desktop && symbol !== null ? (
-          <Card style={styles.chartCard}>
-            <OrderBookPanel symbol={symbol} compact />
-          </Card>
-        ) : null}
-        </View>
-        <View style={desktop ? styles.rightCol : undefined}>
+        {pairPicker}
+        {quoteCard}
+        {chart !== null ? <Card style={styles.chartCard}>{chart}</Card> : null}
 
         <SectionLabel>Демо-счёт</SectionLabel>
-        {account.error !== null && account.data === null ? (
-          <Banner tone="error" title="Баланс не загружен" message={describeError(account.error)} action={{ label: 'Повторить', onPress: () => void account.reload() }} />
-        ) : (
-          <View style={styles.balances}>
-            <KeyValue label={pair?.quoteAsset ?? 'USDT'} value={settings.hideBalances ? '••••' : formatDecimal(balance(pair?.quoteAsset ?? 'USDT'), 2, 2)} />
-            <KeyValue label={pair?.baseAsset ?? ''} value={settings.hideBalances ? '••••' : formatDecimal(balance(pair?.baseAsset ?? ''), 8)} />
-          </View>
-        )}
-        {pair !== null && !settings.hideBalances && (lockedOf(pair.quoteAsset) !== '0' || lockedOf(pair.baseAsset) !== '0') ? (
-          <Text style={[typography.caption, numeric, styles.muted]}>
-            В резерве заявок: {[lockedOf(pair.quoteAsset) !== '0' ? `${formatDecimal(lockedOf(pair.quoteAsset), 4, 2)} ${pair.quoteAsset}` : null, lockedOf(pair.baseAsset) !== '0' ? `${formatDecimal(lockedOf(pair.baseAsset), 8)} ${pair.baseAsset}` : null].filter(Boolean).join(' · ')}
-          </Text>
-        ) : null}
+        {balancesBlock}
 
         <SectionLabel>Заявка</SectionLabel>
-        <Segmented options={[{ value: 'BUY', label: 'Купить' }, { value: 'SELL', label: 'Продать' }]} value={side} onChange={(next) => setSide(next as OrderSide)} accessibilityLabel="Направление" />
-        <View style={styles.typeRow}>
-          <Segmented
-            options={[{ value: 'MARKET', label: 'По рынку' }, { value: 'LIMIT', label: 'Лимит' }]}
-            value={orderType}
-            onChange={(next) => {
-              setOrderType(next as OrderType);
-              setResult(null);
-              // Start a limit from the current price of this side: the most common edit is a small step from it.
-              if (next === 'LIMIT' && limitText === '' && price !== null) setLimitText(price);
-            }}
-            accessibilityLabel="Тип заявки"
-          />
-        </View>
-        {limit ? (
-          <View style={styles.formTop}>
-            <TextField
-              label={`Цена, ${pair?.quoteAsset ?? 'USDT'}`}
-              value={limitText}
-              onChangeText={(text) => {
-                setLimitText(text);
-                setResult(null);
-              }}
-              keyboardType="decimal-pad"
-              placeholder={price ?? '0'}
-              error={touched && priceCheck !== null && !priceCheck.ok ? priceCheck.message : null}
-              hint={`${side === 'BUY' ? 'Купится по этой цене или ниже' : 'Продастся по этой цене или выше'} · сейчас ${formatDecimal(price, 2, 2)}`}
-            />
-            {price !== null ? (
-              <Pressable accessibilityRole="button" accessibilityLabel="Подставить текущую цену" onPress={() => setLimitText(price)} hitSlop={8} style={styles.allButton}>
-                <Text style={[typography.label, { color: colors.accent }]}>Сейчас</Text>
-              </Pressable>
-            ) : null}
-          </View>
-        ) : null}
-        <View style={styles.formTop}>
-          <TextField
-            label={`Количество, ${pair?.baseAsset ?? ''}`}
-            value={quantity}
-            onChangeText={(text) => {
-              setQuantity(text);
-              setResult(null);
-            }}
-            keyboardType="decimal-pad"
-            placeholder={pair === null ? '0' : formatDecimal(pair.minQuantity)}
-            error={touched && check !== null && !check.ok ? check.message : null}
-            hint={
-              pair === null
-                ? undefined
-                : `Шаг ${formatDecimal(pair.quantityStep)} · минимум ${formatDecimal(pair.minQuantity)} · комиссия ${formatDecimal(fee, 4)}%${estimate !== null ? ` · ≈ ${formatDecimal(estimate, 2)} ${pair.quoteAsset}` : ''}${reserve !== null ? ` · резерв ${side === 'BUY' ? `${formatDecimal(reserve, 4, 2)} ${pair.quoteAsset}` : `${formatDecimal(reserve)} ${pair.baseAsset}`}` : ''}`
-            }
-          />
-          {side === 'SELL' && pair !== null && balance(pair.baseAsset) !== '0' ? (
-            <Pressable accessibilityRole="button" accessibilityLabel="Продать всё" onPress={() => setQuantity(balance(pair.baseAsset))} hitSlop={8} style={styles.allButton}>
-              <Text style={[typography.label, { color: colors.accent }]}>Всё</Text>
-            </Pressable>
-          ) : null}
-        </View>
-        <Button
-          label={pending !== null && sendError !== null ? 'Повторить отправку' : `${limit ? 'Выставить: ' : ''}${side === 'BUY' ? (limit ? 'покупка' : 'Купить') : limit ? 'продажа' : 'Продать'} ${pair?.baseAsset ?? ''}`}
-          onPress={pending !== null && sendError !== null ? () => void submit(pending) : onPress}
-          loading={sending}
-          disabled={!live && pending === null}
-          accessibilityHint="Демо-заявка, реальные деньги не используются"
-        />
-        {!live ? <Text style={[typography.caption, styles.notice]}>Кнопка доступна, когда котировка LIVE: заявки по устаревшим ценам не принимаются.</Text> : null}
-        {sendError !== null ? (
-          <View style={styles.gap}>
-            <Banner
-              tone="error"
-              title="Заявка не отправлена"
-              message={sendError}
-              action={onExplainError !== undefined ? { label: 'Что это значит?', onPress: () => onExplainError(`Что значит ошибка при демо-заявке: «${sendError}»?`) } : undefined}
-            />
-          </View>
-        ) : null}
-        {result !== null ? (
-          <Card style={styles.result} accent={result.status !== 'REJECTED'}>
-            <View style={styles.between}>
-              <Text style={[typography.heading, styles.text]}>{STATUS_LABEL[result.status]}</Text>
-              <DemoBadge />
-            </View>
-            {result.status === 'REJECTED' ? (
-              <>
-                <Text style={[typography.body, { color: colors.negative }]}>{REJECT_LABEL[result.rejectReason ?? ''] ?? 'Заявка отклонена'}. Баланс не изменился.</Text>
-                {onExplainError !== undefined ? (
-                  <Text
-                    accessibilityRole="link"
-                    onPress={() => onExplainError(`Почему отклонена демо-заявка: «${REJECT_LABEL[result.rejectReason ?? ''] ?? 'Заявка отклонена'}»?`)}
-                    style={[typography.bodyStrong, { color: colors.accent }]}
-                  >
-                    Что это значит?
-                  </Text>
-                ) : null}
-              </>
-            ) : result.open && result.filledQuantity === '0' ? (
-              <Text style={[typography.body, styles.muted]}>
-                Заявка ждёт цену {formatDecimal(result.limitPrice, 2, 2)} {result.quoteAsset}. Зарезервировано {result.lockedAsset === result.quoteAsset ? `${formatDecimal(result.lockedAmount, 4, 2)} ${result.quoteAsset}` : formatAsset(result.lockedAmount, result.lockedAsset)}; при отмене резерв вернётся.
-              </Text>
-            ) : (
-              <>
-                <View style={styles.balances}>
-                  <KeyValue label="Исполнено" value={formatAsset(result.filledQuantity, result.baseAsset)} />
-                  <KeyValue label="Средняя цена" value={formatDecimal(result.averagePrice, 2, 2)} />
-                </View>
-                <View style={styles.balances}>
-                  <KeyValue label="Сумма" value={formatUsdt(result.notional)} />
-                  <KeyValue label="Комиссия" value={formatUsdt(result.fee, 4)} tone="muted" />
-                </View>
-                {result.type === 'LIMIT' && result.open ? <Text style={[typography.caption, { color: colors.warning }]}>Остаток {formatAsset(result.remainingQuantity, result.baseAsset)} ждёт цену {formatDecimal(result.limitPrice, 2, 2)}.</Text> : null}
-                {result.type === 'MARKET' && result.status === 'PARTIALLY_FILLED' ? <Text style={[typography.caption, { color: colors.warning }]}>Часть не исполнена ({formatAsset(result.remainingQuantity, result.baseAsset)}): не хватило объёма стакана в пределах допустимого проскальзывания. Остаток отменён.</Text> : null}
-                <Text style={[typography.caption, styles.muted]}>Издержки спреда: {formatUsdt(result.spreadCost, 4)} · исполнено по {result.fills.length} уровн. стакана</Text>
-              </>
-            )}
-          </Card>
-        ) : null}
+        {orderForm}
 
         {pairOpenOrders.length > 0 ? (
           <>
@@ -437,19 +591,9 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
           </>
         ) : null}
 
-        <SectionLabel right={<Pressable accessibilityRole="button" onPress={onOpenHistory} hitSlop={8}><Text style={[typography.label, { color: colors.accent }]}>Вся история →</Text></Pressable>}>Последние заявки</SectionLabel>
-        {recent.data === null ? (
-          recent.error !== null ? <Banner tone="error" title="История не загружена" message={describeError(recent.error)} action={{ label: 'Повторить', onPress: () => void recent.reload() }} /> : <LoadingState message="Загружаем заявки…" />
-        ) : recent.data.items.length === 0 ? (
-          <Text style={[typography.body, styles.muted]}>Заявок пока нет. Первая сделка займёт пару секунд.</Text>
-        ) : (
-          <Card>{recent.data.items.map((order) => <OrderSummary key={order.orderId} order={order} />)}</Card>
-        )}
-        <Text style={[typography.caption, styles.footnote]}>
-          Цены VeltriX — цены стакана Bybit со спредом: покупка дороже, продажа дешевле, округление в пользу VeltriX. Только DEMO: реальные деньги не используются.
-        </Text>
-        </View>
-        </View>
+        <SectionLabel right={historyLink}>Последние заявки</SectionLabel>
+        {recent.data !== null && recent.data.items.length > 0 ? <Card>{recentList}</Card> : recentList}
+        {footnote}
       </ScrollView>
     </KeyboardAvoidingView>
   );
@@ -459,10 +603,26 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   links: { flexDirection: 'row', alignItems: 'center', gap: spacing.lg },
   content: { padding: spacing.lg, paddingBottom: spacing.xxxl },
-  contentWide: { width: '100%', maxWidth: TERMINAL_WIDTH, alignSelf: 'center', paddingHorizontal: spacing.xl },
-  columns: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.xl },
-  leftCol: { flex: 1.7, minWidth: 0 },
-  rightCol: { flex: 1, minWidth: 340, maxWidth: 440 },
+  terminal: { padding: spacing.md, gap: spacing.md, width: '100%', maxWidth: 1760, alignSelf: 'center' },
+  terminalRow: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.md },
+  mainCol: { flex: 1, minWidth: 0, gap: spacing.md },
+  bookCol: { width: 292 },
+  bookBelow: {},
+  formCol: { width: 330, gap: spacing.md },
+  pairBar: { gap: spacing.xs },
+  pairBarRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xl, flexWrap: 'wrap' },
+  pairPick: { width: 360 },
+  barPrices: { flexDirection: 'row', gap: spacing.xl },
+  barStats: { flex: 1, minWidth: 320 },
+  barRight: { alignItems: 'flex-end', gap: spacing.xs },
+  ordersHead: { flexDirection: 'row', alignItems: 'flex-end', paddingHorizontal: spacing.md, paddingTop: spacing.xs },
+  ordersBody: { padding: spacing.md },
+  sideToggle: { flexDirection: 'row', gap: spacing.xs, padding: 3, borderRadius: radius.pill, backgroundColor: colors.surfaceSunken, borderWidth: 1, borderColor: colors.hairlineStrong },
+  sideButton: { flex: 1, minHeight: 42, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: 'transparent' },
+  sideBuy: { backgroundColor: colors.positiveMuted, borderColor: 'rgba(59, 224, 161, 0.45)' },
+  sideSell: { backgroundColor: colors.negativeMuted, borderColor: 'rgba(255, 95, 87, 0.45)' },
+  percents: { flexDirection: 'row', gap: spacing.xs, marginTop: -spacing.sm, marginBottom: spacing.md },
+  summary: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: spacing.md },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: spacing.lg },
   text: { color: colors.textPrimary },
   muted: { color: colors.textSecondary },

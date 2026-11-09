@@ -194,3 +194,66 @@ export function tickDirection(previous: string | null | undefined, next: string 
   if (!Number.isFinite(a) || !Number.isFinite(b) || a === b) return null;
   return b > a ? 'up' : 'down';
 }
+
+/** Chart indicators of the terminal: simple and exponential moving averages of the close. */
+export type IndicatorKind = 'SMA' | 'EMA';
+export interface IndicatorSpec {
+  readonly id: string;
+  readonly kind: IndicatorKind;
+  readonly period: number;
+  readonly label: string;
+}
+export const INDICATORS: readonly IndicatorSpec[] = [
+  { id: 'ma7', kind: 'SMA', period: 7, label: 'MA 7' },
+  { id: 'ma25', kind: 'SMA', period: 25, label: 'MA 25' },
+  { id: 'ema20', kind: 'EMA', period: 20, label: 'EMA 20' },
+];
+
+/**
+ * Moving average of the close, aligned with `candles` (null where there is not enough history yet).
+ * SMA = mean of the last N closes; EMA starts from the SMA of the first N and then
+ * EMA = close·k + EMA_prev·(1−k), k = 2/(N+1) — the usual exchange definitions.
+ */
+export function movingAverage(candles: readonly MarketCandle[], period: number, kind: IndicatorKind): (number | null)[] {
+  const closes = candles.map((c) => Number(c.close));
+  const out: (number | null)[] = new Array(closes.length).fill(null);
+  if (period < 1 || closes.length < period) return out;
+  let sum = 0;
+  for (let i = 0; i < closes.length; i += 1) {
+    sum += closes[i] as number;
+    if (i >= period) sum -= closes[i - period] as number;
+    if (i >= period - 1) out[i] = sum / period;
+  }
+  if (kind === 'EMA') {
+    const k = 2 / (period + 1);
+    let ema = out[period - 1] as number;
+    for (let i = period; i < closes.length; i += 1) {
+      ema = (closes[i] as number) * k + ema * (1 - k);
+      out[i] = ema;
+    }
+  }
+  return out.map((v) => (v === null || !Number.isFinite(v) ? null : v));
+}
+
+/**
+ * Line segments of an indicator over the visible candles (px). A segment is drawn only when both ends
+ * exist and lie inside the price area, so the line never runs over the volume bars or the axis.
+ */
+export function indicatorSegments(layout: CandleLayout, values: readonly (number | null)[], priceHeight: number): { x1: number; y1: number; x2: number; y2: number }[] {
+  const points = layout.boxes.map((b) => {
+    const v = values[b.index];
+    if (v === null || v === undefined) return null;
+    const y = layout.y(v);
+    return y >= 0 && y <= priceHeight ? { x: b.x, y } : null;
+  });
+  const out: { x1: number; y1: number; x2: number; y2: number }[] = [];
+  for (let i = 1; i < points.length; i += 1) {
+    const a = points[i - 1];
+    const b = points[i];
+    if (a && b) out.push({ x1: a.x, y1: a.y, x2: b.x, y2: b.y });
+  }
+  return out;
+}
+
+/** Share of the chart height used by prices (the rest is the volume strip). */
+export const PRICE_SHARE = 1 - VOLUME_SHARE;

@@ -12,7 +12,7 @@ import { selectGainers, selectLosers, selectPopular } from './selectors';
 import { dashboardColors, dashboardRadius, dashboardSpacing } from './theme';
 import type { DashboardDataSource } from './types';
 import { useDashboardData } from './useDashboardData';
-import { readable } from '../ui/layout';
+import { readable, useLayout } from '../ui/layout';
 
 export interface DashboardScreenProps {
   /** Свой источник данных (обёртка над существующим API-клиентом). По умолчанию — публичный CoinGecko API. */
@@ -45,6 +45,7 @@ export interface DashboardScreenProps {
 }
 
 const MAX_CONTENT_WIDTH = 760;
+const DESKTOP_MAX_WIDTH = 1320;
 const H_PADDING = dashboardSpacing.lg;
 
 let defaultSource: DashboardDataSource | null = null;
@@ -72,10 +73,14 @@ export default function DashboardScreen({
   const source = dataSource ?? getDefaultSource();
   const data = useDashboardData(source, favoriteIds);
   const { width } = useWindowDimensions();
+  const { desktop } = useLayout();
+  // Website on a computer: a two-column board up to 1320 px next to the 236 px sidebar (rail below 1200 px).
+  const boardWidth = Math.min(width - (width < 1200 ? 76 : 236) - H_PADDING * 2, DESKTOP_MAX_WIDTH);
+  const statsWidth = Math.floor((boardWidth - dashboardSpacing.lg) * 0.58);
 
-  const contentWidth = Math.min(width, MAX_CONTENT_WIDTH) - H_PADDING * 2;
+  const contentWidth = desktop ? statsWidth : Math.min(width, MAX_CONTENT_WIDTH) - H_PADDING * 2;
   const wide = width >= 700;
-  const statColumns = contentWidth >= 330 ? 2 : 1;
+  const statColumns = desktop ? 3 : contentWidth >= 330 ? 2 : 1;
   const statWidth = Math.floor((contentWidth - dashboardSpacing.sm * (statColumns - 1)) / statColumns);
   // Four tools in a 2 × 2 grid on phones, one row on wide screens. Trade and Markets are tabs already.
   const actionColumns = contentWidth >= 520 ? 4 : 2;
@@ -133,7 +138,7 @@ export default function DashboardScreen({
   return (
     <ScrollView
       style={styles.screen}
-      contentContainerStyle={[styles.content, readable, { paddingTop: paddingTop + dashboardSpacing.lg }]}
+      contentContainerStyle={[styles.content, desktop ? undefined : readable, { paddingTop: paddingTop + dashboardSpacing.lg }]}
       refreshControl={
         <RefreshControl
           refreshing={data.refreshing && data.status !== 'loading'}
@@ -144,7 +149,7 @@ export default function DashboardScreen({
         />
       }
     >
-      <View style={styles.column}>
+      <View style={[styles.column, desktop && styles.columnDesk]}>
         <View style={styles.titleRow}>
           <View>
             <Text style={styles.brand}>
@@ -160,7 +165,7 @@ export default function DashboardScreen({
           </View>
           {titleRight ?? null}
         </View>
-        {header ?? null}
+        {desktop ? null : header ?? null}
 
         {data.status === 'loading' ? (
           <View style={styles.centerBox}>
@@ -191,6 +196,84 @@ export default function DashboardScreen({
               />
             ) : null}
 
+            {desktop ? (
+              <>
+                <View style={styles.deskRow}>
+                  <View style={styles.deskHeader}>{header ?? null}</View>
+                  <View style={{ width: statsWidth, gap: dashboardSpacing.sm }}>
+            <View style={styles.statsGrid}>
+              <StatCard
+                label="КАПИТАЛИЗАЦИЯ РЫНКА"
+                value={formatCompactUsd(data.global?.totalMarketCapUsd)}
+                changePercent={data.global === null ? undefined : data.global.marketCapChange24hPercent}
+                hint={data.global === null ? 'Нет данных' : undefined}
+                width={statWidth}
+              />
+              <StatCard
+                label="ОБЪЁМ ЗА 24 Ч"
+                value={formatCompactUsd(data.global?.totalVolume24hUsd)}
+                hint={data.global === null ? 'Нет данных' : 'Все торговые пары'}
+                width={statWidth}
+              />
+              <StatCard
+                label="ДОМИНИРОВАНИЕ BTC"
+                value={formatPlainPercent(data.global?.btcDominancePercent)}
+                hint={data.global === null ? 'Нет данных' : 'Доля в общей капитализации'}
+                // Third tile of a two-column grid takes the whole row instead of leaving a hole.
+                width={statColumns === 2 ? contentWidth : statWidth}
+              />
+            </View>
+
+                    <QuickActions actions={actions} columns={4} containerWidth={statsWidth} />
+                  </View>
+                </View>
+                <View style={styles.deskRow}>
+                  <View style={styles.deskMain}>
+            <CoinSection
+              title="Популярные монеты"
+              subtitle="Крупнейшие по рыночной капитализации"
+              coins={popular}
+              onOpenCoin={onOpenCoin}
+              actionLabel={onOpenMarket ? 'Весь рынок' : undefined}
+              onAction={onOpenMarket}
+              emptyText={coinsLoadedEmpty ? 'Сервис не вернул список монет.' : 'Нет данных. Потяните вниз, чтобы обновить.'}
+            />
+
+            {favoriteIds !== undefined ? (
+              <CoinSection
+                title="Избранное"
+                coins={data.favorites}
+                onOpenCoin={onOpenCoin}
+                actionLabel={onOpenFavorites ? 'Все' : undefined}
+                onAction={onOpenFavorites}
+                emptyText={
+                  favoriteIds.length === 0
+                    ? 'Пока нет избранных монет. Добавьте их на экране монеты.'
+                    : data.favoritesLoading
+                      ? 'Загружаем избранное…'
+                      : 'Нет данных по избранным монетам.'
+                }
+                footer={
+                  data.favoritesMissingIds.length > 0 && favoriteIds.length > 0 ? (
+                    <Text style={styles.footnote}>
+                      {data.favoritesError !== null
+                        ? `Не удалось загрузить: ${data.favoritesMissingIds.length}. ${describeError(data.favoritesError)}`
+                        : `Нет данных для монет: ${data.favoritesMissingIds.length}.`}
+                    </Text>
+                  ) : null
+                }
+              />
+            ) : null}
+
+                  </View>
+                  <View style={styles.deskSide}>
+                    <CoinSection title="Лидеры роста" subtitle="Среди топ-100 по капитализации, 24 ч" coins={gainers} onOpenCoin={onOpenCoin} emptyText={data.coinsAt === null ? NO_DATA : 'Среди загруженных монет нет растущих.'} />
+                    <CoinSection title="Лидеры падения" subtitle="Среди топ-100 по капитализации, 24 ч" coins={losers} onOpenCoin={onOpenCoin} emptyText={data.coinsAt === null ? NO_DATA : 'Среди загруженных монет нет падающих.'} />
+                  </View>
+                </View>
+              </>
+            ) : (
+              <>
             <View style={styles.statsGrid}>
               <StatCard
                 label="КАПИТАЛИЗАЦИЯ РЫНКА"
@@ -254,6 +337,8 @@ export default function DashboardScreen({
 
             {movers}
 
+              </>
+            )}
             <Text style={styles.disclaimer}>
               Цены и показатели предоставлены CoinGecko и могут отставать от биржевых. Это не инвестиционная рекомендация.
             </Text>
@@ -268,6 +353,11 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: dashboardColors.background },
   content: { paddingHorizontal: H_PADDING, paddingBottom: dashboardSpacing.xxl, alignItems: 'center' },
   column: { width: '100%', maxWidth: MAX_CONTENT_WIDTH },
+  columnDesk: { maxWidth: DESKTOP_MAX_WIDTH },
+  deskRow: { flexDirection: 'row', gap: dashboardSpacing.lg, alignItems: 'flex-start' },
+  deskHeader: { flex: 1, minWidth: 0 },
+  deskMain: { flex: 1.35, minWidth: 0, gap: dashboardSpacing.lg },
+  deskSide: { flex: 1, minWidth: 0, gap: dashboardSpacing.lg },
   titleRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', marginBottom: dashboardSpacing.lg },
   brand: { color: dashboardColors.textPrimary, fontSize: 30, fontWeight: '900', letterSpacing: 0.5 },
   brandAccent: { color: dashboardColors.accent },

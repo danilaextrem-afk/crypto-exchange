@@ -17,9 +17,12 @@ import type { ChatHero } from './ChatThread';
 import { ConversationsSheet } from './ConversationsSheet';
 import { Mono, TerminalStrip } from './terminal';
 import { useChat } from './useChat';
-import { readable } from '../ui/layout';
+import { readable, useLayout } from '../ui/layout';
+import { Panel } from '../ui/kit';
+import { AiAside } from './AiAside';
 
 const HERO: ChatHero = {
+  tone: 'mint',
   eyebrow: 'AI Support · помощь по приложению',
   title: 'Что случилось?',
   text: 'Опишите, что делали и что увидели — например, текст ошибки. AI Support предложит шаги по справке VeltriX, а если нужен человек — подготовит обращение в поддержку.',
@@ -115,6 +118,93 @@ function SupportDesk({
     setTab('tickets');
   };
 
+  const { desktop } = useLayout();
+  const aiThread =
+    chat.loading ? (
+      <LoadingState message="Загружаем диалоги…" />
+    ) : chat.loadError !== null ? (
+      <EmptyState title="Не удалось загрузить диалоги" message={describeError(chat.loadError)} actionLabel="Повторить" onAction={chat.reload} />
+    ) : (
+      <ChatThread
+        product="support"
+        chat={chat}
+        status={ai}
+        hero={HERO}
+        draft={ask}
+        disclaimer="AI Support не просит пароли, коды и сид-фразы · ответы AI могут ошибаться"
+        onOpenArticle={openArticle}
+        onEscalate={(d) => toTicket({ ...d, category: 'other', origin: 'AI Support' })}
+      />
+    );
+  const pageBody = (
+    <ScrollView contentContainerStyle={[styles.content, !desktop && readable]} keyboardShouldPersistTaps="handled">
+      {tab === 'ai' && needsEmail ? (
+        <EmailVerificationCard onVerified={onReload} />
+      ) : tab === 'help' ? (
+        <HelpCenter
+          query={query}
+          setQuery={setQuery}
+          articleId={articleId}
+          setArticleId={setArticleId}
+          aiOn={aiTab}
+          onAsk={(text) => {
+            setAsk(text);
+            setTab('ai');
+          }}
+          onTicket={toTicket}
+        />
+      ) : (
+        <Tickets status={support} draft={draft} />
+      )}
+    </ScrollView>
+  );
+
+  if (desktop) {
+    // Computer: sections on the left (help, AI chat, tickets with statuses), the page in the middle,
+    // and next to the AI chat — its dialog history.
+    const sections: { value: SupportTab; label: string; icon: keyof typeof MaterialIcons.glyphMap; text: string }[] = [
+      { value: 'help', label: 'Справка', icon: 'menu-book', text: 'FAQ по категориям и поиск' },
+      ...(aiTab ? [{ value: 'ai' as const, label: 'AI Support', icon: 'support-agent' as const, text: aiOn ? 'Чат по справке VeltriX' : 'Подтвердите почту' }] : []),
+      { value: 'tickets', label: 'Обращения', icon: 'confirmation-number', text: 'Статусы ваших запросов' },
+    ];
+    return (
+      <KeyboardAvoidingView style={styles.flex} behavior="padding">
+        <ScreenHeader title="AI Support" subtitle="Помощь по аккаунту, заявкам и техническим вопросам" onBack={onBack} />
+        <TerminalStrip tone={strip.tone} cells={strip.cells} />
+        <View style={styles.desk}>
+          <View style={styles.deskNav} accessibilityRole="tablist" accessibilityLabel="Раздел поддержки">
+            {sections.map((section) => {
+              const active = tab === section.value;
+              return (
+                <Pressable
+                  key={section.value}
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: active }}
+                  onPress={() => setTab(section.value)}
+                  style={({ hovered }: { pressed: boolean; hovered?: boolean }) => [styles.deskNavItem, active && styles.deskNavActive, hovered && !active && styles.deskNavHover]}
+                >
+                  <MaterialIcons name={section.icon} size={20} color={active ? colors.positive : colors.textSecondary} />
+                  <View style={styles.flex}>
+                    <Text style={[typography.bodyStrong, { color: active ? colors.textPrimary : colors.textSecondary }]}>{section.label}</Text>
+                    <Text style={[typography.caption, { color: colors.textTertiary }]}>{section.text}</Text>
+                  </View>
+                </Pressable>
+              );
+            })}
+            <View style={styles.deskNote}>
+              <Text style={[typography.micro, { color: colors.textTertiary }]}>Безопасность</Text>
+              <Text style={[typography.caption, { color: colors.textSecondary }]}>Поддержка VeltriX никогда не просит пароль, коды из писем, ключи и сид-фразы.</Text>
+            </View>
+          </View>
+          <Panel style={styles.deskMain} padded={false} fill glow={tab === 'ai' && aiOn}>
+            {tab === 'ai' && aiOn ? aiThread : pageBody}
+          </Panel>
+          {tab === 'ai' && aiOn ? <AiAside chat={chat} /> : null}
+        </View>
+      </KeyboardAvoidingView>
+    );
+  }
+
   return (
     <KeyboardAvoidingView style={styles.flex} behavior="padding">
       <ScreenHeader
@@ -133,45 +223,7 @@ function SupportDesk({
       <View style={styles.tabs}>
         <Segmented options={options} value={tab} onChange={(v) => setTab(v)} accessibilityLabel="Раздел поддержки" />
       </View>
-      {tab === 'ai' && aiOn ? (
-        chat.loading ? (
-          <LoadingState message="Загружаем диалоги…" />
-        ) : chat.loadError !== null ? (
-          <EmptyState title="Не удалось загрузить диалоги" message={describeError(chat.loadError)} actionLabel="Повторить" onAction={chat.reload} />
-        ) : (
-          <ChatThread
-            product="support"
-            chat={chat}
-            status={ai}
-            hero={HERO}
-            draft={ask}
-            disclaimer="AI Support не просит пароли, коды и сид-фразы · ответы AI могут ошибаться"
-            onOpenArticle={openArticle}
-            onEscalate={(d) => toTicket({ ...d, category: 'other', origin: 'AI Support' })}
-          />
-        )
-      ) : (
-        <ScrollView contentContainerStyle={[styles.content, readable]} keyboardShouldPersistTaps="handled">
-          {tab === 'ai' && needsEmail ? (
-            <EmailVerificationCard onVerified={onReload} />
-          ) : tab === 'help' ? (
-            <HelpCenter
-              query={query}
-              setQuery={setQuery}
-              articleId={articleId}
-              setArticleId={setArticleId}
-              aiOn={aiTab}
-              onAsk={(text) => {
-                setAsk(text);
-                setTab('ai');
-              }}
-              onTicket={toTicket}
-            />
-          ) : (
-            <Tickets status={support} draft={draft} />
-          )}
-        </ScrollView>
-      )}
+      {tab === 'ai' && aiOn ? aiThread : pageBody}
       <ConversationsSheet visible={sheet} onClose={() => setSheet(false)} chat={chat} title="AI Support" />
     </KeyboardAvoidingView>
   );
@@ -445,6 +497,13 @@ function Tickets({ status, draft }: { status: SupportStatus; draft: TicketDraft 
 }
 
 const styles = StyleSheet.create({
+  desk: { flex: 1, flexDirection: 'row', gap: spacing.md, padding: spacing.md, width: '100%', maxWidth: 1480, alignSelf: 'center', minHeight: 0 },
+  deskNav: { width: 240, gap: spacing.xs },
+  deskNavItem: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, padding: spacing.md, borderRadius: radius.md, borderWidth: 1, borderColor: 'transparent' },
+  deskNavActive: { backgroundColor: colors.positiveMuted, borderColor: 'rgba(59, 224, 161, 0.3)' },
+  deskNavHover: { backgroundColor: colors.surface },
+  deskNote: { marginTop: spacing.lg, gap: spacing.xs, padding: spacing.md, borderRadius: radius.md, borderWidth: 1, borderColor: colors.hairlineStrong },
+  deskMain: { flex: 1, minWidth: 0 },
   flex: { flex: 1 },
   flexShrink: { flexShrink: 1 },
   actions: { flexDirection: 'row', gap: 4 },

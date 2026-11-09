@@ -9,6 +9,7 @@ import { NotificationsProvider } from '../src/notifications/NotificationsProvide
 import { FavoritesProvider } from '../src/providers/FavoritesProvider';
 import { MarketsProvider } from '../src/providers/MarketsProvider';
 import { colors, spacing, typography } from '../src/theme';
+import { DesktopShell } from '../src/ui/AppShell';
 import { DialogHost } from '../src/ui/dialog';
 
 /** Sends signed-out users to the welcome screen and signed-in users away from it. */
@@ -56,6 +57,7 @@ export default function RootLayout() {
           <MarketsProvider>
             <StatusBar style="light" />
             <DialogHost />
+            <DesktopShell>
             <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.background }, animation: 'fade' }}>
               <Stack.Screen name="(auth)" />
               <Stack.Screen name="(tabs)" />
@@ -70,7 +72,9 @@ export default function RootLayout() {
               <Stack.Screen name="settings" />
               <Stack.Screen name="assistant" />
               <Stack.Screen name="support" />
+              <Stack.Screen name="about" />
             </Stack>
+            </DesktopShell>
             <AuthGate />
           </MarketsProvider>
         </FavoritesProvider>

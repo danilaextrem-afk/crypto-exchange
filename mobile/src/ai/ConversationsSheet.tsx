@@ -14,26 +14,7 @@ import type { Chat } from './useChat';
 /** The dialogs of one AI product: open, start a new one, delete one or all (with a confirmation step). */
 export function ConversationsSheet({ visible, onClose, chat, title }: { visible: boolean; onClose: () => void; chat: Chat; title: string }) {
   const insets = useSafeAreaInsets();
-  const [confirm, setConfirm] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const groups: { label: string; items: AiConversation[] }[] = [];
-  for (const conversation of chat.conversations) {
-    const label = dayGroup(conversation.updatedAt);
-    const group = groups[groups.length - 1];
-    if (group !== undefined && group.label === label) group.items.push(conversation);
-    else groups.push({ label, items: [conversation] });
-  }
-  const close = () => {
-    setConfirm(null);
-    onClose();
-  };
-  const run = (action: () => Promise<boolean>) => {
-    setBusy(true);
-    void action().then((done) => {
-      setBusy(false);
-      if (done) setConfirm(null);
-    });
-  };
+  const close = onClose;
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={close}>
@@ -58,7 +39,42 @@ export function ConversationsSheet({ visible, onClose, chat, title }: { visible:
             }}
           />
           {chat.notice !== null ? <Text style={[typography.caption, styles.notice]}>{chat.notice}</Text> : null}
-          <ScrollView style={styles.list} contentContainerStyle={styles.listContent}>
+          <ConversationList chat={chat} onPicked={close} />
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
+/**
+ * The saved dialogs of one AI product, grouped by day: open, delete one (with a confirmation step),
+ * delete all. In the phone sheet and, on a computer, in the side column next to the chat.
+ */
+export function ConversationList({ chat, onPicked, scroll = true }: { chat: Chat; onPicked?: () => void; scroll?: boolean }) {
+  const [confirm, setConfirm] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const groups: { label: string; items: AiConversation[] }[] = [];
+  for (const conversation of chat.conversations) {
+    const label = dayGroup(conversation.updatedAt);
+    const group = groups[groups.length - 1];
+    if (group !== undefined && group.label === label) group.items.push(conversation);
+    else groups.push({ label, items: [conversation] });
+  }
+  const close = () => {
+    setConfirm(null);
+    onPicked?.();
+  };
+  const run = (action: () => Promise<boolean>) => {
+    setBusy(true);
+    void action().then((done) => {
+      setBusy(false);
+      if (done) setConfirm(null);
+    });
+  };
+  const Wrap = scroll ? ScrollView : View;
+  return (
+    <>
+          <Wrap style={scroll ? styles.list : undefined} contentContainerStyle={scroll ? styles.listContent : undefined}>
             {chat.conversations.length === 0 ? <Text style={[typography.body, styles.secondary]}>Сохранённых диалогов пока нет. Диалоги хранятся на сервере и доступны после перезапуска и на других устройствах.</Text> : null}
             {groups.map((group) => (
               <View key={group.label} style={styles.group}>
@@ -95,7 +111,7 @@ export function ConversationsSheet({ visible, onClose, chat, title }: { visible:
                 })}
               </View>
             ))}
-          </ScrollView>
+          </Wrap>
           {chat.conversations.length > 0 ? (
             confirm === 'all' ? (
               <ConfirmRow text="Удалить все диалоги? Отменить нельзя." busy={busy} onYes={() => run(chat.removeAll)} onNo={() => setConfirm(null)} />
@@ -105,9 +121,7 @@ export function ConversationsSheet({ visible, onClose, chat, title }: { visible:
               </Pressable>
             )
           ) : null}
-        </View>
-      </View>
-    </Modal>
+    </>
   );
 }
 

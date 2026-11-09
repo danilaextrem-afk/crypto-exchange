@@ -22,7 +22,8 @@ import {
   parseFilterForm,
 } from '../utils/explorer';
 import { formatTime } from '../utils/format';
-import { readable } from '../ui/layout';
+import { readable, useLayout } from '../ui/layout';
+import { CoinTableHeader, CoinTableRow } from '../components/CoinTableRow';
 
 const ALL_KEY = 'all';
 
@@ -43,6 +44,7 @@ interface DataSource {
 
 export default function MarketsExplorerScreen({ onCoinPress }: MarketsExplorerScreenProps) {
   const market = useMarketData();
+  const { desktop } = useLayout();
   const categories = useCategories();
 
   const [categoryKey, setCategoryKey] = useState<string>(ALL_KEY);
@@ -213,7 +215,7 @@ export default function MarketsExplorerScreen({ onCoinPress }: MarketsExplorerSc
       ) : null}
 
       {source.status === 'ready' ? (
-        <View style={styles.summary}>
+        <View style={[styles.summary, desktop && styles.summaryWide]}>
           <Text style={[typography.bodyStrong, { color: colors.textPrimary }]}>
             {`Найдено: ${explored.coins.length} из ${loadedCount} загруженных`}
           </Text>
@@ -225,6 +227,11 @@ export default function MarketsExplorerScreen({ onCoinPress }: MarketsExplorerSc
           <Text style={[typography.caption, styles.summaryLine, { color: colors.textSecondary }]}>{scopeText}</Text>
         </View>
       ) : null}
+      {desktop && explored.coins.length > 0 ? (
+        <View style={styles.tableTop}>
+          <CoinTableHeader />
+        </View>
+      ) : null}
     </View>
   );
 
@@ -234,10 +241,10 @@ export default function MarketsExplorerScreen({ onCoinPress }: MarketsExplorerSc
       <FlatList
         data={explored.coins}
         keyExtractor={(coin) => coin.id}
-        renderItem={({ item }) => <CoinCard coin={item} onPress={onCoinPress} />}
-        ItemSeparatorComponent={Separator}
+        renderItem={({ item }) => (desktop ? <View style={styles.tableRow}><CoinTableRow coin={item} onPress={onCoinPress} /></View> : <CoinCard coin={item} onPress={onCoinPress} />)}
+        ItemSeparatorComponent={desktop ? undefined : Separator}
         keyboardShouldPersistTaps="handled"
-        contentContainerStyle={[styles.listContent, readable]}
+        contentContainerStyle={[styles.listContent, desktop ? styles.wide : readable]}
         refreshControl={
           <RefreshControl
             refreshing={source.isRefreshing}
@@ -284,4 +291,8 @@ const styles = StyleSheet.create({
   summary: { marginHorizontal: sizes.screenPadding, marginTop: spacing.md },
   summaryLine: { marginTop: spacing.xs },
   separator: { height: spacing.sm },
+  wide: { width: '100%', maxWidth: 1320, alignSelf: 'center', paddingHorizontal: spacing.lg },
+  summaryWide: { flexDirection: 'row', alignItems: 'baseline', gap: spacing.md, flexWrap: 'wrap' },
+  tableTop: { marginTop: spacing.lg, marginHorizontal: sizes.screenPadding, backgroundColor: colors.surface, borderTopLeftRadius: radius.lg, borderTopRightRadius: radius.lg, borderWidth: 1, borderBottomWidth: 0, borderColor: colors.hairlineStrong, overflow: 'hidden' },
+  tableRow: { marginHorizontal: sizes.screenPadding, backgroundColor: colors.surface, borderLeftWidth: 1, borderRightWidth: 1, borderColor: colors.hairlineStrong },
 });

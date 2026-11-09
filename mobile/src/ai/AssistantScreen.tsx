@@ -17,9 +17,12 @@ import { TerminalStrip } from './terminal';
 import type { StripTone } from './terminal';
 import { useChat } from './useChat';
 import type { Chat } from './useChat';
-import { readable } from '../ui/layout';
+import { readable, useLayout } from '../ui/layout';
+import { Panel } from '../ui/kit';
+import { AiAside, MarketContextPanel } from './AiAside';
 
 const HERO: ChatHero = {
+  tone: 'accent',
   eyebrow: 'AI Assistant · обучение и функции',
   title: 'Разберёмся вместе',
   text: 'Объясню, как устроены функции VeltriX и понятия рынка, и разберу ваш демо-портфель по цифрам. Я вижу только цифры демо-счёта — без почты и имени. Сделки не совершаю и не советую, что покупать.',
@@ -88,6 +91,31 @@ function AssistantChat({ status, onBack, onOpenArticle, draft }: { status: AiSta
   const chat = useChat('assistant', status.limits.usedRequests);
   const [sheet, setSheet] = useState(false);
   const strip = stripFor(status, chat);
+  const { desktop } = useLayout();
+  const thread = chat.loading ? (
+    <LoadingState message="Загружаем диалоги…" />
+  ) : chat.loadError !== null ? (
+    <EmptyState title="Не удалось загрузить диалоги" message={describeError(chat.loadError)} actionLabel="Повторить" onAction={chat.reload} />
+  ) : (
+    <ChatThread product="assistant" chat={chat} status={status} hero={HERO} disclaimer="Ответы AI могут ошибаться · не инвестиционный совет · торговля только DEMO" onOpenArticle={onOpenArticle} draft={draft} />
+  );
+  if (desktop) {
+    // Computer: the dialog in the middle, the dialog history and the market context the model sees on the right.
+    return (
+      <KeyboardAvoidingView style={styles.flex} behavior="padding">
+        <ScreenHeader title="AI Assistant" subtitle="Рынок, функции VeltriX и ваш демо-портфель" onBack={onBack} />
+        <TerminalStrip tone={strip.tone} cells={strip.cells} />
+        <View style={styles.desk}>
+          <Panel style={styles.deskChat} padded={false} fill glow>
+            {thread}
+          </Panel>
+          <AiAside chat={chat}>
+            <MarketContextPanel />
+          </AiAside>
+        </View>
+      </KeyboardAvoidingView>
+    );
+  }
   return (
     <KeyboardAvoidingView style={styles.flex} behavior="padding">
       <ScreenHeader
@@ -117,4 +145,6 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   actions: { flexDirection: 'row', gap: 4 },
   content: { padding: spacing.lg, gap: spacing.md },
+  desk: { flex: 1, flexDirection: 'row', gap: spacing.md, padding: spacing.md, width: '100%', maxWidth: 1480, alignSelf: 'center', minHeight: 0 },
+  deskChat: { flex: 1, minWidth: 0 },
 });

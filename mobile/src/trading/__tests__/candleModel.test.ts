@@ -1,5 +1,5 @@
 import type { MarketCandle } from '../../api/contracts';
-import { boxAtX, candleChangePercent, clampView, layoutCandles, MAX_SLOT, MIN_SLOT, niceStep, panView, rangeChangePercent, tickDirection, visibleCandles, zoomView } from '../candleModel';
+import { boxAtX, candleChangePercent, clampView, indicatorSegments, layoutCandles, movingAverage, MAX_SLOT, MIN_SLOT, niceStep, panView, rangeChangePercent, tickDirection, visibleCandles, zoomView } from '../candleModel';
 
 const H = 3_600_000;
 const c = (i: number, open: number, high: number, low: number, close: number, volume = 1): MarketCandle => ({
@@ -103,5 +103,28 @@ describe('candles: zoom and history scroll (Phase 5 M3)', () => {
     const layout = layoutCandles(many, 350, 200, { slot: 7, offset: 100 });
     expect(layout?.latest?.openTime).toBe(199 * H);
     expect((layout?.lastY ?? 0) < 0).toBe(true); // far above the old visible range: drawn only when inside
+  });
+});
+
+describe('indicators: moving averages of the close', () => {
+  const series = [1, 2, 3, 4, 5, 6].map((v, i) => c(i, v, v, v, v));
+  it('SMA: mean of the last N closes, null until N candles exist', () => {
+    expect(movingAverage(series, 3, 'SMA')).toEqual([null, null, 2, 3, 4, 5]);
+  });
+  it('EMA: seeded with the SMA, then k = 2/(N+1)', () => {
+    const ema = movingAverage(series, 3, 'EMA');
+    expect(ema.slice(0, 2)).toEqual([null, null]);
+    expect(ema[2]).toBe(2);
+    expect(ema[3]).toBeCloseTo(3, 10); // 4·0.5 + 2·0.5
+    expect(ema[5]).toBeCloseTo(5, 10);
+  });
+  it('too little history → no line at all', () => {
+    expect(movingAverage(series.slice(0, 2), 3, 'SMA')).toEqual([null, null]);
+  });
+  it('segments join consecutive visible points and skip gaps', () => {
+    const layout = layoutCandles(series, 300, 200)!;
+    const segs = indicatorSegments(layout, movingAverage(series, 3, 'SMA'), 200);
+    expect(segs.length).toBe(3); // 4 defined points → 3 segments
+    expect(segs.every((s) => s.x2 > s.x1)).toBe(true);
   });
 });

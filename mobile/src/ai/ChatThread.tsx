@@ -1,3 +1,4 @@
+import { AiOrb } from './AiAside';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useEffect, useMemo, useState } from 'react';
 import { FlatList, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
@@ -16,6 +17,8 @@ import { clock, Mono, MONO, TypingDots, useKeyboardVisible } from './terminal';
 import type { Chat } from './useChat';
 
 export interface ChatHero {
+  /** Colour of the product mark: lime for Assistant, mint for Support. */
+  readonly tone?: 'accent' | 'mint';
   readonly eyebrow: string;
   readonly title: string;
   readonly text: string;
@@ -145,6 +148,7 @@ export function ChatThread({ product, chat, status, hero, disclaimer, draft, onO
 function Hero({ hero, disabled, onPick }: { hero: ChatHero; disabled: boolean; onPick: (text: string) => void }) {
   return (
     <View style={styles.hero}>
+      <AiOrb tone={hero.tone ?? 'accent'} />
       <Mono color={colors.accent}>{hero.eyebrow}</Mono>
       <Text accessibilityRole="header" style={[typography.display, styles.heroTitle]}>
         {hero.title}

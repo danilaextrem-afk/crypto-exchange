@@ -1,7 +1,7 @@
 import { useRef } from 'react';
 import { ActivityIndicator, Animated, Pressable, StyleProp, StyleSheet, Text, ViewStyle } from 'react-native';
 
-import { colors, radius, sizes, spacing, typography } from '../theme';
+import { colors, elevation, radius, sizes, spacing, typography } from '../theme';
 import { tapHaptic, useReduceMotion } from '../ui/motion';
 
 export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
@@ -64,6 +64,7 @@ export function Button({ label, onPress, variant = 'primary', disabled = false, 
           styles.base,
           compact && styles.compact,
           { backgroundColor: pressed ? look.pressed : look.bg, borderColor: look.border },
+          variant === 'primary' && !isDisabled && styles.glow,
           isDisabled && styles.disabled,
         ]}
       >
@@ -89,4 +90,6 @@ const styles = StyleSheet.create({
   compact: { minHeight: 36, paddingHorizontal: spacing.lg },
   text: { fontWeight: '700' },
   disabled: { opacity: 0.4 },
+  // The one lime action on a screen carries a soft glow: light, not decoration (design system v2).
+  glow: { boxShadow: elevation.glow },
 });

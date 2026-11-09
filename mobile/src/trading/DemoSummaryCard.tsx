@@ -5,7 +5,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { api } from '../api/runtime';
 import { useSettings } from '../auth/AuthProvider';
 import { DemoBadge } from '../components';
-import { colors, numeric, radius, spacing, typography } from '../theme';
+import { colors, elevation, numeric, radius, spacing, typography } from '../theme';
 import { Amount } from '../ui/kit';
 import { formatDecimal, formatSigned, formatSignedPercent, signOf } from './format';
 import { useRemote } from './hooks';
@@ -51,7 +51,7 @@ export function DemoSummaryCard({ onPress }: { onPress: () => void }) {
 }
 
 const styles = StyleSheet.create({
-  card: { backgroundColor: colors.surface, borderRadius: radius.xl, borderWidth: 1, borderColor: colors.accentBorder, padding: spacing.lg, marginBottom: spacing.lg, gap: spacing.xs },
+  card: { backgroundColor: colors.surface, borderRadius: radius.xl, borderWidth: 1, borderColor: colors.accentBorder, padding: spacing.lg, marginBottom: spacing.lg, gap: spacing.xs, boxShadow: `${elevation.panel}, ${elevation.glowSoft}` },
   pressed: { opacity: 0.85 },
   row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: spacing.xs },
   muted: { color: colors.textSecondary },

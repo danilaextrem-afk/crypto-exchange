@@ -128,6 +128,16 @@ export function useSegments(): string[] {
   return top.route.split('/');
 }
 
+/** The visible path, as Expo Router reports it: '/', '/markets', '/history', '/coin/bitcoin'… */
+export function usePathname(): string {
+  const nav = useNav();
+  const top = nav.stack[nav.stack.length - 1];
+  if (!top) return '/';
+  if (top.route === '(tabs)') return nav.tab === 'index' ? '/' : `/${nav.tab}`;
+  if (top.route.startsWith('(auth)/')) return `/${top.route.slice('(auth)/'.length)}`;
+  return `/${top.route.replace(/\[(\w+)\]/g, (_, key: string) => top.params[key] ?? key)}`;
+}
+
 export function useLocalSearchParams<T>(): T {
   return useContext(ParamsContext) as unknown as T;
 }

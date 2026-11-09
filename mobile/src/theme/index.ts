@@ -79,6 +79,37 @@ export const colors = {
   infoMuted: 'rgba(127, 176, 255, 0.13)',
 
   overlay: 'rgba(4, 6, 6, 0.76)',
+
+  // Design system v2 («Obsidian Terminal»): glass, soft hairlines and the lime glow.
+  surfaceGlass: 'rgba(23, 27, 27, 0.78)',
+  hairline: 'rgba(244, 246, 242, 0.07)',
+  hairlineStrong: 'rgba(244, 246, 242, 0.12)',
+  accentGlow: 'rgba(198, 255, 0, 0.32)',
+  accentSoft: 'rgba(198, 255, 0, 0.06)',
+  indicatorA: '#F5C451', // MA 7 — warm amber, never confused with up/down
+  indicatorB: '#B18CFF', // MA 25 — violet
+  indicatorC: '#5CC8FF', // EMA 20 — cyan
+} as const;
+
+/**
+ * Gradients (expo-linear-gradient colour stops, top → bottom unless stated). Depth comes from light
+ * falling on graphite, not from colour: panels are a hair lighter at the top.
+ */
+export const gradients = {
+  panel: ['#1B2020', '#141818'] as const,
+  panelRaised: ['#232929', '#191D1D'] as const,
+  accent: ['#DAFF4F', '#C6FF00', '#A8E600'] as const,
+  heroGlow: ['rgba(198, 255, 0, 0.20)', 'rgba(198, 255, 0, 0.0)'] as const,
+  mintGlow: ['rgba(59, 224, 161, 0.14)', 'rgba(59, 224, 161, 0.0)'] as const,
+  fadeDown: ['rgba(8, 10, 10, 0)', 'rgba(8, 10, 10, 1)'] as const,
+} as const;
+
+/** Shadows as CSS-style strings (React Native ≥ 0.76 boxShadow; the same string on the web). */
+export const elevation = {
+  panel: '0 1px 0 0 rgba(255, 255, 255, 0.035) inset, 0 18px 40px -18px rgba(0, 0, 0, 0.65)',
+  raised: '0 1px 0 0 rgba(255, 255, 255, 0.05) inset, 0 24px 60px -24px rgba(0, 0, 0, 0.8)',
+  glow: '0 0 0 1px rgba(198, 255, 0, 0.35), 0 8px 28px -6px rgba(198, 255, 0, 0.45)',
+  glowSoft: '0 0 32px -8px rgba(198, 255, 0, 0.35)',
 } as const;
 
 /** 4 px grid. */
@@ -98,6 +129,7 @@ export const radius = {
   md: 12,
   lg: 18,
   xl: 26,
+  xxl: 32,
   pill: 999,
 } as const;
 
@@ -121,6 +153,10 @@ export const typography = {
   bodyStrong: { fontSize: 15, lineHeight: 22, fontWeight: '600' },
   caption: { fontSize: 13, lineHeight: 18, fontWeight: '400' },
   label: { fontSize: 11, lineHeight: 14, fontWeight: '700', letterSpacing: 1.2, textTransform: 'uppercase' },
+  micro: { fontSize: 10, lineHeight: 12, fontWeight: '700', letterSpacing: 0.9, textTransform: 'uppercase' },
+  kpi: { fontSize: 26, lineHeight: 30, fontWeight: '800', letterSpacing: -0.6 },
+  tableHead: { fontSize: 11, lineHeight: 14, fontWeight: '600', letterSpacing: 0.4 },
+  tableCell: { fontSize: 13, lineHeight: 18, fontWeight: '500' },
   mono: { fontSize: 13, lineHeight: 18, fontWeight: '600', letterSpacing: 0.2 },
 } as const satisfies Record<string, TextVariant>;
 
@@ -153,6 +189,8 @@ export const theme = {
   numeric,
   sizes,
   motion,
+  gradients,
+  elevation,
 } as const;
 
 export type Theme = typeof theme;

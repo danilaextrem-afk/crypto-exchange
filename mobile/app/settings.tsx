@@ -8,7 +8,7 @@ export default function Route() {
   return (
     <Screen>
       <ScreenHeader title="Настройки" onBack={() => (router.canGoBack() ? router.back() : router.replace('/'))} />
-      <SettingsScreen />
+      <SettingsScreen onOpenAbout={() => router.push('/about')} />
     </Screen>
   );
 }

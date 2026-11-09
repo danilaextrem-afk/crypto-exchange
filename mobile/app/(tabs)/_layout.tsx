@@ -5,8 +5,6 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNotificationsBadge } from '../../src/notifications/NotificationsProvider';
 import { colors } from '../../src/theme';
 import { useLayout } from '../../src/ui/layout';
-import { SideNav } from '../../src/ui/SideNav';
-import type { SideNavProps } from '../../src/ui/SideNav';
 
 type IconName = keyof typeof MaterialIcons.glyphMap;
 
@@ -22,8 +20,8 @@ export default function TabsLayout() {
   const { desktop } = useLayout();
   return (
     <Tabs
-      // Wide screens (the website on a computer): a sidebar instead of bottom tabs.
-      tabBar={desktop ? (props: SideNavProps) => <SideNav {...props} /> : undefined}
+      // Wide screens (the website on a computer): the sidebar of DesktopShell replaces the bottom tabs.
+      tabBar={desktop ? () => null : undefined}
       screenOptions={{
         headerShown: false,
         tabBarPosition: desktop ? 'left' : 'bottom',

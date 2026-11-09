@@ -7,7 +7,7 @@ import { api } from '../api/runtime';
 import { useAuth } from '../auth/AuthProvider';
 import { LoadingState } from '../components';
 import { colors, numeric, radius, spacing, typography } from '../theme';
-import { Banner, Card, Freshness, Segmented } from '../ui/kit';
+import { Banner, Card, Chip, Freshness, Segmented, Tabs } from '../ui/kit';
 import { decimalDifference, formatAge, formatDecimal } from './format';
 import { feedLabel, useLiveBook, useNow, useRemote } from './hooks';
 import { cumulativeShares } from './bookModel';
@@ -43,7 +43,7 @@ function Side({ levels, side, shares }: { levels: readonly PublicLevel[]; side: 
 const TRADES_REFRESH_MS = 3_000;
 
 /** Public trades at the exchange, newest first. Never contains VeltriX DEMO orders. */
-function TradeTape({ symbol, baseAsset }: { symbol: string; baseAsset: string }) {
+export function TradeTape({ symbol, baseAsset, dense = false, limit }: { symbol: string; baseAsset: string; dense?: boolean; limit?: number }) {
   const remote = useRemote<MarketTrades>(() => api.marketTrades(symbol), [symbol]);
   const now = useNow();
   const reload = remote.reload;
@@ -60,17 +60,19 @@ function TradeTape({ symbol, baseAsset }: { symbol: string; baseAsset: string })
     );
   }
   const time = (ms: number) => new Date(ms).toTimeString().slice(0, 8);
+  const trades = limit === undefined ? data.trades : data.trades.slice(0, limit);
+  const Wrap = dense ? View : Card;
   return (
-    <Card style={styles.book}>
+    <Wrap style={dense ? styles.denseWrap : styles.book}>
       <View style={styles.headRow}>
         <Text style={[typography.label, styles.muted, styles.tapeTime]}>Время</Text>
         <Text style={[typography.label, styles.muted, styles.tapePrice]}>Цена</Text>
         <Text style={[typography.label, styles.muted, styles.tapeSize]}>Объём {baseAsset}</Text>
       </View>
-      {data.trades.map((t) => {
+      {trades.map((t) => {
         const buy = t.side === 'BUY';
         return (
-          <View key={t.id} style={styles.tapeRow} accessible accessibilityLabel={`${buy ? 'Покупка' : 'Продажа'} ${t.size} ${baseAsset} по ${t.price} в ${time(t.time)}`}>
+          <View key={t.id} style={[styles.tapeRow, dense && styles.denseRow]} accessible accessibilityLabel={`${buy ? 'Покупка' : 'Продажа'} ${t.size} ${baseAsset} по ${t.price} в ${time(t.time)}`}>
             <Text style={[typography.mono, numeric, styles.muted, styles.tapeTime]}>{time(t.time)}</Text>
             <Text style={[typography.mono, numeric, styles.tapePrice, { color: buy ? colors.positive : colors.negative }]}>
               {buy ? '▲' : '▼'} {formatDecimal(t.price, 4, 2)}
@@ -83,7 +85,81 @@ function TradeTape({ symbol, baseAsset }: { symbol: string; baseAsset: string })
         {data.source === 'simulated' ? 'Имитация Bybit' : 'Bybit'} · сделки биржи, без спреда VeltriX · {formatAge(Math.max(0, now - data.fetchedAt))}
         {data.stale ? ' · копия' : ''}
       </Text>
-    </Card>
+    </Wrap>
+  );
+}
+
+/**
+ * Order book of the desktop terminal, in the exchange layout: asks on top (best ask lowest),
+ * the spread and mid price in the middle, bids below; the cumulative depth bar behind each level.
+ * Under it — the public trade tape. Prices are VeltriX quotes (what demo orders execute against)
+ * or raw Bybit levels; the switch says which.
+ */
+export function TerminalBook({ symbol, rows = 11 }: { symbol: string; rows?: number }) {
+  const { config } = useAuth();
+  const [tab, setTab] = useState<Tab>('book');
+  const [source, setSource] = useState<Source>('quote');
+  const state = useLiveBook(symbol, 20);
+  const feed = feedLabel(state);
+  const book = state.book;
+  const view = book === null ? null : source === 'quote' ? book.quote : book.source;
+  const asks = useMemo(() => (view === null ? [] : view.asks.slice(0, rows)), [view, rows]);
+  const bids = useMemo(() => (view === null ? [] : view.bids.slice(0, rows)), [view, rows]);
+  const shares = useMemo(() => cumulativeShares(bids, asks), [bids, asks]);
+  const pair = config?.pairs.find((p) => p.symbol === symbol);
+  const bestAsk = asks[0]?.price;
+  const bestBid = bids[0]?.price;
+  const spread = bestAsk !== undefined && bestBid !== undefined ? decimalDifference(bestAsk, bestBid) : null;
+  const mid = bestAsk !== undefined && bestBid !== undefined ? ((Number(bestAsk) + Number(bestBid)) / 2).toFixed(2) : null;
+  const spreadPct = spread !== null && mid !== null && Number(mid) > 0 ? ((Number(spread) / Number(mid)) * 100).toFixed(3) : null;
+
+  const level = (l: PublicLevel, share: number, side: 'bid' | 'ask') => (
+    <View key={`${side}-${l.price}`} style={styles.tLevel} accessibilityLabel={`${side === 'bid' ? 'Покупка' : 'Продажа'} ${l.price}, объём ${l.size}`}>
+      <View style={[styles.depthBar, styles.barRight, { width: `${Math.round(share * 100)}%`, backgroundColor: side === 'bid' ? colors.positiveMuted : colors.negativeMuted }]} />
+      <Text style={[typography.tableCell, numeric, styles.tPrice, { color: side === 'bid' ? colors.positive : colors.negative }]}>{formatDecimal(l.price, 2, 2)}</Text>
+      <Text style={[typography.tableCell, numeric, styles.tSize]}>{formatDecimal(l.size, 4, 4)}</Text>
+    </View>
+  );
+
+  return (
+    <View style={styles.terminal}>
+      <View style={styles.tHead}>
+        <Tabs options={[{ value: 'book', label: 'Стакан' }, { value: 'trades', label: 'Сделки' }]} value={tab} onChange={(v) => setTab(v as Tab)} accessibilityLabel="Стакан или сделки" />
+        <View style={styles.tHeadRight}>
+          <Freshness state={feed.dot} label={feed.label} />
+        </View>
+      </View>
+      {tab === 'trades' ? (
+        <TradeTape symbol={symbol} baseAsset={pair?.baseAsset ?? ''} dense limit={rows * 2} />
+      ) : (
+        <>
+          <View style={styles.tSources}>
+            <Chip label="VeltriX" selected={source === 'quote'} onPress={() => setSource('quote')} accessibilityLabel="Цены VeltriX со спредом" />
+            <Chip label="Bybit" selected={source === 'source'} onPress={() => setSource('source')} accessibilityLabel="Уровни Bybit без спреда" />
+          </View>
+          <View style={styles.tCols}>
+            <Text style={[typography.micro, styles.tColLabel]}>Цена {pair?.quoteAsset ?? ''}</Text>
+            <Text style={[typography.micro, styles.tColLabel, styles.right]}>Объём {pair?.baseAsset ?? ''}</Text>
+          </View>
+          {view === null ? (
+            state.status === 'reconnecting' ? <Banner tone="error" title="Нет связи с сервером" message="Переподключаемся автоматически…" /> : <LoadingState message="Подключаемся к стакану…" />
+          ) : (
+            <View style={state.status !== 'live' && styles.dimmed}>
+              <View style={styles.tSide}>{[...asks].reverse().map((l, i) => level(l, shares.asks[asks.length - 1 - i] ?? 0, 'ask'))}</View>
+              <View style={styles.tMid} accessible accessibilityLabel={`Средняя цена ${mid ?? 'нет'}, спред ${spread ?? 'нет'}`}>
+                <Text style={[typography.heading, numeric, styles.text]}>{mid === null ? '—' : formatDecimal(mid, 2, 2)}</Text>
+                <Text style={[typography.caption, numeric, styles.muted]}>
+                  спред {spread === null ? '—' : formatDecimal(spread, 2, 2)}
+                  {spreadPct !== null ? ` · ${spreadPct.replace('.', ',')}%` : ''}
+                </Text>
+              </View>
+              <View style={styles.tSide}>{bids.map((l, i) => level(l, shares.bids[i] ?? 0, 'bid'))}</View>
+            </View>
+          )}
+          {state.status !== 'live' && book !== null ? <Text style={[typography.caption, { color: colors.warning }]}>Стакан не обновляется: показан последний полученный.</Text> : null}
+        </>
+      )}
+    </View>
   );
 }
 
@@ -173,6 +249,20 @@ const styles = StyleSheet.create({
   footnote: { color: colors.textTertiary },
   text: { color: colors.textPrimary },
   tapeRow: { flexDirection: 'row', paddingVertical: 4 },
+  denseWrap: { paddingTop: spacing.xs },
+  denseRow: { paddingVertical: 2 },
+  terminal: { gap: spacing.sm },
+  tHead: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between' },
+  tHeadRight: { paddingBottom: spacing.sm },
+  tSources: { flexDirection: 'row', gap: spacing.xs },
+  tCols: { flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: spacing.xs },
+  tColLabel: { color: colors.textTertiary },
+  right: { textAlign: 'right' },
+  tSide: { gap: 1 },
+  tLevel: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 2, paddingHorizontal: spacing.xs, borderRadius: 3, overflow: 'hidden' },
+  tPrice: { fontWeight: '600' },
+  tSize: { color: colors.textSecondary },
+  tMid: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', paddingVertical: spacing.sm, paddingHorizontal: spacing.xs, marginVertical: spacing.xs, borderTopWidth: StyleSheet.hairlineWidth, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.hairlineStrong },
   tapeTime: { flex: 1 },
   tapePrice: { flex: 1.3, textAlign: 'right' },
   tapeSize: { flex: 1, textAlign: 'right' },

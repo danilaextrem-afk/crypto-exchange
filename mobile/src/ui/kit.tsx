@@ -2,12 +2,14 @@ import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { ReactNode, useEffect, useRef, useState } from 'react';
 import { Animated, Pressable, StyleProp, StyleSheet, Switch, Text, TextInput, TextInputProps, View, ViewStyle } from 'react-native';
 
-import { colors, numeric, radius, sizes, spacing, typography } from '../theme';
+import { colors, elevation, numeric, radius, sizes, spacing, typography } from '../theme';
 import { useReduceMotion } from './motion';
 
 /**
- * Future Finance UI kit: the small set of building blocks every 1.0 screen is made of.
- * Cards are hairline-bordered graphite panels; labels are uppercase "terminal" captions.
+ * VeltriX UI kit — design system v2 «Obsidian Terminal».
+ * Panels are graphite with a light hairline on top and a soft drop shadow (light falling on metal);
+ * lime glows only around the one action or live state that matters. Labels are the uppercase
+ * "terminal" voice; numbers are tabular.
  */
 
 export function Card({ children, style, accent = false }: { children: ReactNode; style?: StyleProp<ViewStyle>; accent?: boolean }) {
@@ -255,9 +257,121 @@ export function IconButton({ icon, label, onPress, badge, size = 'md' }: { icon:
   );
 }
 
+/**
+ * Terminal panel: dense card with a header (uppercase title, optional right side) and no outer
+ * margin — the building block of the desktop terminal and the dashboard grid.
+ */
+export function Panel({ title, right, children, style, padded = true, glow = false, fill = false }: { title?: string; right?: ReactNode; children: ReactNode; style?: StyleProp<ViewStyle>; padded?: boolean; glow?: boolean; /** The body takes the remaining height (a chat inside a panel). */ fill?: boolean }) {
+  return (
+    <View style={[styles.panel, glow && styles.panelGlow, style]}>
+      {title !== undefined || right !== undefined ? (
+        <View style={[styles.panelHead, !padded && styles.panelHeadPadded]}>
+          {title !== undefined ? <Text style={[typography.micro, styles.panelTitle]} accessibilityRole="header">{title}</Text> : null}
+          {right !== undefined ? <View style={styles.sectionRight}>{right}</View> : null}
+        </View>
+      ) : null}
+      <View style={[padded && styles.panelBody, fill && styles.panelFill]}>{children}</View>
+    </View>
+  );
+}
+
+/** Page title block of the desktop shell: eyebrow, title, one line of context, actions on the right. */
+export function PageHeader({ eyebrow, title, subtitle, right }: { eyebrow?: string; title: string; subtitle?: string; right?: ReactNode }) {
+  return (
+    <View style={styles.pageHeader}>
+      <View style={styles.rowText}>
+        {eyebrow !== undefined ? <Text style={[typography.micro, styles.eyebrow]}>{eyebrow}</Text> : null}
+        <Text accessibilityRole="header" style={[typography.title, { color: colors.textPrimary }]}>
+          {title}
+        </Text>
+        {subtitle !== undefined ? <Text style={[typography.caption, { color: colors.textSecondary }]}>{subtitle}</Text> : null}
+      </View>
+      {right !== undefined ? <View style={styles.pageHeaderRight}>{right}</View> : null}
+    </View>
+  );
+}
+
+/**
+ * Underlined tabs (terminal sections: «Открытые заявки · История»). Lighter than Segmented:
+ * for switching views inside one panel, not for choosing a value.
+ */
+export function Tabs<T extends string>({ options, value, onChange, accessibilityLabel }: { options: readonly { value: T; label: string; count?: number }[]; value: T; onChange: (value: T) => void; accessibilityLabel?: string }) {
+  return (
+    <View style={styles.tabs} accessibilityRole="tablist" accessibilityLabel={accessibilityLabel}>
+      {options.map((option) => {
+        const active = option.value === value;
+        return (
+          <Pressable key={option.value} accessibilityRole="tab" accessibilityState={{ selected: active }} onPress={() => onChange(option.value)} style={({ hovered }: { pressed: boolean; hovered?: boolean }) => [styles.tab, hovered && !active && styles.tabHover]}>
+            <Text style={[typography.caption, styles.tabText, { color: active ? colors.textPrimary : colors.textTertiary }]}>
+              {option.label}
+              {option.count !== undefined ? <Text style={{ color: active ? colors.accent : colors.textTertiary }}>{`  ${option.count}`}</Text> : null}
+            </Text>
+            <View style={[styles.tabLine, active && styles.tabLineActive]} />
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
+/** Small selectable chip (intervals, indicators, filters). Selected = lime outline + lime text. */
+export function Chip({ label, selected = false, onPress, accessibilityLabel, dot }: { label: string; selected?: boolean; onPress: () => void; accessibilityLabel?: string; dot?: string }) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ selected }}
+      accessibilityLabel={accessibilityLabel ?? label}
+      onPress={onPress}
+      hitSlop={{ top: 6, bottom: 6, left: 2, right: 2 }}
+      style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [styles.chip, selected && styles.chipSelected, (pressed || hovered) && !selected && styles.chipHover]}
+    >
+      {dot !== undefined ? <View style={[styles.chipDot, { backgroundColor: dot }]} /> : null}
+      <Text style={[typography.caption, styles.chipText, { color: selected ? colors.accent : colors.textSecondary }]}>{label}</Text>
+    </Pressable>
+  );
+}
+
+/** A labelled figure for stat bars: «24ч макс · 61 260,00». */
+export function Stat({ label, value, tone = 'default', align = 'left' }: { label: string; value: string; tone?: 'default' | 'positive' | 'negative' | 'muted' | 'accent'; align?: 'left' | 'right' }) {
+  const color = tone === 'positive' ? colors.positive : tone === 'negative' ? colors.negative : tone === 'muted' ? colors.textSecondary : tone === 'accent' ? colors.accent : colors.textPrimary;
+  return (
+    <View style={[styles.stat, align === 'right' && styles.statRight]}>
+      <Text style={[typography.micro, { color: colors.textTertiary }]} numberOfLines={1}>
+        {label}
+      </Text>
+      <Text style={[typography.tableCell, numeric, { color, fontWeight: '600' }]} numberOfLines={1}>
+        {value}
+      </Text>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
-  card: { backgroundColor: colors.surface, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.border, padding: spacing.lg },
-  cardAccent: { borderColor: colors.accentBorder },
+  card: { backgroundColor: colors.surface, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.hairlineStrong, padding: spacing.lg, boxShadow: elevation.panel },
+  cardAccent: { borderColor: colors.accentBorder, boxShadow: `${elevation.panel}, ${elevation.glowSoft}` },
+  panel: { backgroundColor: colors.surface, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.hairlineStrong, boxShadow: elevation.panel, overflow: 'hidden' },
+  panelGlow: { borderColor: colors.accentBorder, boxShadow: `${elevation.panel}, ${elevation.glowSoft}` },
+  panelHead: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 40, paddingHorizontal: spacing.md, paddingTop: spacing.sm, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.hairline },
+  panelHeadPadded: {},
+  panelTitle: { color: colors.textSecondary },
+  panelBody: { padding: spacing.md },
+  panelFill: { flex: 1, minHeight: 0 },
+  pageHeader: { flexDirection: 'row', alignItems: 'flex-end', gap: spacing.lg, flexWrap: 'wrap', marginBottom: spacing.lg },
+  pageHeaderRight: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  eyebrow: { color: colors.accent, marginBottom: 2 },
+  tabs: { flexDirection: 'row', gap: spacing.lg, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.hairlineStrong },
+  tab: { paddingTop: spacing.sm, minHeight: 40, justifyContent: 'space-between' },
+  tabHover: { opacity: 0.85 },
+  tabText: { fontWeight: '700' },
+  tabLine: { height: 2, marginTop: spacing.sm, borderRadius: 1, backgroundColor: 'transparent' },
+  tabLineActive: { backgroundColor: colors.accent, boxShadow: elevation.glowSoft },
+  chip: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 30, paddingHorizontal: spacing.sm + 2, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.hairlineStrong, backgroundColor: colors.surfaceSunken },
+  chipSelected: { borderColor: colors.accentBorder, backgroundColor: colors.accentSoft },
+  chipHover: { backgroundColor: colors.surfaceElevated },
+  chipDot: { width: 8, height: 2, borderRadius: 1 },
+  chipText: { fontWeight: '700' },
+  stat: { gap: 3, minWidth: 0 },
+  statRight: { alignItems: 'flex-end' },
   sectionRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginTop: spacing.xl, marginBottom: spacing.md },
   tick: { width: 3, height: 12, borderRadius: 2, backgroundColor: colors.accent },
   sectionText: { color: colors.textSecondary },
@@ -265,10 +379,10 @@ const styles = StyleSheet.create({
   dot: { width: 8, height: 8, borderRadius: 4 },
   freshness: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
   pill: { alignSelf: 'flex-start', borderRadius: radius.pill, paddingHorizontal: spacing.sm, paddingVertical: 3 },
-  segmented: { flexDirection: 'row', backgroundColor: colors.surface, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.border, padding: 3 },
+  segmented: { flexDirection: 'row', backgroundColor: colors.surfaceSunken, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.hairlineStrong, padding: 3 },
   segment: { flex: 1, minHeight: 40, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.sm },
   // Selection is a raised neutral segment, as in iOS: lime stays the colour of the main action.
-  segmentActive: { backgroundColor: colors.surfaceHigh, borderWidth: 1, borderColor: colors.borderStrong },
+  segmentActive: { backgroundColor: colors.surfaceHigh, borderWidth: 1, borderColor: colors.borderStrong, boxShadow: '0 1px 0 0 rgba(255, 255, 255, 0.06) inset, 0 4px 12px -4px rgba(0, 0, 0, 0.6)' },
   segmentText: { fontWeight: '700' },
   field: { marginBottom: spacing.lg },
   fieldLabel: { color: colors.textSecondary, marginBottom: spacing.sm },
@@ -279,11 +393,11 @@ const styles = StyleSheet.create({
     borderRadius: radius.md,
     borderWidth: 1,
     borderColor: colors.border,
-    backgroundColor: colors.surface,
+    backgroundColor: colors.surfaceSunken,
     paddingHorizontal: spacing.lg,
     gap: spacing.sm,
   },
-  inputFocused: { borderColor: colors.accentBorder },
+  inputFocused: { borderColor: colors.accentBorder, boxShadow: '0 0 0 3px rgba(198, 255, 0, 0.10)' },
   inputError: { borderColor: colors.negative },
   input: { flex: 1, color: colors.textPrimary, paddingVertical: spacing.md },
   fieldError: { color: colors.negative, marginTop: spacing.xs },

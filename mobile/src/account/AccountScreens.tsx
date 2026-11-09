@@ -154,7 +154,7 @@ export function ProfileScreen({ nav }: { nav: ProfileNavigation }) {
 }
 
 /** Settings: every switch changes real behaviour (see backend docs/API.md). */
-export function SettingsScreen() {
+export function SettingsScreen({ onOpenAbout }: { onOpenAbout?: () => void } = {}) {
   const { state, updateSettings, changePassword, config } = useAuth();
   const [error, setError] = useState<string | null>(null);
   const [current, setCurrent] = useState('');
@@ -218,6 +218,12 @@ export function SettingsScreen() {
 
         <SectionLabel>О приложении</SectionLabel>
         <Card style={styles.list}>
+          {onOpenAbout !== undefined ? (
+            <>
+              <ListRow icon="info-outline" title="О платформе" subtitle="Как устроены цены, DEMO, AI и защита данных" onPress={onOpenAbout} />
+              <Divider />
+            </>
+          ) : null}
           <ListRow title="Версия" right={<Text style={styles.muted}>{Constants.expoConfig?.version ?? '1.0.0'}</Text>} />
           <Divider />
           <ListRow title="Сервер" subtitle={backend?.apiUrl ?? 'не настроен'} />

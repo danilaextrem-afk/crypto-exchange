@@ -124,15 +124,16 @@ await step('registration on the site → signed in; the session is an HttpOnly c
   if (readable.includes('vx_session')) throw new Error('document.cookie exposes the session');
 });
 
-await step('desktop layout: sidebar navigation with the brand; dashboard in a centred column', async () => {
-  await page.getByRole('tab', { name: 'Торговля' }).waitFor();
+await step('desktop layout: sidebar with every section (market, AI, account) and the live status line; two-column dashboard', async () => {
+  for (const name of ['Главная', 'Рынок', 'Терминал', 'Портфель', 'История', 'AI Assistant', 'AI Support', 'Настройки', 'О платформе']) await page.getByRole('link', { name, exact: true }).waitFor();
+  await text('Поток котировок: подключён').waitFor({ timeout: 20_000 });
   await text('КАПИТАЛИЗАЦИЯ РЫНКА').waitFor({ timeout: 15_000 });
   await page.waitForTimeout(800);
   await shot('02-dashboard-desktop');
 });
 
 await step('terminal on desktop: chart, order book and order panel side by side', async () => {
-  await page.getByRole('tab', { name: 'Торговля' }).click();
+  await page.getByRole('link', { name: 'Терминал', exact: true }).click();
   await text('LIVE').waitFor({ timeout: 20_000 });
   await text('цены биржи без спреда VeltriX').waitFor({ timeout: 15_000 });
   await page.getByRole('tab', { name: 'Стакан', exact: true }).waitFor();
@@ -159,27 +160,28 @@ await step('limit order: reserve, open list, Esc closes the cancel dialog withou
   await page.getByLabel('Количество, BTC').fill('0.001');
   await page.getByRole('button', { name: 'Выставить: покупка BTC' }).click();
   await page.getByRole('alertdialog').getByRole('button', { name: 'Купить' }).click();
-  await text('Открытые заявки · 1').waitFor({ timeout: 15_000 });
+  await page.getByRole('button', { name: /Отменить заявку: покупка/ }).waitFor({ timeout: 15_000 });
   await text('В резерве заявок: 59,059 USDT').waitFor();
   await page.getByRole('button', { name: /Отменить заявку: покупка/ }).click();
   await page.getByRole('alertdialog').waitFor();
   await page.keyboard.press('Escape');
   await page.getByRole('alertdialog').waitFor({ state: 'detached' });
-  await text('Открытые заявки · 1').waitFor();
+  await page.getByRole('button', { name: /Отменить заявку: покупка/ }).waitFor();
   await shot('05-limit-open-desktop');
   await page.getByRole('button', { name: /Отменить заявку: покупка/ }).click();
   await page.getByRole('alertdialog').getByRole('button', { name: 'Отменить заявку' }).click();
-  await page.getByText('Открытые заявки · 1').waitFor({ state: 'detached', timeout: 15_000 });
+  await page.getByRole('button', { name: /Отменить заявку: покупка/ }).waitFor({ state: 'detached', timeout: 15_000 });
 });
 
 await step('portfolio, markets, history from the same account', async () => {
-  await page.getByRole('tab', { name: 'Портфель' }).click();
+  await page.getByRole('link', { name: 'Портфель', exact: true }).click();
   await text('Стоимость демо-счёта').waitFor({ timeout: 15_000 });
   await text('BTC').waitFor();
   await page.waitForTimeout(600);
   await shot('06-portfolio-desktop');
-  await page.getByRole('tab', { name: 'Рынок' }).click();
+  await page.getByRole('link', { name: 'Рынок', exact: true }).click();
   await text('Ethereum').waitFor({ timeout: 15_000 });
+  await text('Диапазон 24ч').waitFor();
   await page.waitForTimeout(600);
   await shot('07-markets-desktop');
 });
@@ -207,7 +209,7 @@ await step('a deep link reloads into the same signed-in page (session survives r
 
 await step('sign out clears the cookie; the landing is back', async () => {
   await page.goto(`${BASE}/`);
-  await page.getByRole('tab', { name: 'Профиль' }).click();
+  await page.getByRole('link', { name: /^Профиль/ }).click();
   await page.getByRole('button', { name: /Выйти/ }).first().click();
   const dialog = page.getByRole('alertdialog');
   if (await dialog.isVisible().catch(() => false)) await dialog.getByRole('button', { name: /Выйти/ }).last().click();
