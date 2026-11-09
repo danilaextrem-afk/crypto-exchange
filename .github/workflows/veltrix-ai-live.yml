@@ -100,7 +100,7 @@ jobs:
           npm install --prefix tools/web-preview --no-save --no-audit --no-fund playwright@1.63.0
           npx --prefix tools/web-preview playwright install --with-deps chromium
       - name: Screenshots with the real model
-        run: ONLY=assistant,support WIDTHS=390,1440 node tools/web-site/shots.mjs ai-real
+        run: SHOTS_ASK=1 ONLY=assistant,support WIDTHS=390,1440 node tools/web-site/shots.mjs ai-real
       - name: Commit them to the branch
         run: |
           git config user.name "VeltriX CI"; git config user.email "actions@users.noreply.github.com"

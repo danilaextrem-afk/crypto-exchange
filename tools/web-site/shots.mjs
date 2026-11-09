@@ -111,6 +111,23 @@ for (const [name, path, signedIn] of pages) {
     await page.goto(`${BASE}${path}`);
     await page.waitForLoadState('networkidle').catch(() => undefined);
     await page.waitForTimeout(2_500);
+    // SHOTS_ASK=1 (with a real provider): ask one question through the page itself, so the shot shows a
+    // real model answer in the real UI. The answer's source is checked: a help-center fallback fails the run.
+    if (process.env.SHOTS_ASK === '1' && (name === 'assistant' || name === 'support') && width === WIDTHS[0]) {
+      if (name === 'support') {
+        await page.getByRole('tab', { name: 'AI Support' }).click();
+        await page.getByRole('button', { name: 'Новый диалог' }).first().click().catch(() => undefined);
+      }
+      const question = name === 'assistant' ? 'Коротко: сколько у меня свободных USDT и какая последняя сделка?' : 'Почему мою заявку могли отклонить?';
+      await page.getByLabel('Сообщение').fill(question);
+      const reply = page.waitForResponse((r) => r.url().includes('/messages') && r.request().method() === 'POST', { timeout: 90_000 });
+      await page.getByRole('button', { name: 'Отправить' }).click();
+      const body = await (await reply).json();
+      const fallback = body?.data?.fallbackReason ?? null;
+      console.log(`${name}: answer source ${body?.data?.reply?.source} fallback ${fallback}`);
+      if (fallback !== null) errors.push(`${name}: the model did not answer (${fallback}) — not a real answer`);
+      await page.waitForTimeout(2_000);
+    }
     const overflow = await page.evaluate(() => {
       const doc = document.documentElement;
       const wide = [...document.querySelectorAll('body *')].filter((el) => {
@@ -132,4 +149,4 @@ await browser.close();
 backend.kill();
 writeFileSync(join(out, 'report.md'), `# VeltriX — снимки «${label}»\n\nСобрано ${new Date().toISOString()} с настоящей веб-сборки (expo export -p web) на имитации Bybit.\nГоризонтальная прокрутка страницы: ok — нет, ⚠ — есть.\n\n${rows.join('\n')}\n\n${errors.length ? `Ошибки страниц:\n${errors.map((e) => `- ${e}`).join('\n')}\n` : 'Ошибок JavaScript на страницах нет.\n'}`);
 console.log(errors.length ? errors.join('\n') : 'no page errors');
-process.exit(overflowFound && process.env.STRICT ? 1 : 0);
+process.exit((overflowFound && process.env.STRICT) || errors.some((e) => e.includes('not a real answer')) ? 1 : 0);
