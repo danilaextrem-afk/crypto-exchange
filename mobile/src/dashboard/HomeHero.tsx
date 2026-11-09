@@ -83,7 +83,7 @@ export function HomeHero({
             {p === null ? (
               <Text style={[typography.body, styles.inkMuted]}>{portfolio.error !== null ? 'Не загрузился — нажмите' : 'Загружаем…'}</Text>
             ) : (
-              <Text style={[styles.balance, numeric]} numberOfLines={1} adjustsFontSizeToFit>
+              <Text style={[styles.balance, numeric]} numberOfLines={1} adjustsFontSizeToFit accessibilityLabel={hidden ? 'Сумма скрыта' : undefined}>
                 {hidden ? '••••••' : p.totals.equity === null ? '—' : formatDecimal(p.totals.equity, 2, 2)}
               </Text>
             )}

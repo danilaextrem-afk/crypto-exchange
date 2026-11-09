@@ -230,6 +230,9 @@ jobs:
       - name: "Live: the full pipeline suite (context, long dialogs, replay, prompt injection, secrets, limits, errors, monitoring)"
         if: always()
         run: npm run test:ai-live --prefix backend
+      - name: Questions and answers of the live AI run (for review in the log)
+        if: always()
+        run: cat backend/tests-live/*.md 2>/dev/null || echo "no report"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

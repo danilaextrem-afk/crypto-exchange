@@ -48,7 +48,7 @@ export function DemoSummaryCard({ onPress, actions }: { onPress: () => void; act
           <Text style={[typography.body, styles.inkMuted]}>{portfolio.error !== null ? 'Портфель не загрузился — нажмите, чтобы открыть' : 'Загружаем…'}</Text>
         ) : (
           <>
-            <Text style={[styles.balance, numeric]} numberOfLines={1} adjustsFontSizeToFit>
+            <Text style={[styles.balance, numeric]} numberOfLines={1} adjustsFontSizeToFit accessibilityLabel={hidden ? 'Сумма скрыта' : undefined}>
               {hidden ? '••••••' : p.totals.equity === null ? '—' : formatDecimal(p.totals.equity, 2, 2)}
             </Text>
             <View style={styles.pills}>
