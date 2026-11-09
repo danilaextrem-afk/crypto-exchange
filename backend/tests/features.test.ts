@@ -310,10 +310,10 @@ describe('Support: help center and tickets', () => {
     assert.equal(sent.message, 'Текст с невидимыми символами.');
   });
 
-  it('forwards tickets to the support webhook, retries when it is down, and is disabled without one', async () => {
+  it('forwards tickets to the support webhook, retries when it is down; without one stores them as «ожидает обработки» (Phase 9)', async () => {
     const user = await register(stack);
     const status = (await http(stack, '/v1/support/status', { headers: user.auth })).body.data;
-    assert.deepEqual(status, { ticketsEnabled: true, email: 'help@veltrix.example', aiAvailable: true, helpCenter: true });
+    assert.deepEqual(status, { ticketsEnabled: true, operatorConnected: true, email: 'help@veltrix.example', aiAvailable: true, helpCenter: true });
     const ticket = (await http(stack, '/v1/support/tickets', jsonPost({ category: 'trading', subject: 'Вопрос по заявке', message: 'Почему заявка исполнилась частично?' }, user.auth))).body.data.ticket;
     assert.equal(ticket.status, 'forwarded');
     const delivered = received[received.length - 1] as Record<string, string>;
@@ -328,10 +328,14 @@ describe('Support: help center and tickets', () => {
     assert.equal(await stack.app.support.retryPending(), 1);
     await waitFor(async () => (await http(stack, '/v1/support/tickets', { headers: user.auth })).body.data.tickets.every((t: { status: string }) => t.status === 'forwarded'), 2_000, 'delivered');
     const other = await register(noAi);
-    assert.equal((await http(noAi, '/v1/support/status', { headers: other.auth })).body.data.ticketsEnabled, false);
-    const refused = await http(noAi, '/v1/support/tickets', jsonPost({ category: 'other', subject: 'Тест', message: 'Сообщение длиннее десяти' }, other.auth));
-    assert.equal(refused.status, 503);
-    assert.equal(refused.body.error.code, 'FEATURE_DISABLED');
+    const noOperator = (await http(noAi, '/v1/support/status', { headers: other.auth })).body.data;
+    assert.equal(noOperator.ticketsEnabled, true);
+    assert.equal(noOperator.operatorConnected, false, 'the app is told honestly that nobody reads tickets yet');
+    const stored = await http(noAi, '/v1/support/tickets', jsonPost({ subject: 'Не могу войти', message: 'Пишет неверный пароль, хотя пароль верный' }, other.auth));
+    assert.equal(stored.status, 201);
+    assert.equal(stored.body.data.ticket.status, 'pending', 'waits for processing, never pretends to be delivered');
+    assert.equal(stored.body.data.ticket.category, 'account', 'category decided on the server from the text');
+    assert.equal((await http(noAi, '/v1/support/tickets', { headers: other.auth })).body.data.tickets.length, 1, 'kept in the ticket history');
     assert.ok(!JSON.stringify(status).includes('support-secret-path'), 'the webhook URL is never returned');
   });
 });

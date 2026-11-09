@@ -42,6 +42,7 @@ import type {
   PriceAlertView,
   PublicConfig,
   SupportStatus,
+  SupportClassification,
   SupportTicket,
   TicketCategory,
   UpdateAlertRequest,
@@ -414,9 +415,16 @@ export class VeltrixApi {
    * The server waits for the AI up to AI_TIMEOUT_MS (at most 120 s) and then answers from the help
    * center. Retrying with the same `clientMessageId` never asks the AI twice (`replayed: true`).
    */
-  sendMessage(conversationId: string, text: string, clientMessageId?: string, language: AiLanguage = 'auto'): Promise<AiReply> {
+  sendMessage(conversationId: string, text: string, clientMessageId?: string, language: AiLanguage = 'auto', focus: { symbol?: string | null; interval?: string | null } = {}): Promise<AiReply> {
     return this.call<AiReply>('POST', `/v1/ai/conversations/${encodeURIComponent(conversationId)}/messages`, {
-      body: { text, ...(clientMessageId === undefined ? {} : { clientMessageId }), ...(language === 'auto' ? {} : { language }) },
+      body: {
+        text,
+        ...(clientMessageId === undefined ? {} : { clientMessageId }),
+        ...(language === 'auto' ? {} : { language }),
+        // Phase 9: what the user looks at (names only; the server reads the numbers itself).
+        ...(focus.symbol ? { symbol: focus.symbol } : {}),
+        ...(focus.symbol && focus.interval ? { interval: focus.interval } : {}),
+      },
       timeoutMs: 130_000,
     });
   }
@@ -435,6 +443,11 @@ export class VeltrixApi {
 
   async tickets(): Promise<SupportTicket[]> {
     return (await this.call<{ tickets: SupportTicket[] }>('GET', '/v1/support/tickets')).tickets;
+  }
+
+  /** Category the server suggests for a support text (keywords, no AI call). */
+  classifySupport(text: string): Promise<SupportClassification> {
+    return this.call<SupportClassification>('POST', '/v1/support/classify', { body: { text } });
   }
 
   async createTicket(ticket: { category: TicketCategory; subject: string; message: string }): Promise<SupportTicket> {

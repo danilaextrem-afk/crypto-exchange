@@ -112,11 +112,19 @@ async function send(http: OutboundHttp, url: string, headers: Record<string, str
   }
 }
 
+/**
+ * A 429 that is about the DAILY free quota (Groq: «tokens per day (TPD)» / «requests per day (RPD)»;
+ * OpenAI-style: insufficient_quota) — not a short overload. Marked so the user is told plainly.
+ */
+export function isDailyQuota(status: number, text: string): boolean {
+  return status === 429 && /per day|\bTPD\b|\bRPD\b|daily|insufficient_quota|quota/i.test(text);
+}
+
 function failure(response: OutboundResponse, requestIdHeader: string, now: number): AiProviderError {
   const kind = classifyStatus(response.status);
   return new AiProviderError(kind, `AI provider error (HTTP ${response.status})`, {
     status: response.status,
-    providerType: providerErrorType(response.text),
+    providerType: isDailyQuota(response.status, response.text) ? 'daily_quota' : providerErrorType(response.text),
     retryAfterMs: retryAfter(response.headers, now),
     requestId: response.headers.get(requestIdHeader),
   });

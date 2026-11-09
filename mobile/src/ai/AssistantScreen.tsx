@@ -18,7 +18,7 @@ import type { StripTone } from './terminal';
 import { useChat } from './useChat';
 import type { Chat } from './useChat';
 import { readable, useLayout } from '../ui/layout';
-import { AiAside, AiOrb, MarketContextPanel } from './AiAside';
+import { AiAside, AiOrb, FocusBar, MarketContextPanel } from './AiAside';
 
 const HERO: ChatHero = {
   tone: 'accent',
@@ -107,6 +107,7 @@ function AssistantChat({ status, onBack, onOpenArticle, draft }: { status: AiSta
       <KeyboardAvoidingView style={styles.flex} behavior="padding">
         <ScreenHeader title="AI Assistant" subtitle="Рынок, функции VeltriX и ваш демо-портфель" onBack={onBack} />
         <TerminalStrip tone={strip.tone} cells={strip.cells} />
+        <FocusBar />
         <View style={styles.desk}>
           <Panel style={styles.deskChat} padded={false} fill glow>
             {thread}
@@ -131,6 +132,7 @@ function AssistantChat({ status, onBack, onOpenArticle, draft }: { status: AiSta
         }
       />
       <TerminalStrip tone={strip.tone} cells={strip.cells} />
+      <FocusBar />
       {chat.loading ? (
         <LoadingState message="Загружаем диалоги…" />
       ) : chat.loadError !== null ? (

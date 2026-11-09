@@ -21,6 +21,7 @@ import { feedLabel, useLiveQuote, useNow, useRemote } from './hooks';
 import { CandleChart } from './CandleChart';
 import { tickDirection } from './candleModel';
 import { showAlert } from '../ui/dialog';
+import { setMarketFocus } from '../ai/marketFocus';
 
 export { STATUS_LABEL };
 
@@ -120,6 +121,9 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
     if (symbol === null && pairs.length > 0) setSymbol(pairs.find((p) => p.symbol === initialSymbol)?.symbol ?? pairs[0]?.symbol ?? null);
   }, [pairs, symbol, initialSymbol]);
   const pair = pairs.find((p) => p.symbol === symbol) ?? null;
+  useEffect(() => {
+    if (symbol !== null) setMarketFocus({ symbol });
+  }, [symbol]);
   const quoteState = useLiveQuote(symbol);
   const now = useNow();
   const account = useRemote<DemoAccount>(() => api.account(), []);

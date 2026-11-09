@@ -632,7 +632,7 @@ export type AiMessageSource = 'ai' | 'fallback';
 export type AiLimitKind = 'USER_DAILY' | 'GLOBAL_DAILY' | 'USER_RATE' | 'USER_BUSY' | 'SERVER_BUSY' | 'CONVERSATION_FULL';
 
 /** Why an answer came from the fallback instead of the AI provider. */
-export type AiFallbackReason = 'TIMEOUT' | 'RATE_LIMITED' | 'AUTH' | 'BAD_REQUEST' | 'UNAVAILABLE' | 'INVALID_RESPONSE' | 'CIRCUIT_OPEN';
+export type AiFallbackReason = 'TIMEOUT' | 'RATE_LIMITED' | 'AUTH' | 'BAD_REQUEST' | 'UNAVAILABLE' | 'INVALID_RESPONSE' | 'CIRCUIT_OPEN' | 'QUOTA_EXHAUSTED';
 
 export interface AiConversationDetail extends AiConversation {
   messages: AiMessageView[];
@@ -669,9 +669,17 @@ export type TicketCategory = 'account' | 'trading' | 'market_data' | 'bug' | 'ot
 
 export type TicketStatus = 'forwarded' | 'pending' | 'failed';
 
+/** POST /v1/support/classify: the category the server suggests for a support text. */
+export interface SupportClassification {
+  category: TicketCategory;
+  label: string;
+}
+
 export interface SupportStatus {
-  /** false = the server has no destination for tickets; show the help center and `email` instead. */
+  /** Tickets are always stored on the server (Phase 9). */
   ticketsEnabled: boolean;
+  /** false = no helpdesk is connected (SUPPORT_WEBHOOK_URL): tickets wait «ожидает обработки», nobody answers yet. */
+  operatorConnected: boolean;
   email: string | null;
   aiAvailable: boolean;
   helpCenter: true;

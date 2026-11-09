@@ -382,7 +382,7 @@ function HelpCenter({
 
 const STATUS_VIEW: Readonly<Record<SupportTicket['status'], { label: string; tone: 'accent' | 'warning' | 'negative'; text: string }>> = {
   forwarded: { label: 'Передано', tone: 'accent', text: 'Получено поддержкой. Ответ придёт на почту аккаунта.' },
-  pending: { label: 'Ожидает отправки', tone: 'warning', text: 'Сохранено на сервере. Канал поддержки сейчас не отвечает — отправим автоматически.' },
+  pending: { label: 'Ожидает обработки', tone: 'warning', text: 'Сохранено на сервере. Канал поддержки сейчас не отвечает — отправим автоматически.' },
   failed: { label: 'Не доставлено', tone: 'negative', text: 'Передать не удалось. Напишите нам на почту — так вопрос точно не потеряется.' },
 };
 
@@ -403,6 +403,27 @@ function Tickets({ status, draft }: { status: SupportStatus; draft: TicketDraft 
     setSent(null);
   }, [draft]);
   const valid = subject.trim().length >= 3 && message.trim().length >= 10;
+  // Phase 9: the server suggests the category from the text; the user can still pick another one.
+  const [picked, setPicked] = useState(draft?.category !== undefined && draft.category !== 'other');
+  const [suggested, setSuggested] = useState<string | null>(null);
+  useEffect(() => {
+    const text = `${subject}\n${message}`.trim();
+    if (picked || text.length < 8) return;
+    const timer = setTimeout(() => {
+      api
+        .classifySupport(text)
+        .then((c) => {
+          setCategory(c.category);
+          setSuggested(c.label);
+        })
+        .catch(() => undefined);
+    }, 500);
+    return () => clearTimeout(timer);
+  }, [subject, message, picked]);
+  // Honest about who reads it: without a connected helpdesk a ticket waits, nobody answers yet.
+  const pendingText = status.operatorConnected
+    ? STATUS_VIEW.pending.text
+    : 'Сохранено на сервере и ожидает обработки. Оператор поддержки к этому серверу пока не подключён — обращение передадут, когда он появится. Ответы на частые вопросы — в справке.';
 
   if (!status.ticketsEnabled) {
     return (
@@ -420,17 +441,30 @@ function Tickets({ status, draft }: { status: SupportStatus; draft: TicketDraft 
       <Card>
         {sent !== null ? (
           <View style={styles.gapBottom}>
-            <Banner tone="info" title={sent.status === 'forwarded' ? 'Обращение передано в поддержку' : 'Обращение сохранено, отправим при восстановлении связи'} message="Ответ придёт на почту аккаунта." />
+            <Banner
+              tone="info"
+              title={sent.status === 'forwarded' ? 'Обращение передано в поддержку' : status.operatorConnected ? 'Обращение сохранено, отправим при восстановлении связи' : 'Обращение сохранено и ожидает обработки'}
+              message={sent.status === 'forwarded' || status.operatorConnected ? 'Ответ придёт на почту аккаунта.' : 'Оператор пока не подключён: живой ответ не придёт сразу. Статус — в списке ниже.'}
+            />
           </View>
         ) : draft !== null && message === draft.message ? (
           <View style={styles.gapBottom}>
             <Banner tone="info" title={`Черновик из ${draft.origin}`} message="Проверьте и дополните текст перед отправкой. Пароли, коды и ключи не добавляйте." />
           </View>
         ) : null}
+        {!status.operatorConnected ? (
+          <View style={styles.gapBottom}>
+            <Banner tone="warning" title="Оператор поддержки пока не подключён" message="Обращение сохранится со статусом «ожидает обработки». Быстрые ответы — в справке и в чате AI Support." />
+          </View>
+        ) : null}
         <Text style={[typography.label, styles.secondary, styles.gapBottom]}>Тема обращения</Text>
+        {suggested !== null && !picked ? <Text style={[typography.caption, styles.secondary, styles.gapBottom]}>Категория определена по тексту: {suggested}. Можно выбрать другую.</Text> : null}
         <View style={styles.categoryRow}>
           {TICKET_CATEGORIES.map((c) => (
-            <Pressable key={c.value} accessibilityRole="button" accessibilityState={{ selected: category === c.value }} onPress={() => setCategory(c.value)} style={[styles.chip, category === c.value && styles.chipActive]}>
+            <Pressable key={c.value} accessibilityRole="button" accessibilityState={{ selected: category === c.value }} onPress={() => {
+                setCategory(c.value);
+                setPicked(true);
+              }} style={[styles.chip, category === c.value && styles.chipActive]}>
               <Text style={[typography.caption, styles.chipText, category === c.value && styles.chipTextActive]}>{c.label}</Text>
             </Pressable>
           ))}
@@ -477,7 +511,7 @@ function Tickets({ status, draft }: { status: SupportStatus; draft: TicketDraft 
                     </Text>
                     <Pill label={view.label} tone={view.tone} />
                   </View>
-                  <Text style={[typography.caption, styles.secondary]}>{view.text}</Text>
+                  <Text style={[typography.caption, styles.secondary]}>{t.status === 'pending' ? pendingText : view.text}</Text>
                   <Mono>{`${formatDateTime(t.createdAt)} · ${t.id.slice(0, 12)}`}</Mono>
                   {expanded ? (
                     <Text selectable style={[typography.body, styles.secondary, styles.ticketText]}>

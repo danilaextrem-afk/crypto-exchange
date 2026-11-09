@@ -227,6 +227,9 @@ jobs:
           fi
       - name: "Live: Phase 6 requirements (RU/EN, market context, portfolio, chart, no trades, no invented news, support docs, operator hand-over, privacy)"
         run: npm run test:ai-live:phase6 --prefix backend
+      - name: "Live: Phase 9 (context, data honesty, Support classification)"
+        if: always()
+        run: npm run test:ai-live:phase9 --prefix backend
       - name: "Live: the full pipeline suite (context, long dialogs, replay, prompt injection, secrets, limits, errors, monitoring)"
         if: always()
         run: npm run test:ai-live --prefix backend

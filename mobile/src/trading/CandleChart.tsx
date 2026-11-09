@@ -9,6 +9,7 @@ import { api } from '../api/runtime';
 import { colors, numeric, radius, spacing, typography } from '../theme';
 import { Chip, Pill, Segmented } from '../ui/kit';
 import { tapHaptic } from '../ui/motion';
+import { setMarketFocus } from '../ai/marketFocus';
 import type { CandleBox, ChartView } from './candleModel';
 import { boxAtX, candleChangePercent, candleTime, clampView, DEFAULT_VIEW, INDICATORS, indicatorSegments, intervalLabel, layoutCandles, movingAverage, panView, PRICE_SHARE, priceDigits, rangeChangePercent, zoomView } from './candleModel';
 import { formatAge, formatDecimal } from './format';
@@ -151,6 +152,8 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, te
   useEffect(() => {
     setActive(null);
     setView(DEFAULT_VIEW);
+    // AI Assistant answers about the chart on the screen (Phase 9).
+    setMarketFocus({ symbol, interval });
   }, [symbol, interval]);
   const zoom = (factor: number) => {
     tapHaptic();

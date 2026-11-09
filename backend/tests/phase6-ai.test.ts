@@ -68,10 +68,10 @@ describe('Phase 6: market context for the assistant', () => {
   it('current VeltriX quotes and 24h statistics with their age; support gets neither', async () => {
     assert.equal((await ask('assistant', 'Как дела у BTC за сутки?')).status, 201);
     const system = lastSystem();
-    assert.match(system, /Котировка BTCUSDT: покупка 60060\.51, продажа 59940/);
-    assert.match(system, /Статистика 24 ч BTCUSDT \(Bybit, без спреда, получена \d+ с назад\): последняя цена 60000, изменение 1\.61%, максимум 61260, минимум 58740/);
+    assert.match(system, /Котировка VeltriX BTCUSDT \(Bybit \+ спред VeltriX; LIVE\): покупка 60060\.51, продажа 59940/);
+    assert.match(system, /Статистика 24 ч BTCUSDT \(Bybit, без спреда; LIVE, получено \d+ с назад\): последняя цена 60000, изменение 1\.61%, максимум 61260, минимум 58740/);
     assert.equal((await ask('support', 'Как работает график?')).status, 201);
-    assert.doesNotMatch(lastSystem(), /Котировка BTCUSDT|Демо-счёт:/, 'support does not receive account or market data');
+    assert.doesNotMatch(lastSystem(), /Котировка VeltriX|Демо-счёт:/, 'support does not receive account or market data');
     assert.match(lastSystem(), /Свечной график, стакан и лента сделок/, 'support gets the new help article');
   });
 });

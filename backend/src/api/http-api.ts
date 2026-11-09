@@ -1,3 +1,4 @@
+import { CATEGORY_LABEL, classifySupportText } from '../ai/support-classifier.ts';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AccountsService, AuthContext } from '../accounts/accounts-service.ts';
@@ -722,8 +723,11 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
         const clientMessageId = reader.optionalString('clientMessageId', { max: 64, pattern: /^[A-Za-z0-9_-]{8,64}$/, hint: '8-64 letters, digits, "-" or "_"' });
         // Phase 6: RU/EN switch in the app; omitted = the language of the question.
         const language = (reader.optionalString('language', { max: 4, pattern: /^(ru|en|auto)$/, hint: 'language must be ru, en or auto' }) ?? 'auto') as 'ru' | 'en' | 'auto';
+        // Phase 9: what the user is looking at, for AI Assistant (the server reads the numbers itself).
+        const symbol = reader.optionalOneOf('symbol', hub.pairs.map((p) => p.symbol));
+        const interval = reader.optionalOneOf('interval', ['1m', '5m', '15m', '1h', '4h', '1d', '1w'] as const);
         reader.finish();
-        return ok(await ai.sendMessage(auth.userId, id, text, clientMessageId, language), 201);
+        return ok(await ai.sendMessage(auth.userId, id, text, clientMessageId, language, { symbol, interval }), 201);
       },
     },
     {
@@ -789,6 +793,18 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
         return ok({ article });
       },
     },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/support\/classify$/,
+      auth: true,
+      handler: async ({ body }) => {
+        const reader = await body();
+        const text = reader.string('text', { min: 1, max: 4_000 });
+        reader.finish();
+        const { category } = classifySupportText(text);
+        return ok({ category, label: CATEGORY_LABEL[category] });
+      },
+    },
     { method: 'GET', pattern: /^\/v1\/support\/tickets$/, auth: true, handler: ({ auth }) => ok({ tickets: support.list(auth.userId) }) },
     {
       method: 'POST',
@@ -796,7 +812,8 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
       auth: true,
       handler: async ({ auth, body }) => {
         const reader = await body();
-        const category = reader.oneOf<TicketCategory>('category', TICKET_CATEGORIES);
+        // Omitted = decided on the server from the text (support-classifier.ts).
+        const category = reader.optionalOneOf<TicketCategory>('category', TICKET_CATEGORIES);
         const subject = reader.string('subject', { min: 3, max: 120 });
         const message = reader.string('message', { min: 10, max: 4_000 });
         reader.finish();

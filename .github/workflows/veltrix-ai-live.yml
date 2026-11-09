@@ -5,7 +5,7 @@ name: VeltriX — live AI tests (quick)
 on:
   workflow_dispatch:
   push:
-    branches: [veltrix]
+    branches: [veltrix, veltrix-ai-phase9]
     paths: [".github/workflows/veltrix-ai-live.yml", "backend/src/ai/**", "backend/tests-live/**"]
 
 jobs:
@@ -45,6 +45,9 @@ jobs:
           fi
       - name: "Live: Phase 6 requirements"
         run: npm run test:ai-live:phase6 --prefix backend
+      - name: "Live: Phase 9 (context, data honesty, Support classification)"
+        if: always()
+        run: npm run test:ai-live:phase9 --prefix backend
       - name: "Live: full pipeline suite"
         if: always()
         run: npm run test:ai-live --prefix backend

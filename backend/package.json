@@ -21,7 +21,8 @@
     "test:ai-live": "node scripts/check-node.mjs && node --experimental-strip-types --disable-warning=ExperimentalWarning --env-file-if-exists=.env --test --test-reporter=spec tests-live/ai-live.test.ts",
     "smoke:live": "node scripts/check-node.mjs && node --experimental-strip-types --disable-warning=ExperimentalWarning --env-file-if-exists=.env scripts/live-smoke.ts",
     "backup": "node scripts/check-node.mjs && node --experimental-strip-types --disable-warning=ExperimentalWarning --env-file-if-exists=.env src/ops/backup-cli.ts",
-    "test:ai-live:phase6": "node scripts/check-node.mjs && node --experimental-strip-types --disable-warning=ExperimentalWarning --env-file-if-exists=.env --test --test-reporter=spec tests-live/ai-live-phase6.test.ts"
+    "test:ai-live:phase6": "node scripts/check-node.mjs && node --experimental-strip-types --disable-warning=ExperimentalWarning --env-file-if-exists=.env --test --test-reporter=spec tests-live/ai-live-phase6.test.ts",
+    "test:ai-live:phase9": "node scripts/check-node.mjs && node --experimental-strip-types --disable-warning=ExperimentalWarning --env-file-if-exists=.env --test --test-reporter=spec tests-live/ai-live-phase9.test.ts"
   },
   "devDependencies": {
     "@types/node": "26.6.3",

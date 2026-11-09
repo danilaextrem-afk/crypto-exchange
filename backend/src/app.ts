@@ -1,3 +1,5 @@
+import { buildAssistantContext } from './ai/assistant-context.ts';
+import type { AssistantRequestContext } from './ai/assistant-context.ts';
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
@@ -160,9 +162,14 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
     provider,
     clock,
     logger: logger.child({ component: 'ai' }),
-    assistantContext: (userId) => assistantContext(userId),
-    prepareContext: async () => {
-      await Promise.allSettled(hub.pairs.map((pair) => marketStats.ticker(pair.symbol)));
+    assistantContext: (userId, question, request) => assistantContext(userId, question, request),
+    prepareContext: async (request) => {
+      // Fresh 24h statistics (and candles of the chart the user is looking at) before the answer.
+      const pairs = request.symbol !== undefined && hub.pairs.some((p) => p.symbol === request.symbol) ? [request.symbol] : hub.pairs.map((p) => p.symbol);
+      await Promise.allSettled([
+        ...pairs.map((symbol) => marketStats.ticker(symbol)),
+        ...(request.symbol !== undefined && request.interval !== undefined && pairs.length === 1 ? [candles.get(request.symbol, request.interval)] : []),
+      ]);
     },
     canUseAi: (userId) => accounts.canUseAi(userId),
     onBlocked: (userId) => audit.record('ai.blocked_unverified', { userId }),
@@ -200,26 +207,39 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
     },
   });
 
-  /** Numbers only: no e-mail, name or ids reach the AI provider. */
-  function assistantContext(userId: string): string {
-    const view = portfolio.get(userId);
-    const lines = [`Время сервера: ${new Date(clock.now()).toISOString()}`, `Демо-счёт: деньги ${view.cash} ${view.quoteAsset} (из них в резерве открытых лимитных заявок ${view.cashLocked}), начальный баланс ${view.initialBalance}.`];
-    for (const p of view.positions.filter((x) => x.quantity !== '0')) {
-      lines.push(`Позиция ${p.asset}: ${p.quantity}, средняя цена ${p.averageCost ?? '—'}, цена продажи VeltriX ${p.markPrice ?? 'нет данных'}, нереализованный результат ${p.unrealizedPnl ?? 'нет данных'}.`);
-    }
-    lines.push(`Итог: стоимость ${view.totals.equity ?? 'нет данных'}, результат ${view.totals.totalPnl ?? 'нет данных'} ${view.quoteAsset}.`);
-    for (const pair of hub.pairs) {
-      const quote = pair.quotes.getQuote();
-      lines.push(quote.ok ? `Котировка ${pair.symbol}: покупка ${quote.quote.ask.toString()}, продажа ${quote.quote.bid.toString()} (Bybit + спред VeltriX).` : `Котировка ${pair.symbol}: нет актуальных данных.`);
-      // Public 24h statistics (exchange prices, no VeltriX spread), with their age; never invented.
-      const day = marketStats.peekTicker(pair.symbol);
-      lines.push(
-        day === null
-          ? `Статистика 24 ч ${pair.symbol}: нет данных.`
-          : `Статистика 24 ч ${pair.symbol} (Bybit, без спреда, получена ${Math.round((clock.now() - day.fetchedAt) / 1000)} с назад): последняя цена ${day.lastPrice}, изменение ${day.changePercent24h}%, максимум ${day.high24h}, минимум ${day.low24h}, объём ${day.volume24h}.`,
-      );
-    }
-    return lines.join('\n');
+  /** Numbers only: no e-mail, name or ids reach the AI provider; only what the question needs (Phase 9). */
+  function assistantContext(userId: string, question: string, request: AssistantRequestContext): string {
+    return buildAssistantContext(question, request, {
+      now: clock.now(),
+      pairs: hub.pairs.map((p) => p.symbol),
+      staleAfterMs: config.market.staleAfterMs,
+      quote: (symbol) => {
+        const result = hub.pairs.find((p) => p.symbol === symbol)?.quotes.getQuote();
+        // The quote service refuses stale books: a quote it returns is live.
+        return result !== undefined && result.ok ? { symbol, ask: result.quote.ask.toString(), bid: result.quote.bid.toString(), ageMs: 0 } : { symbol, ask: null, bid: null, ageMs: null };
+      },
+      day: (symbol) => {
+        const d = marketStats.peekTicker(symbol);
+        return d === null ? null : { lastPrice: d.lastPrice, changePercent24h: d.changePercent24h, high24h: d.high24h, low24h: d.low24h, volume24h: d.volume24h, ageMs: clock.now() - d.fetchedAt };
+      },
+      candles: (symbol, interval) => {
+        const c = candles.peek(symbol, interval);
+        return c === null ? null : { candles: c.candles, ageMs: clock.now() - c.fetchedAt };
+      },
+      account: () => {
+        const view = portfolio.get(userId);
+        return {
+          quoteAsset: view.quoteAsset,
+          cash: view.cash,
+          cashLocked: view.cashLocked,
+          initialBalance: view.initialBalance,
+          positions: view.positions.map((p) => ({ asset: p.asset, quantity: p.quantity, averageCost: p.averageCost, markPrice: p.markPrice, unrealizedPnl: p.unrealizedPnl })),
+          equity: view.totals.equity,
+          totalPnl: view.totals.totalPnl,
+        };
+      },
+      orders: (limit) => ledger.listOrders(userId, { limit, before: null, symbol: null }).items,
+    });
   }
 
   const wsApi = new WsApiServer({
