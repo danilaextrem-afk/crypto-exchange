@@ -1,8 +1,8 @@
 <?xml version='1.0' encoding='UTF-8'?>
 <testsuites>
-  <testsuite name="Test Suite" device="test" tests="1" failures="1" time="165.329" timestamp="2026-11-09T12:12:22">
-    <testcase id="flow" name="flow" classname="flow" file="flow.yaml" time="165.217" timestamp="2026-11-09T12:12:22" status="ERROR">
-      <failure>Assertion is false: "LIVE" is visible</failure>
+  <testsuite name="Test Suite" device="test" tests="1" failures="1" time="207.752" timestamp="2026-11-09T12:41:54">
+    <testcase id="flow" name="flow" classname="flow" file="flow.yaml" time="207.642" timestamp="2026-11-09T12:41:54" status="ERROR">
+      <failure>Element not found: Text matching regex: Запятая</failure>
     </testcase>
   </testsuite>
 </testsuites>
