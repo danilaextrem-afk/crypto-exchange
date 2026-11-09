@@ -130,6 +130,9 @@ jobs:
         run: |
           rm -rf docs/design/android-390 && mkdir -p docs/design/android-390
           cp tools/android-e2e/shots/*.png docs/design/android-390/ 2>/dev/null || true
+          # Maestro may write takeScreenshot files next to the flow, into its debug folder or ~/.maestro.
+          find tools/android-e2e "$HOME/.maestro" -name "[0-9][0-9]-*.png" -newer tools/android-e2e/flow.yaml 2>/dev/null | while read -r f; do cp "$f" docs/design/android-390/; done
+          ls docs/design/android-390
           cp tools/android-e2e/report.xml docs/design/android-390/ 2>/dev/null || true
           git config user.name "VeltriX CI"; git config user.email "actions@users.noreply.github.com"
           git add docs/design/android-390

@@ -59,11 +59,19 @@ export function InlineField({
 const KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', 'back', '0', ','] as const;
 
 /** The VeltriX numpad: big lime digits on black, as in the owner's reference. */
-export function Numpad({ onKey, onDone, target }: { onKey: (key: string) => void; onDone: () => void; target: string }) {
+export function Numpad({ onKey, onDone, target, value, placeholder }: { onKey: (key: string) => void; onDone: () => void; target: string; value?: string; placeholder?: string }) {
   return (
     <View style={styles.pad} accessibilityLabel={`Цифровая клавиатура: ${target}`}>
       <View style={styles.padHead}>
-        <Text style={[typography.micro, styles.padTitle]}>{target}</Text>
+        <View style={styles.padTarget}>
+          <Text style={[typography.micro, styles.padTitle]}>{target}</Text>
+          {value !== undefined ? (
+            // The value being typed, right above the keys: the field itself may be scrolled off a small phone.
+            <Text accessibilityLiveRegion="polite" numberOfLines={1} style={[styles.padValue, value === '' && styles.padValueEmpty]}>
+              {value === '' ? (placeholder ?? '0') : value}
+            </Text>
+          ) : null}
+        </View>
         <Pressable accessibilityRole="button" accessibilityLabel="Готово, скрыть клавиатуру" onPress={onDone} hitSlop={10} style={styles.done}>
           <Text style={[typography.label, styles.doneText]}>Готово</Text>
         </Pressable>
@@ -99,6 +107,9 @@ const styles = StyleSheet.create({
   pad: { backgroundColor: '#000000', borderRadius: radius.xxl, padding: spacing.lg, gap: spacing.sm, borderWidth: 1, borderColor: colors.hairline },
   padHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   padTitle: { color: colors.textTertiary },
+  padTarget: { flex: 1, minWidth: 0, gap: 2 },
+  padValue: { color: colors.sheet, fontSize: 28, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  padValueEmpty: { color: colors.textTertiary },
   done: { paddingHorizontal: spacing.md, paddingVertical: spacing.xs, borderRadius: radius.pill, backgroundColor: colors.sheet },
   doneText: { color: colors.onSheet },
   grid: { flexDirection: 'row', flexWrap: 'wrap' },

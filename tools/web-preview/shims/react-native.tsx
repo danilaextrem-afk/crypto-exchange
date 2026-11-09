@@ -168,7 +168,21 @@ export function Pressable({ style, children, onPress, disabled, ...rest }: BaseP
 }
 export const TouchableOpacity = Pressable;
 
-export function ScrollView({ style, contentContainerStyle, children, horizontal }: BaseProps) {
+export const ScrollView = forwardRef(function ScrollView({ style, contentContainerStyle, children, horizontal, onLayout }: BaseProps & { onLayout?: (e: LayoutEvent) => void }, ref) {
+  const host = useRef<HTMLDivElement | null>(null);
+  useImperativeHandle(ref as never, () => ({
+    scrollTo: ({ y = 0, animated = true }: { y?: number; animated?: boolean }) => host.current?.scrollTo({ top: y, behavior: animated ? 'smooth' : 'auto' }),
+    scrollToEnd: () => host.current?.scrollTo({ top: 1e9, behavior: 'smooth' }),
+  }));
+  useEffect(() => {
+    const el = host.current;
+    if (!onLayout || !el) return undefined;
+    const report = () => onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: el.clientWidth, height: el.clientHeight } } });
+    report();
+    const observer = new ResizeObserver(report);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [onLayout]);
   const outer = toCss(flattenStyle(style));
   const inner = toCss(flattenStyle(contentContainerStyle));
   if (horizontal) {
@@ -179,11 +193,11 @@ export function ScrollView({ style, contentContainerStyle, children, horizontal 
     );
   }
   return (
-    <div className="rn-v rn-scroll" style={outer}>
+    <div ref={host} className="rn-v rn-scroll" style={outer}>
       <div className="rn-v" style={inner}>{children}</div>
     </div>
   );
-}
+});
 
 function renderSlot(slot: unknown): ReactNode {
   if (slot === null || slot === undefined || slot === false) return null;

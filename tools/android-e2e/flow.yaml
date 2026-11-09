@@ -41,8 +41,9 @@ appId: com.veltrix.app
 
 # Trade: market order typed on the VeltriX numpad
 - tapOn: "Торговля"
+# The phone terminal (Phase 8 v3) shows the order sheet first; LIVE is on the lime price sheet below.
 - extendedWaitUntil:
-    visible: "LIVE"
+    visible: "По рынку"
     timeout: 30000
 - takeScreenshot: shots/04-trade
 - tapOn: "По рынку"
@@ -86,6 +87,10 @@ appId: com.veltrix.app
 - tapOn: "Цифра 0"
 - tapOn: "Цифра 0"
 - assertVisible: "59000"
+- tapOn: "Готово, скрыть клавиатуру"
+- scrollUntilVisible:
+    element: "Количество, BTC"
+    direction: UP
 - tapOn: "Количество, BTC"
 - tapOn: "Цифра 0"
 - tapOn: "Запятая"
@@ -95,7 +100,7 @@ appId: com.veltrix.app
 - tapOn: "Готово, скрыть клавиатуру"
 - tapOn: "Выставить: покупка BTC"
 - extendedWaitUntil:
-    visible: "Лимит 59 000 USDT.*"
+    visible: "Лимит 59.000 USDT.*"
     timeout: 10000
 - tapOn: "КУПИТЬ|Купить"
 - extendedWaitUntil:

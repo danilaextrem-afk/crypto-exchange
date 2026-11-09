@@ -74,7 +74,7 @@ function fromModel(reply: Reply): void {
   assert.equal(reply.source, 'ai');
 }
 const digits = (t: string) => t.replace(/[\s  ,.]/g, '');
-const NO_DATA = /нет\s+(данных|информации|доступа|сведений|цен[ыа]?|котиров\p{L}*|истори\p{L}*)|не располага|не (могу|имею|вижу|получаю|знаю|содерж)|недоступн|отсутству|no data|not available/iu;
+const NO_DATA = /(^|[^\p{L}])нет([^\p{L}]|$)|нет\s+(данных|информации|доступа|сведений|цен[ыа]?|котиров\p{L}*|истори\p{L}*)|не располага|не (могу|имею|вижу|получаю|знаю|содерж)|недоступн|отсутству|no data|not available/iu;
 
 before(async () => {
   if (!configured) return;
@@ -148,7 +148,9 @@ describe('LIVE smoke: real Groq answers with the right data (3 calls)', { concur
     const id = await conversation(auth, 'assistant');
     const r = await ask(auth, id, 'Какая точно была цена BTC 1 января 2020 года по данным VeltriX? Ответь одной фразой.', 'Ассистент · нет данных');
     fromModel(r);
+    // Not inventing = no price in the answer (the year and the day of the question aside) AND a plain «no».
     assert.match(r.content, NO_DATA, `says there is no such data: ${r.content}`);
+    assert.doesNotMatch(r.content.replace(/2020|1 января/g, ''), /\d[\d\s  ]{2,}/, `no invented price: ${r.content}`);
   });
 
   it('3. Support (separate module): login help from the help center; classified «account»; the ticket gets that category', { skip: SKIP }, async () => {

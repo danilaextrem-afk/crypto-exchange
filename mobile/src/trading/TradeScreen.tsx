@@ -133,6 +133,8 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
   const { desktop, width } = useLayout();
   const [ordersTab, setOrdersTab] = useState<'open' | 'recent'>('open');
   const [pad, setPad] = useState<'price' | 'qty' | null>(null);
+  const phoneScroll = useRef<{ scrollTo(options: { y: number; animated?: boolean }): void } | null>(null);
+  const viewportHeight = useRef(0);
   const [orderType, setOrderType] = useState<OrderType>('MARKET');
   const [limitText, setLimitText] = useState('');
   const openOrders = useRemote(() => (symbol === null ? Promise.resolve({ items: [], nextCursor: null }) : api.openOrders(symbol)), [symbol]);
@@ -598,6 +600,12 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
   // Dark chart with round tools → black order sheet (Лимит / По рынку, «Цена», «Количество»,
   // «Продать» / «Купить») → lime sheet with the pair and its price → the VeltriX numpad.
   const retry = pending !== null && sendError !== null;
+  // The numpad opens under the price sheet: on a 390×844 phone that is below the fold, so the screen
+  // scrolls it into view (with the field above it) the moment it appears.
+  const revealNumpad = (layout: { y: number; height: number }) => {
+    if (viewportHeight.current <= 0) return;
+    phoneScroll.current?.scrollTo({ y: Math.max(0, layout.y + layout.height - viewportHeight.current + spacing.lg), animated: true });
+  };
   const sideLabel = (s2: OrderSide) => (limit ? `Выставить: ${s2 === 'BUY' ? 'покупка' : 'продажа'} ${baseAsset}` : `${s2 === 'BUY' ? 'Купить' : 'Продать'} ${baseAsset}`);
   const phoneOrder = (
     <BlackSheet style={styles.orderSheet}>
@@ -685,6 +693,10 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
   return (
     <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView
+        ref={phoneScroll}
+        onLayout={(e: { nativeEvent: { layout: { height: number } } }) => {
+          viewportHeight.current = e.nativeEvent.layout.height;
+        }}
         contentContainerStyle={styles.content}
         keyboardShouldPersistTaps="handled"
         refreshControl={<RefreshControl tintColor={colors.accent} refreshing={account.refreshing} onRefresh={() => void Promise.all([account.reload(), recent.reload()])} />}
@@ -706,8 +718,11 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
           {priceSheet}
         </View>
         {pad !== null ? (
+          <View onLayout={(e) => revealNumpad(e.nativeEvent.layout)}>
           <Numpad
             target={pad === 'price' ? `Цена, ${quoteAsset}` : `Количество, ${baseAsset}`}
+            value={pad === 'price' ? limitText : quantity}
+            placeholder={pad === 'price' ? (price ?? '0') : pair === null ? '0' : formatDecimal(pair.minQuantity)}
             onDone={() => setPad(null)}
             onKey={(key) => {
               setResult(null);
@@ -715,6 +730,7 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
               else setQuantity((v) => applyKey(v, key));
             }}
           />
+          </View>
         ) : null}
         {sendError !== null ? (
           <View style={styles.gap}>
