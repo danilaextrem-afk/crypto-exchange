@@ -6,8 +6,8 @@ on:
   workflow_dispatch:
     inputs:
       suites:
-        description: "Live suites to run (the free Groq tier allows ~200K tokens a day): phase6, phase9, full"
-        default: "phase9"
+        description: "Live suites to run (the free Groq tier allows ~200K tokens a day): smoke (3 calls), phase6, phase9, full"
+        default: "smoke"
   push:
     branches: [veltrix, veltrix-ai-phase9]
     paths: [".github/workflows/veltrix-ai-live.yml", "backend/src/ai/**", "backend/tests-live/**"]
@@ -23,7 +23,7 @@ jobs:
       AI_MODEL: ${{ vars.VELTRIX_AI_MODEL || 'openai/gpt-oss-120b' }}
       AI_REASONING_EFFORT: ${{ vars.VELTRIX_AI_REASONING_EFFORT || 'low' }}
       AI_LIVE_GAP_MS: "20000"   # free tier: tokens per minute are limited
-      SUITES: ${{ inputs.suites || 'phase9' }}   # a push runs only Phase 9: the daily free quota is small
+      SUITES: ${{ inputs.suites || 'smoke' }}   # a push runs only the economical check: the daily free quota is small
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -48,6 +48,9 @@ jobs:
             echo "--- Groq models visible to this key:"
             curl -s -H "authorization: Bearer $KEY_TRIM" "$AI_BASE_URL/models" | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{try{const j=JSON.parse(d);if(j.error){console.log('error:',j.error.message);return}console.log(j.data.map(m=>m.id).sort().join('\n'))}catch(e){console.log('unreadable reply')}})"
           fi
+      - name: "Live: economical check (3 model calls)"
+        if: contains(env.SUITES, 'smoke')
+        run: npm run test:ai-live:smoke --prefix backend
       - name: "Live: Phase 6 requirements"
         if: contains(env.SUITES, 'phase6')
         run: npm run test:ai-live:phase6 --prefix backend
@@ -74,7 +77,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     needs: ai-live
-    if: always() && github.ref == 'refs/heads/veltrix-ai-phase9'
+    # Only after real answers were confirmed: with the daily quota gone the shots would show the fallback.
+    if: needs.ai-live.result == 'success' && github.ref == 'refs/heads/veltrix-ai-phase9'
     permissions:
       contents: write
     env:

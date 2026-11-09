@@ -225,14 +225,10 @@ jobs:
           else
             echo "Live AI tests with $AI_BASE_URL, model $AI_MODEL (key from the repository secret)."
           fi
-      - name: "Live: Phase 6 requirements (RU/EN, market context, portfolio, chart, no trades, no invented news, support docs, operator hand-over, privacy)"
-        run: npm run test:ai-live:phase6 --prefix backend
-      - name: "Live: Phase 9 (context, data honesty, Support classification)"
-        if: always()
-        run: npm run test:ai-live:phase9 --prefix backend
-      - name: "Live: the full pipeline suite (context, long dialogs, replay, prompt injection, secrets, limits, errors, monitoring)"
-        if: always()
-        run: npm run test:ai-live --prefix backend
+      # The free Groq tier allows ~200K tokens a day; the full live suites take most of it. A build runs
+      # only the economical check (3 model calls); the full suites run from the quick live workflow by hand.
+      - name: "Live: economical check of real model answers (3 calls: account+history+chart, no data, Support)"
+        run: npm run test:ai-live:smoke --prefix backend
       - name: Questions and answers of the live AI run (for review in the log)
         if: always()
         run: cat backend/tests-live/*.md 2>/dev/null || echo "no report"
