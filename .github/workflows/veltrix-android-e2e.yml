@@ -6,7 +6,7 @@ name: VeltriX — Android E2E (APK on an emulator, every screen)
 on:
   workflow_dispatch:
   push:
-    branches: [veltrix-design]
+    branches: [veltrix-design, veltrix-ai-phase9]
     paths: [".github/workflows/veltrix-android-e2e.yml", "tools/android-e2e/**"]
 
 concurrency:
@@ -87,16 +87,22 @@ jobs:
           disable-animations: true
           emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           script: |
+            # A slow software-GPU emulator can show «System UI isn't responding» over the app; such
+            # system dialogs are not part of VeltriX, so they are switched off for the test.
+            adb shell settings put global hide_error_dialogs 1
+            adb shell settings put secure anr_show_background 0 || true
             adb shell wm size 1170x2532
             adb shell wm density 480
             adb install -r VeltriX-e2e.apk
             adb reverse tcp:8080 tcp:8080
             mkdir -p tools/android-e2e/shots
-            adb shell monkey -p com.veltrix.app -c android.intent.category.LAUNCHER 1; sleep 15; adb exec-out screencap -p > tools/android-e2e/shots/00-first-launch.png
+            sleep 20; adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS || true
+            adb shell monkey -p com.veltrix.app -c android.intent.category.LAUNCHER 1; sleep 40; adb exec-out screencap -p > tools/android-e2e/shots/00-first-launch.png
             cd tools/android-e2e && maestro test flow.yaml -e EMAIL=android.e2e.$(date +%s)@example.com --format junit --output report.xml --debug-output debug; echo $? > exit.txt; cd ../..
             adb exec-out screencap -p > tools/android-e2e/shots/99-last.png
             adb logcat -d > tools/android-e2e/logcat.txt
-            if grep -E "FATAL EXCEPTION.*|AndroidRuntime: Process: com.veltrix.app" tools/android-e2e/logcat.txt; then echo "::error::crash in logcat"; exit 1; fi
+            grep -B2 -A12 "FATAL EXCEPTION" tools/android-e2e/logcat.txt | head -60 || true
+            if grep -q "AndroidRuntime: Process: com.veltrix.app" tools/android-e2e/logcat.txt; then echo "::error::VeltriX crashed (see above)"; exit 1; fi
             exit $(cat tools/android-e2e/exit.txt)
       - name: The server saw the Android account, its filled market order and the cancelled limit order
         if: always()
@@ -110,7 +116,7 @@ jobs:
             for (const n of t.filter(x=>/order/.test(x))) console.log(n, JSON.stringify(db.prepare('select * from '+n).all()).slice(0, 2000));
           "
       - name: Commit the Android screenshots to the branch (docs/design/android-390)
-        if: always() && github.ref == 'refs/heads/veltrix-design'
+        if: always() && (github.ref_name == 'veltrix-design' || github.ref_name == 'veltrix-ai-phase9')
         run: |
           rm -rf docs/design/android-390 && mkdir -p docs/design/android-390
           cp tools/android-e2e/shots/*.png docs/design/android-390/ 2>/dev/null || true
@@ -118,7 +124,7 @@ jobs:
           git config user.name "VeltriX CI"; git config user.email "actions@users.noreply.github.com"
           git add docs/design/android-390
           git commit -q -m "Android E2E screenshots (run ${{ github.run_id }}) [skip ci]" || exit 0
-          git pull -q --rebase --autostash origin veltrix-design && git push -q origin HEAD:veltrix-design
+          git pull -q --rebase --autostash origin ${{ github.ref_name }} && git push -q origin HEAD:${{ github.ref_name }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
