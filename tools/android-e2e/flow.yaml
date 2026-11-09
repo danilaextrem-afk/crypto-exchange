@@ -52,8 +52,14 @@ appId: com.veltrix.app
     visible: "Цифра 7"
     timeout: 10000
 - tapOn: "Цифра 0"
-- tapOn:
-    id: "numpad-comma"
+- waitForAnimationToEnd:
+    timeout: 5000
+- takeScreenshot: shots/04b-after-zero
+- retry:
+    maxRetries: 3
+    commands:
+      - tapOn:
+          id: "numpad-comma"
 - tapOn: "Цифра 0"
 - tapOn: "Цифра 1"
 - tapOn: "Цифра 5"

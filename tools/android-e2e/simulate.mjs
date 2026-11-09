@@ -39,12 +39,20 @@ function parseFlow(text) {
     }
     const opts = {};
     let sub = null;
+    let itemIndent = -1;
     while (i + 1 < lines.length && /^\s+/.test(lines[i + 1])) {
       i++;
+      const indent = /^\s*/.exec(lines[i])[0].length;
       const kv = /^\s+(\w+):\s*(.*)$/.exec(lines[i]);
       const item = /^\s+- (\w+):\s*(.*)$/.exec(lines[i]);
-      if (item !== null) (sub ??= []).push({ cmd: item[1], arg: unq(item[2]) });
-      else if (kv !== null && kv[2] !== '') opts[kv[1]] = unq(kv[2]);
+      if (item !== null) {
+        (sub ??= []).push({ cmd: item[1], arg: item[2] === '' ? {} : unq(item[2]) });
+        itemIndent = indent;
+      } else if (kv !== null && kv[2] !== '') {
+        const last = sub?.at(-1);
+        if (last !== undefined && indent > itemIndent + 2 && typeof last.arg === 'object') last.arg[kv[1]] = unq(kv[2]);
+        else opts[kv[1]] = unq(kv[2]);
+      }
     }
     out.push({ cmd, arg: opts, sub });
   }
@@ -154,6 +162,11 @@ async function run(cmds) {
           await page.keyboard.type(a);
           break;
         case 'hideKeyboard':
+        case 'waitForAnimationToEnd':
+          break;
+        case 'retry':
+          await run(inner);
+          n -= inner.length;
           break;
         case 'back':
           await tap('Назад');
@@ -171,7 +184,7 @@ async function run(cmds) {
         default:
           throw new Error(`unknown command ${cmd}`);
       }
-      if (cmd !== 'repeat') console.log(`  ✔ ${label}`);
+      if (cmd !== 'repeat' && cmd !== 'retry') console.log(`  ✔ ${label}`);
     } catch (error) {
       console.log(`  ✖ ${label}: ${error.message}`);
       await page.screenshot({ path: join(here, 'sim-failed.png') });
