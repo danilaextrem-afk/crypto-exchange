@@ -528,3 +528,14 @@ export type StyleProp<T> = T | unknown;
 export type ViewStyle = Style;
 export type TextStyle = Style;
 void Children;
+
+/** Share (Phase 11 journal export): the preview never runs the native branch; kept for imports. */
+export const Share = {
+  sharedAction: 'sharedAction',
+  dismissedAction: 'dismissedAction',
+  async share(content: { message: string; title?: string }): Promise<{ action: string }> {
+    const nav = (globalThis as { navigator?: { share?: (d: { text: string; title?: string }) => Promise<void> } }).navigator;
+    if (nav?.share) await nav.share({ text: content.message, title: content.title });
+    return { action: 'sharedAction' };
+  },
+};

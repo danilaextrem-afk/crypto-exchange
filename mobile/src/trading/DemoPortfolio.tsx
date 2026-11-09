@@ -58,7 +58,7 @@ function SheetValue({ label, value, k }: { label: string; value: string; k: { in
 }
 
 /** "Демо-счёт" section of the Portfolio tab: value, P&L and positions of the DEMO account. */
-export function DemoPortfolio({ onTrade, onOpenHistory }: { onTrade: (symbol?: string) => void; onOpenHistory: () => void }) {
+export function DemoPortfolio({ onTrade, onOpenHistory, onOpenAnalytics, onOpenJournal }: { onTrade: (symbol?: string) => void; onOpenHistory: () => void; onOpenAnalytics?: () => void; onOpenJournal?: () => void }) {
   const settings = useSettings();
   const hidden = settings.hideBalances;
   const portfolio = useRemote<Portfolio>(() => api.portfolio(), []);
@@ -130,6 +130,8 @@ export function DemoPortfolio({ onTrade, onOpenHistory }: { onTrade: (symbol?: s
 
       <ValueHistoryCard hidden={hidden} quoteAsset={p.quoteAsset} />
       <View style={styles.actions}>
+        {onOpenAnalytics !== undefined ? <Button label="Аналитика результатов" variant="secondary" onPress={onOpenAnalytics} /> : null}
+        {onOpenJournal !== undefined ? <Button label="Журнал сделок" variant="secondary" onPress={onOpenJournal} /> : null}
         <Button label="История операций" variant="secondary" onPress={onOpenHistory} />
         <Button label="Сбросить демо-счёт" variant="danger" loading={resetting} onPress={reset} />
       </View>
@@ -212,6 +214,8 @@ export function DemoPortfolio({ onTrade, onOpenHistory }: { onTrade: (symbol?: s
       ) : null}
 
       <View style={styles.actions}>
+        {onOpenAnalytics !== undefined ? <Button label="Аналитика результатов" variant="secondary" onPress={onOpenAnalytics} /> : null}
+        {onOpenJournal !== undefined ? <Button label="Журнал сделок" variant="secondary" onPress={onOpenJournal} /> : null}
         <Button label="История операций" variant="secondary" onPress={onOpenHistory} />
         <Button label="Сбросить демо-счёт" variant="danger" loading={resetting} onPress={reset} />
       </View>

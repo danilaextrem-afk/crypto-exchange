@@ -22,6 +22,8 @@ import RegisterRoute from '../../mobile/app/(auth)/register';
 import CoinRoute from '../../mobile/app/coin/[id]';
 import OrderBookRoute from '../../mobile/app/orderbook/[symbol]';
 import HistoryRoute from '../../mobile/app/history';
+import AnalyticsRoute from '../../mobile/app/analytics';
+import JournalRoute from '../../mobile/app/journal';
 import FavoritesRoute from '../../mobile/app/favorites';
 import ConverterRoute from '../../mobile/app/converter';
 import PriceAlertsRoute from '../../mobile/app/price-alerts';
@@ -47,6 +49,8 @@ const ROUTES: RouteTable = {
   'coin/[id]': CoinRoute,
   'orderbook/[symbol]': OrderBookRoute,
   history: HistoryRoute,
+  analytics: AnalyticsRoute,
+  journal: JournalRoute,
   favorites: FavoritesRoute,
   converter: ConverterRoute,
   'price-alerts': PriceAlertsRoute,

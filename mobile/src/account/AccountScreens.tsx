@@ -21,6 +21,8 @@ export interface ProfileNavigation {
   openAssistant(): void;
   openSupport(): void;
   openHistory(): void;
+  openAnalytics(): void;
+  openJournal(): void;
   openAlerts(): void;
 }
 
@@ -102,6 +104,10 @@ export function ProfileScreen({ nav }: { nav: ProfileNavigation }) {
           <ListRow icon="notifications-none" title="Уведомления" subtitle={unreadCount > 0 ? `Непрочитанных: ${unreadCount}` : 'Сделки, оповещения, безопасность'} onPress={nav.openNotifications} />
           <Divider />
           <ListRow icon="receipt" title="История операций" subtitle="Заявки и движения средств" onPress={nav.openHistory} />
+          <Divider />
+          <ListRow icon="insights" title="Аналитика" subtitle="Результат, прибыльные сделки, комиссии, пары" onPress={nav.openAnalytics} />
+          <Divider />
+          <ListRow icon="edit-note" title="Журнал сделок" subtitle="Заметки, теги, причины, экспорт CSV" onPress={nav.openJournal} />
           <Divider />
           <ListRow icon="notifications-active" title="Ценовые оповещения" subtitle="Проверяются на сервере" onPress={nav.openAlerts} />
           <Divider />
