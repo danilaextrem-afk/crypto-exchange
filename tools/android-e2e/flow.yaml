@@ -4,8 +4,9 @@
 # the LOCAL AI imitation (FAKE_AI=1) — its answers say so.
 appId: com.veltrix.app
 ---
+# The APK was just installed, so the app has no state yet; it is already open (first-launch photo).
 - launchApp:
-    clearState: true
+    stopApp: false
 # A system «isn't responding» dialog of the slow emulator, if one still appears, is not VeltriX: wait it out.
 - tapOn:
     text: "Wait"

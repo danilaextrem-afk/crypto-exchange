@@ -102,6 +102,8 @@ jobs:
             adb exec-out screencap -p > tools/android-e2e/shots/99-last.png
             adb logcat -d > tools/android-e2e/logcat.txt
             grep -B2 -A12 "FATAL EXCEPTION" tools/android-e2e/logcat.txt | head -60 || true
+            grep -E "com\.veltrix\.app" tools/android-e2e/logcat.txt | grep -iE "died|kill|crash|anr|start proc|displayed|lowmem" | tail -30 || true
+            find tools/android-e2e/debug -name "maestro.log" -exec tail -n 60 {} \; 2>/dev/null | grep -vE "^\s*$" | cut -c1-300 | tail -60 || true
             if grep -q "AndroidRuntime: Process: com.veltrix.app" tools/android-e2e/logcat.txt; then echo "::error::VeltriX crashed (see above)"; exit 1; fi
             exit $(cat tools/android-e2e/exit.txt)
       - name: The server saw the Android account, its filled market order and the cancelled limit order
