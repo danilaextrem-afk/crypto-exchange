@@ -141,7 +141,7 @@ jobs:
           docker export scan | tar -t > files.txt
           docker rm scan >/dev/null
           if grep -E '(^|/)\.env$|\.pem$|\.jks$|\.keystore$|id_rsa' files.txt; then echo "::error::secret-like file in the image"; exit 1; fi
-          docker run --rm --entrypoint sh veltrix:ci -c "grep -rIlE 'sk-ant-[A-Za-z0-9]|AKIA[0-9A-Z]{16}|-----BEGIN (RSA |EC )?PRIVATE KEY' /app/backend/dist /app/site || true" | tee secrets.txt
+          docker run --rm --entrypoint sh veltrix:ci -c "grep -rIlE 'sk-ant-[A-Za-z0-9]|gsk_[A-Za-z0-9]{20}|AKIA[0-9A-Z]{16}|-----BEGIN (RSA |EC )?PRIVATE KEY' /app/backend/dist /app/site || true" | tee secrets.txt
           test ! -s secrets.txt
           docker run --rm --entrypoint sh veltrix:ci -c 'id -u; ls -ld /data'
           echo "No secrets in the image; it runs as uid 1000 (not root)."
@@ -352,7 +352,7 @@ jobs:
           "$BT/apksigner" verify --verbose --print-certs VeltriX.apk | grep -E "^Verified|Signer #1 certificate (DN|SHA-256)"
           # No secrets may be compiled into the app.
           unzip -p VeltriX.apk assets/index.android.bundle > bundle.hbc
-          if grep -aE "sk-ant-|x-api-key|api\.anthropic\.com|api\.resend\.com|OPS_TOKEN" bundle.hbc; then echo "::error::secret-like string in the bundle"; exit 1; fi
+          if grep -aE "sk-ant-|gsk_[A-Za-z0-9]{20}|x-api-key|api\.anthropic\.com|api\.groq\.com|api\.resend\.com|OPS_TOKEN|AI_API_KEY" bundle.hbc; then echo "::error::secret-like string in the bundle"; exit 1; fi
           echo "bundle: no secret-like strings"
       - uses: actions/upload-artifact@v4
         with:
