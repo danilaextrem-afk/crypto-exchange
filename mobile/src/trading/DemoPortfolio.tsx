@@ -7,7 +7,7 @@ import { api } from '../api/runtime';
 import { useSettings } from '../auth/AuthProvider';
 import { Button, ErrorState, LoadingState } from '../components';
 import { colors, numeric, radius, spacing, typography } from '../theme';
-import { Banner, Card, InkPill, LimeSheet, Pill, SectionLabel } from '../ui/kit';
+import { Banner, Card, InkPill, LimeSheet, Pill, SectionLabel, sheetInk } from '../ui/kit';
 import { AllocationCard } from './AllocationCard';
 import { ValueHistoryCard } from './ValueHistoryCard';
 import { formatAsset, formatDecimal, formatSigned, formatSignedPercent, formatUsdt, signOf } from './format';
@@ -46,11 +46,11 @@ function PositionRow({ p, hidden, onTrade }: { p: PortfolioPosition; hidden: boo
   );
 }
 
-function SheetValue({ label, value }: { label: string; value: string }) {
+function SheetValue({ label, value, k }: { label: string; value: string; k: { ink: string; muted: string } }) {
   return (
     <View style={styles.flex}>
-      <Text style={[typography.caption, styles.inkMuted]}>{label}</Text>
-      <Text style={[typography.bodyStrong, numeric, styles.ink]} numberOfLines={1}>
+      <Text style={[typography.caption, { color: k.muted }]}>{label}</Text>
+      <Text style={[typography.bodyStrong, numeric, { color: k.ink }]} numberOfLines={1}>
         {value}
       </Text>
     </View>
@@ -64,6 +64,8 @@ export function DemoPortfolio({ onTrade, onOpenHistory }: { onTrade: (symbol?: s
   const portfolio = useRemote<Portfolio>(() => api.portfolio(), []);
   const [resetting, setResetting] = useState(false);
   const { desktop } = useLayout();
+  const dark = desktop;
+  const k = sheetInk(dark);
 
   const reset = () =>
     showAlert('Сбросить демо-счёт?', 'История, позиции и балансы будут удалены, начальный баланс зачислится заново. Отменить нельзя.', [
@@ -94,35 +96,35 @@ export function DemoPortfolio({ onTrade, onOpenHistory }: { onTrade: (symbol?: s
         // Computer: value and its history on the left; allocation and positions on the right.
         <View style={styles.deskRow}>
           <View style={styles.deskMain}>
-      <LimeSheet>
+      <LimeSheet dark={dark}>
         <View style={styles.between}>
-          <Text style={[typography.bodyStrong, styles.ink]}>Стоимость демо-счёта · {p.quoteAsset}</Text>
-          <View style={styles.demo}>
-            <Text style={[typography.micro, styles.ink]}>DEMO</Text>
+          <Text style={[typography.bodyStrong, { color: k.ink }]}>Стоимость демо-счёта · {p.quoteAsset}</Text>
+          <View style={[styles.demo, { borderColor: k.line }]}>
+            <Text style={[typography.micro, { color: k.ink }]}>DEMO</Text>
           </View>
         </View>
-        <Text style={[styles.balance, numeric]} numberOfLines={1} adjustsFontSizeToFit accessibilityLabel={hidden ? 'Сумма скрыта' : undefined}>
+        <Text style={[styles.balance, numeric, { color: k.ink }]} numberOfLines={1} adjustsFontSizeToFit accessibilityLabel={hidden ? 'Сумма скрыта' : undefined}>
           {hidden ? '••••••' : p.totals.equity === null ? '—' : formatDecimal(p.totals.equity, 2, 2)}
         </Text>
         <View style={styles.pills}>
           {p.totals.totalPnl === null ? (
-            <InkPill label="Итог недоступен: нет живой цены по позиции" />
+            <InkPill dark={dark} label="Итог недоступен: нет живой цены по позиции" />
           ) : (
             <>
-              <InkPill label={hidden ? 'PnL ••••' : `PnL ${formatSigned(p.totals.totalPnl)}`} />
-              <InkPill label={hidden ? '••••' : `${signOf(p.totals.totalPnl) >= 0 ? '▲' : '▼'} ${formatSignedPercent(p.totals.totalPnlPercent)} с начала`} />
+              <InkPill dark={dark} label={hidden ? 'PnL ••••' : `PnL ${formatSigned(p.totals.totalPnl)}`} />
+              <InkPill dark={dark} label={hidden ? '••••' : `${signOf(p.totals.totalPnl) >= 0 ? '▲' : '▼'} ${formatSignedPercent(p.totals.totalPnlPercent)} с начала`} />
             </>
           )}
         </View>
         <View style={styles.sheetGrid}>
-          <SheetValue label="Свободно" value={hidden ? '••••' : formatDecimal(p.cash, 2, 2)} />
-          <SheetValue label="В позициях" value={hidden ? '••••' : p.totals.positionsValue === null ? '—' : formatDecimal(p.totals.positionsValue, 2, 2)} />
+          <SheetValue k={k} label="Свободно" value={hidden ? '••••' : formatDecimal(p.cash, 2, 2)} />
+          <SheetValue k={k} label="В позициях" value={hidden ? '••••' : p.totals.positionsValue === null ? '—' : formatDecimal(p.totals.positionsValue, 2, 2)} />
         </View>
         <View style={styles.sheetGrid}>
-          <SheetValue label="Нереализовано" value={hidden ? '••••' : p.totals.unrealizedPnl === null ? '—' : formatSigned(p.totals.unrealizedPnl)} />
-          <SheetValue label="Реализовано" value={hidden ? '••••' : formatSigned(p.totals.realizedPnl)} />
+          <SheetValue k={k} label="Нереализовано" value={hidden ? '••••' : p.totals.unrealizedPnl === null ? '—' : formatSigned(p.totals.unrealizedPnl)} />
+          <SheetValue k={k} label="Реализовано" value={hidden ? '••••' : formatSigned(p.totals.realizedPnl)} />
         </View>
-        <Text style={[typography.caption, styles.inkMuted]}>Начальный баланс {formatUsdt(p.initialBalance)} · комиссии {formatUsdt(p.totals.feesPaid, 4)}</Text>
+        <Text style={[typography.caption, { color: k.muted }]}>Начальный баланс {formatUsdt(p.initialBalance)} · комиссии {formatUsdt(p.totals.feesPaid, 4)}</Text>
       </LimeSheet>
       {!p.pricesComplete ? <View style={styles.gap}><Banner tone="warning" title="Не все цены доступны" message="Стоимость позиций без живой котировки не оценивается — мы не подставляем цены." /></View> : null}
 
@@ -158,35 +160,35 @@ export function DemoPortfolio({ onTrade, onOpenHistory }: { onTrade: (symbol?: s
         </View>
       ) : (
         <>
-      <LimeSheet>
+      <LimeSheet dark={dark}>
         <View style={styles.between}>
-          <Text style={[typography.bodyStrong, styles.ink]}>Стоимость демо-счёта · {p.quoteAsset}</Text>
-          <View style={styles.demo}>
-            <Text style={[typography.micro, styles.ink]}>DEMO</Text>
+          <Text style={[typography.bodyStrong, { color: k.ink }]}>Стоимость демо-счёта · {p.quoteAsset}</Text>
+          <View style={[styles.demo, { borderColor: k.line }]}>
+            <Text style={[typography.micro, { color: k.ink }]}>DEMO</Text>
           </View>
         </View>
-        <Text style={[styles.balance, numeric]} numberOfLines={1} adjustsFontSizeToFit accessibilityLabel={hidden ? 'Сумма скрыта' : undefined}>
+        <Text style={[styles.balance, numeric, { color: k.ink }]} numberOfLines={1} adjustsFontSizeToFit accessibilityLabel={hidden ? 'Сумма скрыта' : undefined}>
           {hidden ? '••••••' : p.totals.equity === null ? '—' : formatDecimal(p.totals.equity, 2, 2)}
         </Text>
         <View style={styles.pills}>
           {p.totals.totalPnl === null ? (
-            <InkPill label="Итог недоступен: нет живой цены по позиции" />
+            <InkPill dark={dark} label="Итог недоступен: нет живой цены по позиции" />
           ) : (
             <>
-              <InkPill label={hidden ? 'PnL ••••' : `PnL ${formatSigned(p.totals.totalPnl)}`} />
-              <InkPill label={hidden ? '••••' : `${signOf(p.totals.totalPnl) >= 0 ? '▲' : '▼'} ${formatSignedPercent(p.totals.totalPnlPercent)} с начала`} />
+              <InkPill dark={dark} label={hidden ? 'PnL ••••' : `PnL ${formatSigned(p.totals.totalPnl)}`} />
+              <InkPill dark={dark} label={hidden ? '••••' : `${signOf(p.totals.totalPnl) >= 0 ? '▲' : '▼'} ${formatSignedPercent(p.totals.totalPnlPercent)} с начала`} />
             </>
           )}
         </View>
         <View style={styles.sheetGrid}>
-          <SheetValue label="Свободно" value={hidden ? '••••' : formatDecimal(p.cash, 2, 2)} />
-          <SheetValue label="В позициях" value={hidden ? '••••' : p.totals.positionsValue === null ? '—' : formatDecimal(p.totals.positionsValue, 2, 2)} />
+          <SheetValue k={k} label="Свободно" value={hidden ? '••••' : formatDecimal(p.cash, 2, 2)} />
+          <SheetValue k={k} label="В позициях" value={hidden ? '••••' : p.totals.positionsValue === null ? '—' : formatDecimal(p.totals.positionsValue, 2, 2)} />
         </View>
         <View style={styles.sheetGrid}>
-          <SheetValue label="Нереализовано" value={hidden ? '••••' : p.totals.unrealizedPnl === null ? '—' : formatSigned(p.totals.unrealizedPnl)} />
-          <SheetValue label="Реализовано" value={hidden ? '••••' : formatSigned(p.totals.realizedPnl)} />
+          <SheetValue k={k} label="Нереализовано" value={hidden ? '••••' : p.totals.unrealizedPnl === null ? '—' : formatSigned(p.totals.unrealizedPnl)} />
+          <SheetValue k={k} label="Реализовано" value={hidden ? '••••' : formatSigned(p.totals.realizedPnl)} />
         </View>
-        <Text style={[typography.caption, styles.inkMuted]}>Начальный баланс {formatUsdt(p.initialBalance)} · комиссии {formatUsdt(p.totals.feesPaid, 4)}</Text>
+        <Text style={[typography.caption, { color: k.muted }]}>Начальный баланс {formatUsdt(p.initialBalance)} · комиссии {formatUsdt(p.totals.feesPaid, 4)}</Text>
       </LimeSheet>
       {!p.pricesComplete ? <View style={styles.gap}><Banner tone="warning" title="Не все цены доступны" message="Стоимость позиций без живой котировки не оценивается — мы не подставляем цены." /></View> : null}
 

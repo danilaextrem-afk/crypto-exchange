@@ -3,6 +3,7 @@ import { ReactNode, useEffect, useRef, useState } from 'react';
 import { Animated, Pressable, StyleProp, StyleSheet, Switch, Text, TextInput, TextInputProps, View, ViewStyle } from 'react-native';
 
 import { colors, elevation, numeric, radius, sizes, spacing, typography } from '../theme';
+import { useLayout } from './layout';
 import { useReduceMotion } from './motion';
 
 /**
@@ -99,8 +100,11 @@ export function Pill({ label, tone = 'neutral' }: { label: string; tone?: 'neutr
 }
 
 export function Segmented<T extends string>({ options, value, onChange, accessibilityLabel }: { options: readonly { value: T; label: string }[]; value: T; onChange: (value: T) => void; accessibilityLabel?: string }) {
+  // Phone (v3 «Lime Sheet»): the chosen value is a lime pill. Computer (v2): a raised graphite segment —
+  // the website stays dark until the owner approves a lime proposal.
+  const { desktop } = useLayout();
   return (
-    <View style={styles.segmented} accessibilityRole="tablist" accessibilityLabel={accessibilityLabel}>
+    <View style={[styles.segmented, desktop && styles.segmentedDesk]} accessibilityRole="tablist" accessibilityLabel={accessibilityLabel}>
       {options.map((option) => {
         const active = option.value === value;
         return (
@@ -110,9 +114,9 @@ export function Segmented<T extends string>({ options, value, onChange, accessib
             accessibilityState={{ selected: active }}
             onPress={() => onChange(option.value)}
             hitSlop={{ top: 2, bottom: 2 }}
-            style={[styles.segment, active && styles.segmentActive]}
+            style={[styles.segment, active && (desktop ? styles.segmentActiveDesk : styles.segmentActive)]}
           >
-            <Text style={[typography.caption, styles.segmentText, { color: active ? colors.onSheet : colors.textSecondary }]}>{option.label}</Text>
+            <Text style={[typography.caption, styles.segmentText, { color: active ? (desktop ? colors.textPrimary : colors.onSheet) : colors.textSecondary }]}>{option.label}</Text>
           </Pressable>
         );
       })}
@@ -350,8 +354,13 @@ export function Stat({ label, value, tone = 'default', align = 'left' }: { label
  * Lime sheet (design v3): the soft-lime plate with black type that carries the main number of a
  * screen — the balance, the price of the pair. Large radius, no border; one per screen.
  */
-export function LimeSheet({ children, style }: { children: ReactNode; style?: StyleProp<ViewStyle> }) {
-  return <View style={[styles.limeSheet, style]}>{children}</View>;
+export function LimeSheet({ children, style, dark = false }: { children: ReactNode; style?: StyleProp<ViewStyle>; /** Computer (v2): the same block as a dark accent card. */ dark?: boolean }) {
+  return <View style={[dark ? [styles.card, styles.cardAccent, styles.sheetDark] : styles.limeSheet, style]}>{children}</View>;
+}
+
+/** Text colours for content of a LimeSheet: black on lime (phone), light on graphite (computer). */
+export function sheetInk(dark: boolean): { ink: string; muted: string; line: string } {
+  return dark ? { ink: colors.textPrimary, muted: colors.textSecondary, line: colors.borderStrong } : { ink: colors.onSheet, muted: colors.onSheetMuted, line: colors.onSheetLine };
 }
 
 /** Black sheet under a lime one: lists and forms sit on pure black with a big top radius. */
@@ -360,10 +369,10 @@ export function BlackSheet({ children, style }: { children: ReactNode; style?: S
 }
 
 /** Black pill on a lime sheet: «PnL +901,50», «▲ 3,42%». */
-export function InkPill({ label, accessibilityLabel }: { label: string; accessibilityLabel?: string }) {
+export function InkPill({ label, accessibilityLabel, dark = false }: { label: string; accessibilityLabel?: string; dark?: boolean }) {
   return (
-    <View style={styles.inkPill} accessibilityLabel={accessibilityLabel}>
-      <Text style={[typography.caption, numeric, styles.inkPillText]}>{label}</Text>
+    <View style={[styles.inkPill, dark && styles.inkPillDark]} accessibilityLabel={accessibilityLabel}>
+      <Text style={[typography.caption, numeric, styles.inkPillText, dark && styles.inkPillTextDark]}>{label}</Text>
     </View>
   );
 }
@@ -387,6 +396,9 @@ const styles = StyleSheet.create({
   blackSheet: { backgroundColor: colors.blackSheet, borderRadius: radius.xxl, padding: spacing.lg, borderWidth: 1, borderColor: colors.hairline },
   inkPill: { alignSelf: 'flex-start', backgroundColor: colors.onSheet, borderRadius: radius.pill, paddingHorizontal: spacing.md, paddingVertical: 5 },
   inkPillText: { color: colors.sheet, fontWeight: '700' },
+  inkPillDark: { backgroundColor: colors.surfaceHigh },
+  inkPillTextDark: { color: colors.textPrimary },
+  sheetDark: { borderRadius: radius.xl, gap: spacing.sm },
   roundAction: { alignItems: 'center', gap: spacing.xs, flex: 1, minWidth: 0 },
   roundPressed: { transform: [{ scale: 0.95 }] },
   roundCircle: { width: 52, height: 52, borderRadius: 26, borderWidth: 1.5, borderColor: colors.onSheetLine, alignItems: 'center', justifyContent: 'center' },
@@ -428,6 +440,8 @@ const styles = StyleSheet.create({
   // Selection is a raised neutral segment, as in iOS: lime stays the colour of the main action.
   // v3: the chosen value is a soft lime pill with black type (owner's reference).
   segmentActive: { backgroundColor: colors.sheet, boxShadow: '0 4px 14px -6px rgba(210, 245, 160, 0.45)' },
+  segmentedDesk: { backgroundColor: colors.surfaceSunken, padding: 3 },
+  segmentActiveDesk: { backgroundColor: colors.surfaceHigh, borderWidth: 1, borderColor: colors.borderStrong, boxShadow: '0 1px 0 0 rgba(255, 255, 255, 0.06) inset, 0 4px 12px -4px rgba(0, 0, 0, 0.6)' },
   segmentText: { fontWeight: '700' },
   field: { marginBottom: spacing.lg },
   fieldLabel: { color: colors.textSecondary, marginBottom: spacing.sm },

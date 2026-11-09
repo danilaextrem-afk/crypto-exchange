@@ -102,7 +102,7 @@ export default function DashboardScreen({
   ];
 
   // The round shortcuts live on the lime sheet of the header (design v3), when the header accepts them.
-  const hero = isValidElement<{ actions?: QuickAction[] }>(header) ? cloneElement(header, { actions }) : header;
+  const hero = !desktop && isValidElement<{ actions?: QuickAction[] }>(header) ? cloneElement(header, { actions }) : header;
 
   const staleNotes: string[] = [];
   if (data.globalStale && data.globalAt !== null) {

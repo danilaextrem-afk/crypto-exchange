@@ -7,7 +7,8 @@ import { useSettings } from '../auth/AuthProvider';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 
 import { colors, numeric, radius, spacing, typography } from '../theme';
-import { InkPill, LimeSheet, RoundAction } from '../ui/kit';
+import { InkPill, LimeSheet, RoundAction, sheetInk } from '../ui/kit';
+import { useLayout } from '../ui/layout';
 import { formatDecimal, formatSigned, formatSignedPercent, signOf } from './format';
 import { useRemote } from './hooks';
 
@@ -17,6 +18,9 @@ import { useRemote } from './hooks';
  */
 export function DemoSummaryCard({ onPress, actions }: { onPress: () => void; actions?: readonly { key: string; label: string; icon: keyof typeof MaterialIcons.glyphMap; onPress?: () => void }[] }) {
   const hidden = useSettings().hideBalances;
+  // The website on a computer stays dark (v2) until a lime version is approved.
+  const dark = useLayout().desktop;
+  const k = sheetInk(dark);
   const portfolio = useRemote(() => api.portfolio(), []);
   const { reload } = portfolio;
   // Refresh when the user comes back to the dashboard (after a trade, say). The first focus is the
@@ -36,31 +40,31 @@ export function DemoSummaryCard({ onPress, actions }: { onPress: () => void; act
   const up = signOf(pnl) >= 0;
   const positions = p?.positions.filter((x) => x.quantity !== '0').length ?? 0;
   return (
-    <LimeSheet style={styles.sheet}>
+    <LimeSheet style={styles.sheet} dark={dark}>
       <Pressable accessibilityRole="button" accessibilityLabel="Открыть портфель" onPress={onPress} style={({ pressed }) => [styles.top, pressed && styles.pressed]}>
         <View style={styles.row}>
-          <Text style={[typography.bodyStrong, styles.ink]}>Демо-счёт{p !== null ? ` · ${p.quoteAsset}` : ''}</Text>
-          <View style={styles.demo}>
-            <Text style={[typography.micro, styles.ink]}>DEMO</Text>
+          <Text style={[typography.bodyStrong, { color: k.ink }]}>Демо-счёт{p !== null ? ` · ${p.quoteAsset}` : ''}</Text>
+          <View style={[styles.demo, { borderColor: k.line }]}>
+            <Text style={[typography.micro, { color: k.ink }]}>DEMO</Text>
           </View>
         </View>
         {p === null ? (
-          <Text style={[typography.body, styles.inkMuted]}>{portfolio.error !== null ? 'Портфель не загрузился — нажмите, чтобы открыть' : 'Загружаем…'}</Text>
+          <Text style={[typography.body, { color: k.muted }]}>{portfolio.error !== null ? 'Портфель не загрузился — нажмите, чтобы открыть' : 'Загружаем…'}</Text>
         ) : (
           <>
-            <Text style={[styles.balance, numeric]} numberOfLines={1} adjustsFontSizeToFit accessibilityLabel={hidden ? 'Сумма скрыта' : undefined}>
+            <Text style={[styles.balance, numeric, { color: k.ink }]} numberOfLines={1} adjustsFontSizeToFit accessibilityLabel={hidden ? 'Сумма скрыта' : undefined}>
               {hidden ? '••••••' : p.totals.equity === null ? '—' : formatDecimal(p.totals.equity, 2, 2)}
             </Text>
             <View style={styles.pills}>
               {pnl === null ? (
-                <InkPill label="Нет живой цены по позиции" />
+                <InkPill dark={dark} label="Нет живой цены по позиции" />
               ) : (
                 <>
-                  <InkPill label={hidden ? 'PnL ••••' : `PnL ${formatSigned(pnl)}`} accessibilityLabel={`Результат ${formatSigned(pnl)} ${p.quoteAsset}`} />
-                  <InkPill label={hidden ? '••••' : `${up ? '▲' : '▼'} ${formatSignedPercent(p.totals.totalPnlPercent)}`} />
+                  <InkPill dark={dark} label={hidden ? 'PnL ••••' : `PnL ${formatSigned(pnl)}`} accessibilityLabel={`Результат ${formatSigned(pnl)} ${p.quoteAsset}`} />
+                  <InkPill dark={dark} label={hidden ? '••••' : `${up ? '▲' : '▼'} ${formatSignedPercent(p.totals.totalPnlPercent)}`} />
                 </>
               )}
-              <Text style={[typography.caption, styles.inkMuted]}>позиций: {positions}</Text>
+              <Text style={[typography.caption, { color: k.muted }]}>позиций: {positions}</Text>
             </View>
           </>
         )}

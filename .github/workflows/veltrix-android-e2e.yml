@@ -46,6 +46,9 @@ jobs:
           npx expo prebuild --platform android --no-install --clean
           sed -i 's/<application /<application android:usesCleartextTraffic="true" /' android/app/src/main/AndroidManifest.xml
           grep -o 'usesCleartextTraffic="true"' android/app/src/main/AndroidManifest.xml
+          # services.gradle.org timed out at the wrapper's 10 s limit on 9 Nov: give it 2 minutes.
+          sed -i 's/^networkTimeout=.*/networkTimeout=120000/' android/gradle/wrapper/gradle-wrapper.properties
+          grep -q '^networkTimeout' android/gradle/wrapper/gradle-wrapper.properties || echo 'networkTimeout=120000' >> android/gradle/wrapper/gradle-wrapper.properties
       - name: Build the release APK (x86_64 for the emulator)
         working-directory: mobile/android
         run: |

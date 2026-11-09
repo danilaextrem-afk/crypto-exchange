@@ -2,6 +2,7 @@ import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { colors, numeric, radius, spacing, typography } from '../theme';
+import { useLayout } from '../ui/layout';
 import type { Coin } from '../types/market';
 import { formatCompactUsd, formatPercent, formatPrice } from '../utils/format';
 import { CoinIcon } from './CoinIcon';
@@ -14,6 +15,7 @@ import { CoinIcon } from './CoinIcon';
 const COLS = { rank: 40, coin: 2.2, price: 1.2, ch: 0.9, range: 1.4, volume: 1.1, cap: 1.2, go: 28 } as const;
 
 export function CoinTableHeader() {
+  const wideTable = useLayout().width >= 1180;
   const h = (label: string, flex: number, align: 'left' | 'right' = 'right') => (
     <Text style={[typography.micro, styles.head, { flex, textAlign: align }]} numberOfLines={1}>
       {label}
@@ -26,7 +28,7 @@ export function CoinTableHeader() {
       {h('Цена', COLS.price)}
       {h('24ч', COLS.ch)}
       {h('7д', COLS.ch)}
-      {h('Диапазон 24ч', COLS.range)}
+      {wideTable ? h('Диапазон 24ч', COLS.range) : null}
       {h('Объём 24ч', COLS.volume)}
       {h('Капитализация', COLS.cap)}
       <View style={{ width: COLS.go }} />
@@ -67,6 +69,8 @@ function Range({ coin }: { coin: Coin }) {
 }
 
 export function CoinTableRow({ coin, onPress }: { coin: Coin; onPress?: (coin: Coin) => void }) {
+  // Below 1180 px the 24h range column gives way, so no header is cut.
+  const wideTable = useLayout().width >= 1180;
   const label = `${coin.name}, цена ${formatPrice(coin.priceUsd)}, за сутки ${formatPercent(coin.change24hPercent)}`;
   const body = (
     <>
@@ -85,7 +89,7 @@ export function CoinTableRow({ coin, onPress }: { coin: Coin; onPress?: (coin: C
       </Text>
       <Change value={coin.change24hPercent} />
       <Change value={coin.change7dPercent} />
-      <Range coin={coin} />
+      {wideTable ? <Range coin={coin} /> : null}
       <Text style={[typography.tableCell, numeric, styles.cellRight, styles.muted, { flex: COLS.volume }]} numberOfLines={1}>
         {formatCompactUsd(coin.volume24hUsd)}
       </Text>
@@ -120,5 +124,5 @@ const styles = StyleSheet.create({
   trackFill: { height: 4, borderRadius: radius.pill, backgroundColor: 'rgba(198, 255, 0, 0.35)' },
   marker: { position: 'absolute', top: -3, width: 2, height: 10, marginLeft: -1, borderRadius: 1, backgroundColor: colors.accent },
   rangeLabels: { flexDirection: 'row', justifyContent: 'space-between' },
-  tiny: { fontSize: 10, lineHeight: 12, color: colors.textTertiary },
+  tiny: { fontSize: 11, lineHeight: 14, color: colors.textTertiary },
 });

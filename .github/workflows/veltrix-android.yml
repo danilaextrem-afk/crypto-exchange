@@ -292,7 +292,11 @@ jobs:
           # Optional: a server address compiled in (repository variable). Without it the app asks for
           # the address on the first screen. Not a secret: never put keys here.
           EXPO_PUBLIC_VELTRIX_API_URL: ${{ vars.VELTRIX_API_URL }}
-        run: npx expo prebuild --platform android --no-install --clean
+        run: |
+          npx expo prebuild --platform android --no-install --clean
+          # services.gradle.org timed out at the wrapper's 10 s limit on 9 Nov: give it 2 minutes.
+          sed -i 's/^networkTimeout=.*/networkTimeout=120000/' android/gradle/wrapper/gradle-wrapper.properties
+          grep -q '^networkTimeout' android/gradle/wrapper/gradle-wrapper.properties || echo 'networkTimeout=120000' >> android/gradle/wrapper/gradle-wrapper.properties
       - name: Prepare signing key
         env:
           KEYSTORE_BASE64: ${{ secrets.VELTRIX_KEYSTORE_BASE64 }}

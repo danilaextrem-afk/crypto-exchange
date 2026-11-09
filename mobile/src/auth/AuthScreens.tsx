@@ -5,9 +5,10 @@ import * as SecureStore from 'expo-secure-store';
 
 import { ApiError, describeError } from '../api/client';
 import { Landing } from '../web/Landing';
+import { BrandMark } from '../ui/Brand';
 import { backend, isWebsite, SERVER_ADDRESS_KEY, serverAddressProblem } from '../api/config';
 import { Button } from '../components';
-import { brand, colors, elevation, radius, spacing, typography } from '../theme';
+import { colors, elevation, radius, spacing, typography } from '../theme';
 import { formatDecimal } from '../trading/format';
 import { Banner, TextField } from '../ui/kit';
 import { useAuth } from './AuthProvider';
@@ -23,17 +24,9 @@ export function passwordHint(password: string, email: string): string | null {
   return null;
 }
 
+/** The same mark as everywhere else (sidebar, landing, loading screen). */
 function Wordmark() {
-  return (
-    <View style={styles.wordmark} accessibilityRole="header" accessibilityLabel={brand.name}>
-      <View style={styles.mark}>
-        <Text style={styles.markText}>VX</Text>
-      </View>
-      <Text style={styles.brand}>
-        Veltri<Text style={{ color: colors.accent }}>X</Text>
-      </Text>
-    </View>
-  );
+  return <BrandMark size={34} />;
 }
 
 /**
