@@ -31,7 +31,7 @@ export interface AiServiceOptions {
   readonly clock: Clock;
   readonly logger: Logger;
   /** Refreshes public market data used by assistantContext (bounded wait; failures are ignored). */
-  readonly prepareContext?: (context: AssistantRequestContext) => Promise<void>;
+  readonly prepareContext?: (context: AssistantRequestContext, question: string) => Promise<void>;
   /** Anonymous, numbers-only context for AI Assistant (no e-mail, name or ids). */
   /** Reference data for one Assistant question: only what the question needs (assistant-context.ts). */
   readonly assistantContext: (userId: string, question: string, context: AssistantRequestContext) => string;
@@ -361,7 +361,7 @@ export class AiService {
     if (!paused && product === 'assistant' && this.options.prepareContext !== undefined) {
       // At most 2 s: a slow exchange must not hold the answer; stale or missing data is said in the context.
       let timer: ReturnType<typeof setTimeout> | undefined;
-      await Promise.race([this.options.prepareContext(context).catch(() => undefined), new Promise((resolve) => (timer = setTimeout(resolve, 2_000)))]);
+      await Promise.race([this.options.prepareContext(context, input.text).catch(() => undefined), new Promise((resolve) => (timer = setTimeout(resolve, 2_000)))]);
       clearTimeout(timer);
     }
     const request = paused ? null : this.buildRequest(product, userId, conversation.id, input.text, language, context);

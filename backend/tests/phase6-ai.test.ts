@@ -103,7 +103,7 @@ describe('Phase 7: answer polish on the real model (Groq gpt-oss)', () => {
   it('the instructions list the real app sections and forbid inventing others (no news section)', async () => {
     const { ASSISTANT_SYSTEM_PROMPT, SUPPORT_SYSTEM_PROMPT } = await import('../src/ai/prompts.ts');
     for (const prompt of [ASSISTANT_SYSTEM_PROMPT, SUPPORT_SYSTEM_PROMPT]) {
-      assert.match(prompt, /Разделы приложения и сайта: Главная, Рынок, Торговля/);
+      assert.match(prompt, /Разделы приложения и сайта: Главная, Рынок \(с рыночной аналитикой[^)]*\), Торговля \(.*стоп-маркет.*OCO\), Портфель \(с аналитикой результатов\), Журнал сделок/);
       assert.match(prompt, /новостей, депозитов, выводов/);
     }
   });
