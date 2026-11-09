@@ -84,8 +84,8 @@ export function AppSidebar() {
                 accessibilityRole="link"
                 accessibilityState={{ selected: active }}
                 accessibilityLabel={badge !== undefined ? `${item.label}, непрочитанных: ${badge}` : item.label}
-                // @ts-expect-error web-only tooltip prop of react-native-web
-                title={rail ? item.label : undefined}
+                // Web-only tooltip of react-native-web (ignored on Android).
+                {...(rail ? ({ title: item.label } as object) : {})}
                 onPress={() => router.navigate(item.href as never)}
                 style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [styles.item, rail && styles.itemRail, active && styles.itemActive, (pressed || hovered) && !active && styles.itemHover]}
               >

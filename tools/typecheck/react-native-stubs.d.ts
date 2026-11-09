@@ -186,6 +186,7 @@ declare module 'expo-router' {
   }
   export function useRouter(): Router;
   export function useSegments(): string[];
+  export function usePathname(): string;
   export function useLocalSearchParams<T>(): T;
   export function useFocusEffect(fn: () => unknown): void;
 }
