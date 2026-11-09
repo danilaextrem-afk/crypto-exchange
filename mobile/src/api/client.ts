@@ -10,6 +10,13 @@
  */
 import type {
   AiConversation,
+  JournalEntry,
+  JournalStats,
+  JournalUpdateRequest,
+  MarketIntelligence,
+  PlaceOcoRequest,
+  PlaceOcoResponse,
+  TradingPerformance,
   AiConversationDetail,
   AiFeedback,
   AiProduct,
@@ -149,6 +156,8 @@ interface CallOptions {
   readonly signal?: AbortSignal;
   /** Overrides the client timeout for one call (AI answers may take longer). */
   readonly timeoutMs?: number;
+  /** Phase 11: return the response text as is (CSV export). */
+  readonly raw?: boolean;
 }
 
 export interface ListQuery {
@@ -281,6 +290,42 @@ export class VeltrixApi {
 
   placeOrder(order: PlaceOrderRequest): Promise<PlaceOrderResponse> {
     return this.call<PlaceOrderResponse>('POST', '/v1/demo/orders', { body: { type: 'MARKET', ...order } });
+  }
+
+  /** Phase 11: OCO — a limit leg and a stop leg with one reservation. */
+  placeOco(order: PlaceOcoRequest): Promise<PlaceOcoResponse> {
+    return this.call<PlaceOcoResponse>('POST', '/v1/demo/orders/oco', { body: order });
+  }
+
+  /** Phase 11: results computed from the server ledger. */
+  performance(days = 30): Promise<TradingPerformance> {
+    return this.call<TradingPerformance>('GET', `/v1/portfolio/performance${query({ days })}`);
+  }
+
+  journal(q: { limit?: number; cursor?: string | null; symbol?: string; tag?: string } = {}): Promise<Page<JournalEntry>> {
+    return this.call<Page<JournalEntry>>('GET', `/v1/journal${query({ limit: q.limit, cursor: q.cursor ?? undefined, symbol: q.symbol, tag: q.tag })}`);
+  }
+
+  async updateJournal(orderId: string, patch: JournalUpdateRequest): Promise<JournalEntry> {
+    return (await this.call<{ entry: JournalEntry }>('PATCH', `/v1/journal/${encodeURIComponent(orderId)}`, { body: patch })).entry;
+  }
+
+  async clearJournal(orderId: string): Promise<JournalEntry> {
+    return (await this.call<{ entry: JournalEntry }>('DELETE', `/v1/journal/${encodeURIComponent(orderId)}`)).entry;
+  }
+
+  journalStats(): Promise<JournalStats> {
+    return this.call<JournalStats>('GET', '/v1/journal/stats');
+  }
+
+  /** CSV text of the whole journal. */
+  exportJournal(): Promise<string> {
+    return this.call<string>('GET', '/v1/journal/export', { raw: true });
+  }
+
+  /** Phase 11: volatility, ranges and anomalies of the VeltriX pairs. */
+  marketIntelligence(): Promise<MarketIntelligence> {
+    return this.call<MarketIntelligence>('GET', '/v1/market/intelligence', { auth: false });
   }
 
   /** Open DEMO limit orders, oldest first (Phase 5). */
@@ -503,6 +548,7 @@ export class VeltrixApi {
     let body: unknown;
     try {
       const text = await response.text();
+      if (options.raw === true && response.ok) return text as T;
       body = text === '' ? null : JSON.parse(text);
     } catch {
       throw new ApiError('BAD_RESPONSE', MESSAGES.BAD_RESPONSE ?? 'Bad response', response.status);

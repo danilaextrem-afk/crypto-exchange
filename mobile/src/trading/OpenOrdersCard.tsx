@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { describeError } from '../api/client';
 import type { DemoOrder } from '../api/contracts';
+import { orderTypeLabel } from './conditionalForm';
 import { colors, numeric, radius, spacing, typography } from '../theme';
 import { Banner, Card, Pill } from '../ui/kit';
 import { tapHaptic } from '../ui/motion';
@@ -44,7 +45,7 @@ export function OpenOrdersCard({ orders, onCancel, confirm }: Props) {
       void cancel(order);
       return;
     }
-    showAlert('Отменить заявку?', `${order.side === 'BUY' ? 'Покупка' : 'Продажа'} ${formatDecimal(order.remainingQuantity)} ${order.baseAsset} по ${formatDecimal(order.limitPrice, 2)}. Резерв вернётся на счёт.`, [
+    showAlert('Отменить заявку?', `${orderTypeLabel(order)}: ${order.side === 'BUY' ? 'покупка' : 'продажа'} ${formatDecimal(order.remainingQuantity)} ${order.baseAsset}${order.triggered === false ? ` при цене ${formatDecimal(order.stopPrice ?? null, 2)}` : ` по ${formatDecimal(order.limitPrice, 2)}`}.${order.ocoGroupId ? ' Вторая заявка OCO тоже отменится.' : ''} Резерв вернётся на счёт.`, [
       { text: 'Оставить', style: 'cancel' },
       { text: 'Отменить заявку', style: 'destructive', onPress: () => void cancel(order) },
     ]);
@@ -62,8 +63,9 @@ export function OpenOrdersCard({ orders, onCancel, confirm }: Props) {
             <View style={styles.main}>
               <View style={styles.inline}>
                 <Pill label={buy ? 'Покупка' : 'Продажа'} tone={buy ? 'positive' : 'negative'} />
-                <Text style={[typography.bodyStrong, numeric, styles.text]}>{formatDecimal(order.limitPrice, 2, 2)}</Text>
+                <Text style={[typography.bodyStrong, numeric, styles.text]}>{formatDecimal(order.triggered === false ? (order.stopPrice ?? null) : order.limitPrice, 2, 2)}</Text>
               </View>
+              {order.type !== 'LIMIT' || order.ocoGroupId ? <Text style={[typography.caption, styles.kind]}>{orderTypeLabel(order)}</Text> : null}
               <Text style={[typography.caption, numeric, styles.muted]}>
                 {formatDecimal(order.filledQuantity)} / {formatAsset(order.requestedQuantity, order.baseAsset)} · {STATUS_LABEL[order.status]}
               </Text>
@@ -77,7 +79,7 @@ export function OpenOrdersCard({ orders, onCancel, confirm }: Props) {
             </View>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={`Отменить заявку: ${buy ? 'покупка' : 'продажа'} по ${formatDecimal(order.limitPrice, 2)}`}
+              accessibilityLabel={`Отменить заявку: ${buy ? 'покупка' : 'продажа'} по ${formatDecimal(order.triggered === false ? (order.stopPrice ?? null) : order.limitPrice, 2)}`}
               onPress={() => ask(order)}
               disabled={busy !== null}
               style={({ pressed }) => [styles.cancel, pressed && styles.cancelPressed]}
@@ -98,6 +100,7 @@ const styles = StyleSheet.create({
   divider: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border, paddingTop: spacing.sm },
   main: { flex: 1, gap: spacing.xs },
   inline: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  kind: { color: colors.accent },
   text: { color: colors.textPrimary },
   muted: { color: colors.textSecondary },
   track: { height: 3, borderRadius: 2, backgroundColor: colors.surfaceHigh, overflow: 'hidden' },
