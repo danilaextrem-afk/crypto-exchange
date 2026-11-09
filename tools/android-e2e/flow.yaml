@@ -52,7 +52,8 @@ appId: com.veltrix.app
     visible: "Цифра 7"
     timeout: 10000
 - tapOn: "Цифра 0"
-- tapOn: "Запятая"
+- tapOn:
+    id: "numpad-comma"
 - tapOn: "Цифра 0"
 - tapOn: "Цифра 1"
 - tapOn: "Цифра 5"
@@ -93,7 +94,8 @@ appId: com.veltrix.app
     direction: UP
 - tapOn: "Количество, BTC"
 - tapOn: "Цифра 0"
-- tapOn: "Запятая"
+- tapOn:
+    id: "numpad-comma"
 - tapOn: "Цифра 0"
 - tapOn: "Цифра 0"
 - tapOn: "Цифра 1"

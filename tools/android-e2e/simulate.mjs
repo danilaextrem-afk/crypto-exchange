@@ -127,7 +127,7 @@ let n = 0;
 async function run(cmds) {
   for (const { cmd, arg, sub: inner } of cmds) {
     n++;
-    const a = sub(typeof arg === 'string' ? arg : arg.text ?? arg.visible ?? arg.element ?? '');
+    const a = sub(typeof arg === 'string' ? arg : arg.text ?? arg.visible ?? arg.element ?? arg.id ?? '');
     const label = `${String(n).padStart(3)} ${cmd} ${a}`;
     try {
       switch (cmd) {
@@ -136,6 +136,12 @@ async function run(cmds) {
           if (cmd === 'launchApp' && n > 1) await page.reload();
           break;
         case 'tapOn':
+          if (typeof arg === 'object' && arg.id !== undefined) {
+            const el = page.locator(`[data-testid="${arg.id}"]`).first();
+            await el.waitFor({ timeout: 7_000 });
+            await el.click();
+            break;
+          }
           await tap(a, Number(arg.index ?? 0), arg.optional === 'true');
           break;
         case 'extendedWaitUntil':

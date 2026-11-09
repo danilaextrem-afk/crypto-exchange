@@ -49,6 +49,7 @@ const ROLE: Record<string, string> = { header: 'heading', button: 'button', imag
 function a11y(props: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   if (typeof props.accessibilityLabel === 'string') out['aria-label'] = props.accessibilityLabel;
+  if (typeof props.testID === 'string') out['data-testid'] = props.testID;
   if (typeof props.accessibilityRole === 'string' && ROLE[props.accessibilityRole]) out.role = ROLE[props.accessibilityRole];
   const state = props.accessibilityState as Record<string, boolean> | undefined;
   if (state?.disabled) out['aria-disabled'] = true;
