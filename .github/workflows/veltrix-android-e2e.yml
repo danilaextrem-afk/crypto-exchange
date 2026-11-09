@@ -51,6 +51,9 @@ jobs:
           grep -q '^networkTimeout' android/gradle/wrapper/gradle-wrapper.properties || echo 'networkTimeout=120000' >> android/gradle/wrapper/gradle-wrapper.properties
       - name: Build the release APK (x86_64 for the emulator)
         working-directory: mobile/android
+        env:
+          # EXPO_PUBLIC_ values are inlined when Gradle bundles the JavaScript, so they belong here too.
+          EXPO_PUBLIC_VELTRIX_API_URL: http://127.0.0.1:8080
         run: |
           ok=0; for i in 1 2 3 4; do ./gradlew --no-daemon -PreactNativeArchitectures=x86_64 assembleRelease && ok=1 && break; echo "retry $i"; sleep $((i * 30)); done; [ $ok = 1 ]
           cp app/build/outputs/apk/release/app-release.apk ../../VeltriX-e2e.apk
@@ -89,6 +92,7 @@ jobs:
             adb install -r VeltriX-e2e.apk
             adb reverse tcp:8080 tcp:8080
             mkdir -p tools/android-e2e/shots
+            adb shell monkey -p com.veltrix.app -c android.intent.category.LAUNCHER 1; sleep 15; adb exec-out screencap -p > tools/android-e2e/shots/00-first-launch.png
             cd tools/android-e2e && maestro test flow.yaml -e EMAIL=android.e2e.$(date +%s)@example.com --format junit --output report.xml --debug-output debug; echo $? > exit.txt; cd ../..
             adb exec-out screencap -p > tools/android-e2e/shots/99-last.png
             adb logcat -d > tools/android-e2e/logcat.txt
@@ -114,7 +118,7 @@ jobs:
           git config user.name "VeltriX CI"; git config user.email "actions@users.noreply.github.com"
           git add docs/design/android-390
           git commit -q -m "Android E2E screenshots (run ${{ github.run_id }}) [skip ci]" || exit 0
-          git pull -q --rebase origin veltrix-design && git push -q origin HEAD:veltrix-design
+          git pull -q --rebase --autostash origin veltrix-design && git push -q origin HEAD:veltrix-design
       - uses: actions/upload-artifact@v4
         if: always()
         with:

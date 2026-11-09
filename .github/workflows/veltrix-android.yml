@@ -334,6 +334,9 @@ jobs:
           fi
       - name: Build release APK and AAB
         working-directory: mobile/android
+        env:
+          # EXPO_PUBLIC_ values are inlined when Gradle bundles the JavaScript.
+          EXPO_PUBLIC_VELTRIX_API_URL: ${{ vars.VELTRIX_API_URL }}
         # Phones are arm64; x86_64 is only for the emulator test below.
         # The Gradle download from GitHub returned 504 twice on 9 Nov: retry instead of failing the build.
         run: |
