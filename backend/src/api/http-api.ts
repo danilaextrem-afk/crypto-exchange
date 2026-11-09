@@ -25,7 +25,7 @@ import type { MarketStatsService } from '../market-data/market-stats.ts';
 import type { CandleInterval } from '../contracts/api-types.ts';
 import type { NotificationsService } from '../notifications/notifications-service.ts';
 import type { PortfolioService } from '../portfolio/portfolio-service.ts';
-import { parsePlaceOrder } from './order-request.ts';
+import { parsePlaceOco, parsePlaceOrder } from './order-request.ts';
 import { toBookView, toPublicConfig, toQuoteView, toStatusView } from './presenters.ts';
 
 export interface HttpApiOptions {
@@ -478,6 +478,17 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
         if (!decision.allowed) throw new AppError(ErrorCodes.RATE_LIMITED, 'Too many orders, slow down', 429, { retryAfterMs: decision.retryAfterMs });
         const input = parsePlaceOrder(await readJson(req, config.api.bodyLimitBytes));
         const outcome = ledger.placeOrder(auth.userId, input);
+        return demoOk(outcome, outcome.replayed ? 200 : 201);
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/demo\/orders\/oco$/,
+      auth: true,
+      handler: async ({ auth, req }) => {
+        const decision = orderLimiter.take(`user:${auth.userId}`);
+        if (!decision.allowed) throw new AppError(ErrorCodes.RATE_LIMITED, 'Too many orders, slow down', 429, { retryAfterMs: decision.retryAfterMs });
+        const outcome = ledger.placeOcoOrder(auth.userId, parsePlaceOco(await readJson(req, config.api.bodyLimitBytes)));
         return demoOk(outcome, outcome.replayed ? 200 : 201);
       },
     },

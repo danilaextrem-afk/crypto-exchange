@@ -120,7 +120,7 @@
 Сброс: история, позиции и балансы удаляются, начальный баланс зачисляется заново (запись `RESET`). Возвращает `DemoAccount`.
 
 ### `POST /v1/demo/orders` 🔒
-`PlaceOrderRequest`: `{ clientOrderId (8–64 [A-Za-z0-9_-]), symbol?, side: "BUY" | "SELL", type?: "MARKET" | "LIMIT", quantity, maxSlippagePercent? (только MARKET), limitPrice? (только и обязательно LIMIT) }`.
+`PlaceOrderRequest`: `{ clientOrderId (8–64 [A-Za-z0-9_-]), symbol?, side: "BUY" | "SELL", type?: "MARKET" | "LIMIT" | "STOP_MARKET" | "STOP_LIMIT" | "TAKE_PROFIT", quantity, maxSlippagePercent? (MARKET, STOP_MARKET, TAKE_PROFIT), limitPrice? (обязательно для LIMIT и STOP_LIMIT), stopPrice? (обязательно для условных) }`.
 
 Исполнение: рыночная заявка проходит уровни стакана биржи от лучшего, к каждому уровню применяется спред VeltriX; останавливается, когда количество набрано, видимый объём кончился или следующий уровень дальше `maxSlippagePercent` (по умолчанию `DEMO_DEFAULT_MAX_SLIPPAGE_PERCENT`) от лучшей цены — тогда `PARTIALLY_FILLED`, остаток отменяется. Сумма уровня: покупка — вверх, продажа — вниз до `QUOTE_PRECISION`. Комиссия `DEMO_FEE_PERCENT` в USDT, округление вверх.
 
@@ -140,8 +140,40 @@
 - Не больше `DEMO_MAX_OPEN_ORDERS` (50) открытых заявок: иначе `409 LIMIT_REACHED`.
 - Демо-заявки **не попадают в стакан биржи** и не влияют на цены; объём уровня стакана для каждой заявки свой.
 
+**Условные заявки (Phase 11): `STOP_MARKET`, `TAKE_PROFIT`, `STOP_LIMIT`.**
+- Поле `stopPrice` — цена срабатывания. Она кратна шагу цены, лежит в пределах `DEMO_LIMIT_PRICE_BAND_PERCENT` и не равна текущей цене.
+- Заявка следит за ценой VeltriX своей стороны: продажа — за bid, покупка — за ask.
+- `STOP_MARKET` (Stop Loss / Stop-Market):
+  - продажа срабатывает, когда цена **падает** до стопа (стоп ниже цены);
+  - покупка срабатывает, когда цена **растёт** до стопа (стоп выше цены).
+- `TAKE_PROFIT` работает наоборот:
+  - продажа срабатывает при росте цены до стопа;
+  - покупка срабатывает при падении цены до стопа.
+- Если стоп стоит не с той стороны цены — `400 INVALID_PRICE`; в `details.current` передаётся текущая цена.
+- `STOP_LIMIT` срабатывает в любую сторону: направление (`trigger: "UP" | "DOWN"`) фиксируется при выставлении. Нужен `limitPrice`; он должен быть в пределах полосы от стопа.
+- У `STOP_MARKET` и `TAKE_PROFIT` поле `limitPrice` вычисляет сервер: это граница проскальзывания = стоп ± `maxSlippagePercent` (по умолчанию `DEMO_DEFAULT_MAX_SLIPPAGE_PERCENT`), округлённая на сетку цены против заявки. Поэтому сделка не пройдёт по неограниченной цене. Что стакан не исполнил в этой границе, ждёт как лимит.
+- Резерв ставится при выставлении, как у лимитной: покупка — `quantity × limitPrice` + комиссия, продажа — `quantity`.
+- До срабатывания у заявки `status: "NEW"` и `triggered: false`. При срабатывании записываются `triggered: true` и `triggeredAt`, приходит уведомление, и заявка исполняется как лимитная по `limitPrice`.
+- Отмена, лимит открытых заявок, сделки и комиссия работают как у лимитной заявки.
+
+### `POST /v1/demo/orders/oco` 🔒
+`PlaceOcoRequest`: `{ clientOrderId (8–59), symbol?, side, quantity, limitPrice, stopPrice, stopLimitPrice?, maxSlippagePercent? }` → `201 { ocoGroupId, orders: [лимитная нога, стоп-нога], replayed, balances }`.
+- Ноги OCO:
+  - лимитная `LIMIT` по `limitPrice`;
+  - стоп-нога `STOP_LIMIT` по `stopLimitPrice`, если цена задана, иначе `STOP_MARKET`. Её `clientOrderId` = исходный + `-stop`.
+- Расположение цен:
+  - продажа — `limitPrice` выше текущей цены, `stopPrice` ниже;
+  - покупка — `limitPrice` ниже, `stopPrice` выше.
+  
+  Иначе `400 INVALID_PRICE`.
+- Резерв один на обе ноги, его держит лимитная нога. Для покупки он считается по большей из двух цен.
+- Первое исполнение лимитной ноги отменяет стоп-ногу. Срабатывание стоп-ноги отменяет лимитную, и резерв переходит к стоп-ноге: сумма резерва не меняется, записи движения нет.
+- Отмена любой ноги отменяет обе.
+- Если стоп-нога отклонена, лимитная тоже отменяется, и средства возвращаются. Половина OCO не остаётся.
+- Нужно два свободных места из `DEMO_MAX_OPEN_ORDERS`. Повтор того же `clientOrderId` возвращает обе ноги с `replayed: true`.
+
 ### `GET /v1/demo/orders` 🔒
-`?limit=1..200&before=&symbol=` → страница `DemoOrder`. `?open=true` — все открытые лимитные заявки (от старых к новым, `nextCursor: null`).
+`?limit=1..200&before=&symbol=` → страница `DemoOrder`. `?open=true` — все открытые заявки: лимитные, условные и ноги OCO (от старых к новым, `nextCursor: null`).
 
 ### `POST /v1/demo/orders/{id}/cancel` 🔒
 Отмена открытой лимитной заявки: резерв возвращается (`ORDER_UNLOCK`), статус `CANCELLED`, уже исполненная часть остаётся. Ответ `{ order, balances }`. Повторная отмена возвращает ту же заявку. Исполненная или отклонённая — `409 ORDER_NOT_OPEN`; чужая — `404`. Под тем же ограничителем частоты, что и заявки.

@@ -205,6 +205,16 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
         data: { orderId: order.orderId, symbol: order.symbol },
       });
     },
+    onOrderTriggered: (userId: string, order: DemoOrder) => {
+      if (!accounts.getSettings(userId).notifyOrderFills) return;
+      const kind = order.type === 'TAKE_PROFIT' ? 'тейк-профит' : order.type === 'STOP_LIMIT' ? 'стоп-лимит' : 'стоп-заявка';
+      notifications.create(userId, {
+        kind: 'order_filled',
+        title: `DEMO: ${kind} ${order.baseAsset} сработала`,
+        body: `Цена достигла ${formatAmountRu(order.stopPrice ?? '0')} ${order.quoteAsset}. Заявка исполняется не хуже ${formatAmountRu(order.limitPrice ?? '0')} ${order.quoteAsset}.`,
+        data: { orderId: order.orderId, symbol: order.symbol },
+      });
+    },
   });
 
   /** Numbers only: no e-mail, name or ids reach the AI provider; only what the question needs (Phase 9). */

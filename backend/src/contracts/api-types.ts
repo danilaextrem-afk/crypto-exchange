@@ -22,7 +22,17 @@ export type OrderSide = 'BUY' | 'SELL';
  * whether the order still waits in the book.
  */
 export type OrderStatus = 'NEW' | 'FILLED' | 'PARTIALLY_FILLED' | 'CANCELLED' | 'REJECTED';
-export type OrderType = 'MARKET' | 'LIMIT';
+/**
+ * Phase 11 adds conditional orders. They wait (status NEW, `triggered: false`) until the VeltriX price of
+ * their side (SELL: bid, BUY: ask) reaches `stopPrice`, then execute:
+ *  - STOP_MARKET (Stop Loss / Stop-Market): SELL below the price, BUY above it; executes like a market
+ *    order bounded by `limitPrice` = stop ± the slippage bound;
+ *  - TAKE_PROFIT: SELL above the price, BUY below it; executes like STOP_MARKET;
+ *  - STOP_LIMIT: either direction; becomes a LIMIT order at `limitPrice`.
+ * OCO = a LIMIT leg and a STOP leg with one shared reservation: the first leg that fills or triggers
+ * cancels the other.
+ */
+export type OrderType = 'MARKET' | 'LIMIT' | 'STOP_MARKET' | 'STOP_LIMIT' | 'TAKE_PROFIT';
 export type RejectReason = 'INSUFFICIENT_FUNDS' | 'NO_LIQUIDITY' | 'BELOW_MIN_NOTIONAL' | 'ABOVE_MAX_NOTIONAL';
 
 /** connecting -> syncing -> live; live -> stale when data stops; any -> disconnected on connection loss. */
@@ -339,8 +349,18 @@ export interface DemoOrder {
   quoteAsset: string;
   side: OrderSide;
   type: OrderType;
-  /** LIMIT only: the worst VeltriX price the order accepts (BUY: at most, SELL: at least). */
+  /** LIMIT/STOP_LIMIT: the worst VeltriX price the order accepts (BUY: at most, SELL: at least).
+   *  STOP_MARKET/TAKE_PROFIT: the slippage bound computed from the stop price. */
   limitPrice: string | null;
+  /** Conditional orders: the trigger price. */
+  stopPrice?: string | null;
+  /** Conditional orders: UP = triggers when the price rises to stopPrice, DOWN = when it falls to it. */
+  trigger?: 'UP' | 'DOWN' | null;
+  /** false while a conditional order waits for its trigger; true for every other order. */
+  triggered?: boolean;
+  triggeredAt?: number | null;
+  /** Both legs of one OCO carry the same id. */
+  ocoGroupId?: string | null;
   /** true while a limit order waits for its price. Market orders are never open. */
   open: boolean;
   /** Reserved by this order right now (quote for BUY incl. fee, base for SELL); "0" when closed. */
@@ -381,12 +401,35 @@ export interface PlaceOrderRequest {
   side: OrderSide;
   /** Default MARKET. */
   type?: OrderType;
-  /** Required for LIMIT, forbidden for MARKET: a multiple of the pair's tick size. */
+  /** Required for LIMIT and STOP_LIMIT, forbidden otherwise: a multiple of the pair's tick size. */
   limitPrice?: string;
+  /** Required for STOP_MARKET, STOP_LIMIT and TAKE_PROFIT: the trigger price (a multiple of the tick size). */
+  stopPrice?: string;
   /** Base-asset quantity as a decimal string. */
   quantity: string;
   /** Stop consuming levels whose price moved more than this from the best level. Optional. */
   maxSlippagePercent?: string;
+}
+
+/** OCO: a LIMIT leg at `limitPrice` and a stop leg at `stopPrice` (STOP_LIMIT when `stopLimitPrice` is
+ *  given, STOP_MARKET otherwise). SELL: limitPrice above the price, stopPrice below; BUY: the reverse. */
+export interface PlaceOcoRequest {
+  clientOrderId: string;
+  symbol?: string;
+  side: OrderSide;
+  quantity: string;
+  limitPrice: string;
+  stopPrice: string;
+  stopLimitPrice?: string;
+  maxSlippagePercent?: string;
+}
+
+export interface PlaceOcoResponse {
+  ocoGroupId: string;
+  /** [limit leg, stop leg] */
+  orders: DemoOrder[];
+  replayed: boolean;
+  balances: DemoBalance[];
 }
 
 export interface PlaceOrderResponse {
