@@ -329,4 +329,20 @@ ALTER TABLE demo_orders ADD COLUMN locked TEXT NOT NULL DEFAULT '0';
 CREATE INDEX demo_orders_open ON demo_orders(is_open, symbol) WHERE is_open = 1;
 `,
   },
+  {
+    version: 10,
+    name: 'Phase 11: trading journal (notes, tags, entry and exit reasons per DEMO order)',
+    sql: `
+CREATE TABLE trade_journal (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  order_id TEXT NOT NULL REFERENCES demo_orders(order_id) ON DELETE CASCADE,
+  note TEXT,
+  tags TEXT NOT NULL DEFAULT '[]',
+  entry_reason TEXT,
+  exit_reason TEXT,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, order_id)
+);
+`,
+  },
 ];

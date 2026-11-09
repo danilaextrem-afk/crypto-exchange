@@ -76,3 +76,43 @@ describe('Phase 11: conditional orders and OCO over HTTP', () => {
     assert.equal((await http(stack, '/v1/demo/orders/oco', { method: 'POST', body: '{}', headers: { 'content-type': 'application/json' } })).status, 401);
   });
 });
+
+describe('Phase 11: performance and journal over HTTP', () => {
+  it('performance: a real round trip gives one loss with the exact fees; journal: annotate, filter by tag, export CSV; owner only', async () => {
+    const user = await withBtc();
+    const sell = await http(stack, '/v1/demo/orders', jsonPost({ clientOrderId: 'http-perf-sell', symbol: 'BTCUSDT', side: 'SELL', quantity: '0.01' }, user.auth));
+    assert.equal(sell.body.data.order.status, 'FILLED');
+    const perf = (await http(stack, '/v1/portfolio/performance', { headers: user.auth })).body;
+    assert.equal(perf.mode, 'DEMO');
+    const t = perf.data.totals;
+    // buy 0.01 @ 60060.51 (fee 0.6006051), sell 0.01 @ 59940 (fee 0.5994): 599.4 − 0.5994 − 601.2057051
+    assert.deepEqual([t.orders, t.wins, t.losses, t.winRatePercent, t.fees, t.realizedPnl], [2, 0, 1, '0', '1.2000051', '-2.4051051']);
+    assert.equal(perf.data.pairs[0].symbol, 'BTCUSDT');
+    assert.equal(perf.data.payoutsSupported, false);
+
+    const list = (await http(stack, '/v1/journal', { headers: user.auth })).body.data.items;
+    assert.equal(list.length, 2);
+    const sold = list.find((e: { side: string }) => e.side === 'SELL');
+    assert.equal(sold.realizedPnl, '-2.4051051');
+    const patched = await http(stack, `/v1/journal/${sold.orderId}`, { method: 'PATCH', headers: { ...user.auth, 'content-type': 'application/json' }, body: JSON.stringify({ tags: ['Новости'], exitReason: 'стоп по плану' }) });
+    assert.equal(patched.status, 200);
+    assert.deepEqual(patched.body.data.entry.tags, ['новости']);
+    assert.equal((await http(stack, '/v1/journal?tag=новости', { headers: user.auth })).body.data.items.length, 1);
+    const stats = (await http(stack, '/v1/journal/stats', { headers: user.auth })).body.data;
+    assert.deepEqual([stats.byTag[0].tag, stats.byTag[0].losses, stats.annotated], ['новости', 1, 1]);
+
+    const csv = await fetch(`${stack.base}/v1/journal/export`, { headers: user.auth });
+    assert.equal(csv.status, 200);
+    assert.match(csv.headers.get('content-type') ?? '', /^text\/csv/);
+    const text = await csv.text();
+    assert.equal(text.trim().split('\n').length, 3);
+    assert.ok(text.includes('стоп по плану'));
+
+    const stranger = await register(stack);
+    assert.equal((await http(stack, `/v1/journal/${sold.orderId}`, { method: 'PATCH', headers: { ...stranger.auth, 'content-type': 'application/json' }, body: '{"note":"x"}' })).status, 404);
+    assert.equal((await http(stack, '/v1/journal', { headers: stranger.auth })).body.data.items.length, 0);
+    assert.equal((await fetch(`${stack.base}/v1/journal/export`)).status, 401);
+    const bad = await http(stack, `/v1/journal/${sold.orderId}`, { method: 'PATCH', headers: { ...user.auth, 'content-type': 'application/json' }, body: JSON.stringify({ realizedPnl: '1000' }) });
+    assert.equal(bad.status, 400);
+  });
+});

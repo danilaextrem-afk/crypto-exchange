@@ -25,6 +25,7 @@ import type { MarketStatsService } from '../market-data/market-stats.ts';
 import type { CandleInterval } from '../contracts/api-types.ts';
 import type { NotificationsService } from '../notifications/notifications-service.ts';
 import type { PortfolioService } from '../portfolio/portfolio-service.ts';
+import { JournalService, parseJournalUpdate } from '../journal/journal-service.ts';
 import { parsePlaceOco, parsePlaceOrder } from './order-request.ts';
 import { toBookView, toPublicConfig, toQuoteView, toStatusView } from './presenters.ts';
 
@@ -49,6 +50,8 @@ export interface HttpApiOptions {
   readonly candles?: CandleService;
   /** 24h statistics and recent public trades (Phase 5 M3); optional for older tests. */
   readonly marketStats?: MarketStatsService;
+  /** Phase 11: the trader's journal. */
+  readonly journal?: JournalService;
 }
 
 interface Ctx {
@@ -136,6 +139,7 @@ function alertInput(reader: BodyReader): AlertInput {
 /** Builds the request handler for node:http. No framework, no runtime dependencies. */
 export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessage, res: ServerResponse) => void {
   const { config, clock, logger, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist } = options;
+  const requireJournal = () => requireJournalOf(options.journal);
   const now = () => clock.now();
   const ipLimiter = new RateLimiter({ ...config.api.rateLimit, maxKeys: 50_000, now });
   const orderLimiter = new RateLimiter({ ...config.api.orderRateLimit, maxKeys: 50_000, now });
@@ -192,7 +196,12 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
     return pair;
   }
 
-  function symbolFilter(url: URL): string | null {
+  function requireJournalOf(journal: JournalService | undefined): JournalService {
+  if (journal === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
+  return journal;
+}
+
+function symbolFilter(url: URL): string | null {
     const symbol = url.searchParams.get('symbol');
     if (symbol === null || symbol === '') return null;
     if (hub.get(symbol) === undefined) throw new AppError(ErrorCodes.UNKNOWN_SYMBOL, 'Unknown symbol', 400, { symbols: hub.symbols() });
@@ -557,6 +566,61 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
         const days = intParam(url, 'days', 30, 2, 90);
         if (![7, 30, 90].includes(days)) throw badRequest('days must be 7, 30 or 90');
         return demoOk(portfolio.history(auth.userId, days));
+      },
+    },
+
+    // ---------------------------------------------------------------- Phase 11: performance and journal
+    {
+      method: 'GET',
+      pattern: /^\/v1\/portfolio\/performance$/,
+      auth: true,
+      handler: ({ auth, url }) => demoOk(portfolio.performance(auth.userId, intParam(url, 'days', 30, 1, 365))),
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/journal$/,
+      auth: true,
+      handler: ({ auth, url }) => {
+        const tag = url.searchParams.get('tag');
+        if (tag !== null && (tag.length === 0 || tag.length > 24)) throw badRequest('tag must be 1–24 characters');
+        return demoOk(requireJournal().list(auth.userId, { limit: intParam(url, 'limit', 50, 1, 200), offset: intParam(url, 'cursor', 0, 0, 100_000), symbol: symbolFilter(url), tag: tag?.toLowerCase() ?? null }));
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/journal\/stats$/,
+      auth: true,
+      handler: ({ auth }) => demoOk(requireJournal().stats(auth.userId, portfolio.performance(auth.userId, 30).pairs)),
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/journal\/export$/,
+      auth: true,
+      handler: ({ auth }) => ({
+        status: 200,
+        body: null,
+        raw: requireJournal().exportCsv(auth.userId),
+        headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': 'attachment; filename="veltrix-demo-journal.csv"' },
+      }),
+    },
+    {
+      method: 'PATCH',
+      pattern: /^\/v1\/journal\/([^/]+)$/,
+      auth: true,
+      handler: async ({ auth, req, params }) => {
+        const orderId = params[0] ?? '';
+        if (!ORDER_ID_RE.test(orderId)) throw new AppError(ErrorCodes.NOT_FOUND, 'Journal entry not found', 404);
+        return demoOk({ entry: requireJournal().update(auth.userId, orderId, parseJournalUpdate(await readJson(req, config.api.bodyLimitBytes))) });
+      },
+    },
+    {
+      method: 'DELETE',
+      pattern: /^\/v1\/journal\/([^/]+)$/,
+      auth: true,
+      handler: ({ auth, params }) => {
+        const orderId = params[0] ?? '';
+        if (!ORDER_ID_RE.test(orderId)) throw new AppError(ErrorCodes.NOT_FOUND, 'Journal entry not found', 404);
+        return demoOk({ entry: requireJournal().remove(auth.userId, orderId) });
       },
     },
 

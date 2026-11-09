@@ -1,11 +1,13 @@
 import type { Clock } from '../common/clock.ts';
 import { Decimal } from '../common/decimal.ts';
 import type { DemoConfig } from '../config/config.ts';
-import type { DemoPortfolio, PortfolioHistory, PortfolioPosition } from '../contracts/api-types.ts';
+import type { DemoPortfolio, PortfolioHistory, PortfolioPosition, TradingPerformance, TradeEvent } from '../contracts/api-types.ts';
 import type { Database } from '../db/database.ts';
 import type { DemoLedger } from '../demo-trading/demo-ledger.ts';
 import type { QuoteService } from '../spread-engine/quote-service.ts';
 import { portfolioAnalytics } from './analytics.ts';
+import { tradeEvents, tradingPerformance } from './performance.ts';
+import type { LedgerRow } from './performance.ts';
 
 /** Finds the live quote of a base asset (e.g. BTC -> BTCUSDT). Implemented with the MarketHub. */
 export interface MarkSource {
@@ -139,6 +141,22 @@ export class PortfolioService {
       if (this.snapshot(row.user_id)) written += 1;
     }
     return written;
+  }
+
+  private ledgerRows(userId: string): LedgerRow[] {
+    return this.db.all<LedgerRow>('SELECT seq, kind, asset, amount, order_id, created_at FROM demo_ledger WHERE user_id = ? ORDER BY seq ASC', userId);
+  }
+
+  /** Phase 11: realized result per sale, win rate, fees, funding and per-pair figures — from the ledger only. */
+  performance(userId: string, feeDays: number): TradingPerformance {
+    const portfolio = this.get(userId);
+    return tradingPerformance({ rows: this.ledgerRows(userId), quoteAsset: this.quoteAsset, precision: this.config.quotePrecision, unrealizedPnl: portfolio.totals.unrealizedPnl, now: this.clock.now(), feeDays });
+  }
+
+  /** Every fill of the account, oldest first (for the journal). */
+  events(userId: string): TradeEvent[] {
+    this.ledger.ensureAccount(userId);
+    return tradeEvents(this.ledgerRows(userId), this.quoteAsset, this.config.quotePrecision);
   }
 
   history(userId: string, days: number): PortfolioHistory {

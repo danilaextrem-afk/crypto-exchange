@@ -837,3 +837,111 @@ export interface MarketTrades {
   fetchedAt: number;
   stale: boolean;
 }
+
+// ---------------------------------------------------------------- Phase 11: performance and journal
+
+/** One fill of a DEMO order, as the ledger recorded it. realizedPnl: the result of a SALE (average cost, fees included). */
+export interface TradeEvent {
+  orderId: string;
+  symbol: string;
+  asset: string;
+  side: OrderSide;
+  quantity: string;
+  /** Average VeltriX price of this fill. */
+  price: string;
+  notional: string;
+  fee: string;
+  realizedPnl: string | null;
+  at: number;
+}
+
+export interface PerformanceSummary {
+  /** Orders that had at least one fill. */
+  orders: number;
+  buys: number;
+  sells: number;
+  /** Traded value in the quote asset (buys + sells). */
+  volume: string;
+  fees: string;
+  realizedPnl: string;
+  /** Sales that realized more than 0 / less than 0. */
+  wins: number;
+  losses: number;
+  winRatePercent: string | null;
+  averageWin: string | null;
+  averageLoss: string | null;
+  profitFactor: string | null;
+  bestTrade: string | null;
+  worstTrade: string | null;
+}
+
+export interface PairPerformance extends PerformanceSummary {
+  symbol: string;
+  bought: string;
+  sold: string;
+}
+
+/** Money put into the DEMO account (DEMO money never leaves it). */
+export interface FundingEntry {
+  kind: 'INITIAL_DEPOSIT' | 'RESET';
+  asset: string;
+  amount: string;
+  at: number;
+}
+
+/** GET /v1/portfolio/performance — computed from the server ledger only. */
+export interface TradingPerformance {
+  mode: DemoMode;
+  totals: PerformanceSummary & { unrealizedPnl: string | null; totalPnl: string | null };
+  pairs: PairPerformance[];
+  /** Fees per UTC day for the last `days` days (days without fees are omitted). */
+  feesByDay: Array<{ day: string; amount: string }>;
+  funding: FundingEntry[];
+  payoutsSupported: false;
+  /** The latest 50 fills, newest first. */
+  recentTrades: TradeEvent[];
+  generatedAt: number;
+}
+
+/** A DEMO order with a fill, plus the trader's own notes. */
+export interface JournalEntry {
+  orderId: string;
+  symbol: string;
+  side: OrderSide;
+  type: OrderType;
+  status: OrderStatus;
+  filledQuantity: string;
+  averagePrice: string | null;
+  notional: string;
+  fee: string;
+  /** Sum of the realized results of this order's sales; null for buys. */
+  realizedPnl: string | null;
+  createdAt: number;
+  note: string | null;
+  tags: string[];
+  entryReason: string | null;
+  exitReason: string | null;
+  /** When the notes were last changed; null = no notes yet. */
+  journalUpdatedAt: number | null;
+}
+
+/** PUT /v1/journal/{orderId}: omitted fields keep their value, null clears. */
+export interface JournalUpdateRequest {
+  note?: string | null;
+  tags?: string[];
+  entryReason?: string | null;
+  exitReason?: string | null;
+}
+
+export interface JournalTagStats extends PerformanceSummary {
+  tag: string;
+}
+
+/** GET /v1/journal/stats */
+export interface JournalStats {
+  byTag: JournalTagStats[];
+  byPair: PairPerformance[];
+  /** Orders with a fill / of them with notes. */
+  entries: number;
+  annotated: number;
+}

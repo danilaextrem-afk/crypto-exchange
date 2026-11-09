@@ -37,6 +37,7 @@ import type { WebSocketFactory } from './market-data/bybit-feed.ts';
 import { CoinGeckoGateway } from './market-data/coingecko-gateway.ts';
 import { MarketHub } from './market-data/market-hub.ts';
 import { NotificationsService } from './notifications/notifications-service.ts';
+import { JournalService } from './journal/journal-service.ts';
 import { PortfolioService } from './portfolio/portfolio-service.ts';
 import { WsApiServer } from './websocket/ws-api-server.ts';
 
@@ -149,6 +150,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
     coinIdFor: (asset: string) => hub.pairs.find((p) => p.config.baseAsset === asset)?.config.coinId ?? null,
   };
   const portfolio = new PortfolioService({ ledger, marks, config: config.demo, quoteAsset: config.markets.quoteAsset, db, clock });
+  const journal = new JournalService({ db, clock, events: (userId) => portfolio.events(userId), precision: config.demo.quotePrecision });
   const gateway = new CoinGeckoGateway({ config: config.coingecko, http, clock, logger: logger.child({ component: 'coingecko' }) });
   const alerts = new AlertsService({ db, config: config.alerts, clock, notifications, ...ids });
   const watchlist = new WatchlistService({ db, clock });
@@ -262,7 +264,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
   });
 
   const httpLog = logger.child({ component: 'http-api' });
-  const api = createHttpHandler({ config, clock, logger: httpLog, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist, candles, marketStats });
+  const api = createHttpHandler({ config, clock, logger: httpLog, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist, candles, marketStats, journal });
   // Phase 6: the website is served by the same server (one origin for site, API and WebSocket).
   const site = config.api.webDistDir === '' ? null : new StaticSite(config.api.webDistDir);
   const server = createServer(
