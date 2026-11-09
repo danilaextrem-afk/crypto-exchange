@@ -4,7 +4,9 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { MarketTicker24h, TradingPairView } from '../api/contracts';
 import { api } from '../api/runtime';
 import { Button } from '../components/Button';
-import { colors, numeric, radius, spacing, typography } from '../theme';
+import { useAuth } from '../auth/AuthProvider';
+import { colors, elevation, numeric, radius, spacing, typography } from '../theme';
+import { CandleChart } from '../trading/CandleChart';
 import { formatDecimal } from '../trading/format';
 import { BrandMark } from '../ui/Brand';
 import { Banner, LiveDot } from '../ui/kit';
@@ -18,9 +20,19 @@ import { useLayout } from '../ui/layout';
  */
 export function Landing({ pairs, initialBalance, onRegister, onLogin, notice }: { pairs: readonly TradingPairView[]; initialBalance: string; onRegister: () => void; onLogin: () => void; notice?: string | null }) {
   const { desktop, size } = useLayout();
+  const { config } = useAuth();
   const wide = size !== 'phone';
+  const facts = config === null ? [] : [
+    { value: initialBalance, label: 'стартовый демо-баланс' },
+    { value: String(config.pairs.length), label: 'торговые пары' },
+    { value: `${formatDecimal(config.spread.askPercent, 4)}%`, label: 'спред VeltriX' },
+    { value: `${formatDecimal(config.demo.feePercent, 4)}%`, label: 'комиссия демо-сделки' },
+  ];
+  const chartSymbol = config?.defaultSymbol ?? pairs[0]?.symbol ?? null;
   return (
     <ScrollView contentContainerStyle={styles.page}>
+      {/* Light falling on the hero: a soft lime glow behind the headline (no image, no motion). */}
+      <View pointerEvents="none" style={[styles.glow, desktop && styles.glowWide]} />
       <View style={[styles.inner, wide && styles.innerWide]}>
         <View style={styles.nav}>
           <BrandMark size={34} />
@@ -56,8 +68,27 @@ export function Landing({ pairs, initialBalance, onRegister, onLogin, notice }: 
             </View>
             {notice ? <Banner tone="warning" title={notice} /> : null}
           </View>
-          <MarketBoard pairs={pairs} wide={desktop} />
+          <View style={[styles.preview, desktop && styles.previewWide]}>
+            <MarketBoard pairs={pairs} wide={desktop} />
+            {desktop && chartSymbol !== null ? (
+              <View style={styles.chartCard} accessibilityLabel="Живой график терминала">
+                <Text style={[typography.micro, styles.muted]}>Терминал · {pairs.find((p) => p.symbol === chartSymbol)?.baseAsset ?? ''}/USDT · свечи 1 ч</Text>
+                <CandleChart symbol={chartSymbol} height={200} terminal />
+              </View>
+            ) : null}
+          </View>
         </View>
+
+        {facts.length > 0 ? (
+          <View style={[styles.facts, wide && styles.factsWide]}>
+            {facts.map((f) => (
+              <View key={f.label} style={styles.fact}>
+                <Text style={[typography.kpi, numeric, styles.text]}>{f.value}</Text>
+                <Text style={[typography.caption, styles.muted]}>{f.label}</Text>
+              </View>
+            ))}
+          </View>
+        ) : null}
 
         <View style={[styles.features, wide && styles.featuresWide]}>
           {FEATURES.map((f) => (
@@ -65,6 +96,17 @@ export function Landing({ pairs, initialBalance, onRegister, onLogin, notice }: 
               <Text style={[typography.mono, styles.featureNo]}>{f.n}</Text>
               <Text style={[typography.heading, styles.text]}>{f.title}</Text>
               <Text style={[typography.caption, styles.muted]}>{f.text}</Text>
+            </View>
+          ))}
+        </View>
+
+        <View style={[styles.duo, wide && styles.duoWide]}>
+          {AI.map((a) => (
+            <View key={a.title} style={[styles.aiCard, wide && styles.aiCardWide]}>
+              <View style={[styles.aiDot, { backgroundColor: a.color, boxShadow: `0 0 18px ${a.glow}` }]} />
+              <Text style={[typography.micro, { color: a.color }]}>{a.kicker}</Text>
+              <Text style={[typography.title, styles.text]}>{a.title}</Text>
+              <Text style={[typography.body, styles.mutedStrong]}>{a.text}</Text>
             </View>
           ))}
         </View>
@@ -85,6 +127,11 @@ const FEATURES = [
   { n: '02', title: 'Лимитные заявки', text: 'Средства резервируются, заявка ждёт цену, видна линией на графике; частичное исполнение и отмена.' },
   { n: '03', title: 'Портфель', text: 'Стоимость, доли, прибыль и убыток, комиссии и история — из записей счёта, не из догадок.' },
   { n: '04', title: 'Сигналы', text: 'Избранное, оповещения о цене, конвертер и сравнение монет. Один аккаунт на сайте и в приложении.' },
+] as const;
+
+const AI = [
+  { kicker: 'Интеллект рынка', title: 'AI Assistant', text: 'Объясняет график, стакан, спред и ваш демо-портфель по живым цифрам VeltriX. Не торгует за вас и не даёт инвестиционных советов.', color: colors.accent, glow: 'rgba(198, 255, 0, 0.6)' },
+  { kicker: 'Помощь 24/7', title: 'AI Support', text: 'Вход, аккаунт, заявки и ошибки — по справке VeltriX, с историей диалогов. Сложный вопрос передаёт оператору обращением со статусом.', color: colors.positive, glow: 'rgba(59, 224, 161, 0.6)' },
 ] as const;
 
 /** Live 24h board of the traded pairs. Public data; each row says where it comes from. */
@@ -138,7 +185,21 @@ function MarketBoard({ pairs, wide }: { pairs: readonly TradingPairView[]; wide:
 }
 
 const styles = StyleSheet.create({
-  page: { flexGrow: 1, backgroundColor: colors.background },
+  page: { flexGrow: 1, backgroundColor: colors.background, overflow: 'hidden' },
+  glow: { position: 'absolute', top: -160, left: -120, width: 420, height: 420, borderRadius: 420, backgroundColor: 'rgba(198, 255, 0, 0.05)', boxShadow: '0 0 180px 90px rgba(198, 255, 0, 0.08)' },
+  glowWide: { top: -220, left: 80, width: 640, height: 520, borderRadius: 640 },
+  preview: { gap: spacing.md },
+  previewWide: { flex: 1, minWidth: 0 },
+  chartCard: { gap: spacing.sm, padding: spacing.md, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.hairlineStrong, backgroundColor: colors.surface, boxShadow: elevation.raised },
+  facts: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.md, paddingVertical: spacing.lg, borderTopWidth: StyleSheet.hairlineWidth, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.hairlineStrong },
+  factsWide: { justifyContent: 'space-between' },
+  fact: { minWidth: 140, gap: 2 },
+  duo: { gap: spacing.md },
+  duoWide: { flexDirection: 'row' },
+  aiCard: { gap: spacing.sm, padding: spacing.xl, borderRadius: radius.xl, borderWidth: 1, borderColor: colors.hairlineStrong, backgroundColor: colors.surface, boxShadow: elevation.panel },
+  aiCardWide: { flex: 1 },
+  aiDot: { width: 12, height: 12, borderRadius: 6, marginBottom: spacing.sm },
+  mutedStrong: { color: colors.textSecondary },
   inner: { width: '100%', maxWidth: 1200, alignSelf: 'center', padding: spacing.lg, gap: spacing.xxl },
   innerWide: { paddingHorizontal: spacing.xxl },
   nav: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
@@ -159,8 +220,8 @@ const styles = StyleSheet.create({
   ctas: { gap: spacing.sm },
   ctasWide: { flexDirection: 'row', gap: spacing.md },
   ctaFixed: { width: 240 },
-  boardWide: { flex: 1 },
-  board: { gap: spacing.sm, padding: spacing.lg, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface },
+  boardWide: {},
+  board: { gap: spacing.sm, padding: spacing.lg, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.hairlineStrong, backgroundColor: colors.surface, boxShadow: elevation.panel },
   boardHead: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginBottom: spacing.xs },
   boardRow: { flexDirection: 'row', alignItems: 'center', minHeight: 40, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
   boardPair: { flex: 1 },
@@ -168,7 +229,7 @@ const styles = StyleSheet.create({
   boardChange: { width: 96, textAlign: 'right' },
   features: { gap: spacing.md },
   featuresWide: { flexDirection: 'row', flexWrap: 'wrap' },
-  feature: { gap: spacing.sm, padding: spacing.lg, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surfaceSunken },
+  feature: { gap: spacing.sm, padding: spacing.lg, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.hairlineStrong, backgroundColor: colors.surfaceSunken },
   featureWide: { flexBasis: 240, flexGrow: 1 },
   featureNo: { color: colors.accent },
   footer: { gap: spacing.xs, paddingTop: spacing.lg, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },

@@ -9,7 +9,7 @@ import { Button, EmptyState, LoadingState, ScreenHeader } from '../components';
 import { colors, radius, sizes, spacing, typography } from '../theme';
 import { formatDateTime } from '../trading/format';
 import { useRemote } from '../trading/hooks';
-import { Banner, Card, IconButton, Pill, SectionLabel, Segmented, TextField } from '../ui/kit';
+import { Banner, Card, IconButton, Pill, SectionLabel, Segmented, TextField , Panel } from '../ui/kit';
 import { EmailVerificationCard } from '../auth/EmailVerification';
 import { stripFor } from './AssistantScreen';
 import { ChatThread } from './ChatThread';
@@ -18,7 +18,6 @@ import { ConversationsSheet } from './ConversationsSheet';
 import { Mono, TerminalStrip } from './terminal';
 import { useChat } from './useChat';
 import { readable, useLayout } from '../ui/layout';
-import { Panel } from '../ui/kit';
 import { AiAside } from './AiAside';
 
 const HERO: ChatHero = {

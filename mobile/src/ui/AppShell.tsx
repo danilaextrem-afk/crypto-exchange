@@ -137,6 +137,7 @@ export function StatusStrip() {
   const { config } = useAuth();
   const pairs = config?.pairs ?? [];
   const first = useLiveQuote(pairs[0]?.symbol ?? null);
+  const { width } = useLayout();
   const feed = feedLabel(first);
   return (
     <View style={styles.strip} accessibilityRole="summary">
@@ -149,9 +150,11 @@ export function StatusStrip() {
           <TickerItem key={p.symbol} symbol={p.symbol} label={`${p.baseAsset}/${p.quoteAsset}`} />
         ))}
       </View>
-      <Text style={[typography.caption, styles.muted]} numberOfLines={1}>
-        {config?.dataMode === 'simulated' ? 'Имитация рынка' : 'Bybit'} · цены VeltriX со спредом · только DEMO
-      </Text>
+      {width >= 1360 ? (
+        <Text style={[typography.caption, styles.muted, styles.stripNote]} numberOfLines={1}>
+          {config?.dataMode === 'simulated' ? 'Имитация рынка' : 'Bybit'} · цены VeltriX со спредом · только DEMO
+        </Text>
+      ) : null}
     </View>
   );
 }
@@ -207,4 +210,5 @@ const styles = StyleSheet.create({
   stripTickers: { flex: 1, flexDirection: 'row', gap: spacing.xl, overflow: 'hidden' },
   ticker: { flexDirection: 'row', alignItems: 'baseline', gap: spacing.sm },
   tickerValue: { color: colors.textPrimary, fontWeight: '600' },
+  stripNote: { flexShrink: 1 },
 });

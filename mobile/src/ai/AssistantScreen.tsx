@@ -8,7 +8,7 @@ import { EmailVerificationCard } from '../auth/EmailVerification';
 import { EmptyState, LoadingState, ScreenHeader } from '../components';
 import { spacing } from '../theme';
 import { useRemote } from '../trading/hooks';
-import { IconButton } from '../ui/kit';
+import { IconButton , Panel } from '../ui/kit';
 import type { ChatState } from './chatState';
 import { ChatThread } from './ChatThread';
 import type { ChatHero } from './ChatThread';
@@ -18,7 +18,6 @@ import type { StripTone } from './terminal';
 import { useChat } from './useChat';
 import type { Chat } from './useChat';
 import { readable, useLayout } from '../ui/layout';
-import { Panel } from '../ui/kit';
 import { AiAside, MarketContextPanel } from './AiAside';
 
 const HERO: ChatHero = {

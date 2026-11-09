@@ -12,7 +12,7 @@ import { AllocationCard } from './AllocationCard';
 import { ValueHistoryCard } from './ValueHistoryCard';
 import { formatAsset, formatDecimal, formatSigned, formatSignedPercent, formatUsdt, signOf } from './format';
 import { useRemote } from './hooks';
-import { readable } from '../ui/layout';
+import { readable, useLayout } from '../ui/layout';
 import { showAlert } from '../ui/dialog';
 
 const toneOf = (value: string | null): 'positive' | 'negative' | 'default' => (signOf(value) > 0 ? 'positive' : signOf(value) < 0 ? 'negative' : 'default');
@@ -53,6 +53,7 @@ export function DemoPortfolio({ onTrade, onOpenHistory }: { onTrade: (symbol?: s
   const hidden = settings.hideBalances;
   const portfolio = useRemote<Portfolio>(() => api.portfolio(), []);
   const [resetting, setResetting] = useState(false);
+  const { desktop } = useLayout();
 
   const reset = () =>
     showAlert('Сбросить демо-счёт?', 'История, позиции и балансы будут удалены, начальный баланс зачислится заново. Отменить нельзя.', [
@@ -78,7 +79,64 @@ export function DemoPortfolio({ onTrade, onOpenHistory }: { onTrade: (symbol?: s
   const closed = p.positions.filter((x) => x.quantity === '0');
 
   return (
-    <ScrollView contentContainerStyle={[styles.content, readable]} refreshControl={<RefreshControl tintColor={colors.accent} refreshing={portfolio.refreshing} onRefresh={() => void portfolio.reload()} />}>
+    <ScrollView contentContainerStyle={[styles.content, desktop ? styles.wide : readable]} refreshControl={<RefreshControl tintColor={colors.accent} refreshing={portfolio.refreshing} onRefresh={() => void portfolio.reload()} />}>
+      {desktop ? (
+        // Computer: value and its history on the left; allocation and positions on the right.
+        <View style={styles.deskRow}>
+          <View style={styles.deskMain}>
+      <Card accent>
+        <View style={styles.between}>
+          <Text style={[typography.label, styles.muted]}>Стоимость демо-счёта</Text>
+          <DemoBadge />
+        </View>
+        <Amount text={p.totals.equity === null ? '—' : formatDecimal(p.totals.equity, 2, 2)} suffix={p.quoteAsset} size="hero" hidden={hidden} />
+        <Text style={[typography.bodyStrong, numeric, { color: colorOf(p.totals.totalPnl) }]}>
+          {p.totals.totalPnl === null ? 'Итог недоступен: нет живой цены по одной из позиций' : hidden ? '••••' : `${formatSigned(p.totals.totalPnl)} ${p.quoteAsset} · ${formatSignedPercent(p.totals.totalPnlPercent)} с начала`}
+        </Text>
+        <View style={styles.kvRow}>
+          <KeyValue label="Свободно" value={hidden ? '••••' : formatDecimal(p.cash, 2, 2)} />
+          <KeyValue label="В позициях" value={hidden ? '••••' : p.totals.positionsValue === null ? '—' : formatDecimal(p.totals.positionsValue, 2, 2)} />
+        </View>
+        <View style={styles.kvRow}>
+          <KeyValue label="Нереализовано" value={hidden ? '••••' : p.totals.unrealizedPnl === null ? '—' : formatSigned(p.totals.unrealizedPnl)} tone={toneOf(p.totals.unrealizedPnl) === 'default' ? 'default' : toneOf(p.totals.unrealizedPnl)} />
+          <KeyValue label="Реализовано" value={hidden ? '••••' : formatSigned(p.totals.realizedPnl)} tone={toneOf(p.totals.realizedPnl) === 'default' ? 'default' : toneOf(p.totals.realizedPnl)} />
+        </View>
+        <Text style={[typography.caption, styles.faint]}>Начальный баланс {formatUsdt(p.initialBalance)} · комиссии {formatUsdt(p.totals.feesPaid, 4)}</Text>
+      </Card>
+      {!p.pricesComplete ? <View style={styles.gap}><Banner tone="warning" title="Не все цены доступны" message="Стоимость позиций без живой котировки не оценивается — мы не подставляем цены." /></View> : null}
+
+      <ValueHistoryCard hidden={hidden} quoteAsset={p.quoteAsset} />
+      <View style={styles.actions}>
+        <Button label="История операций" variant="secondary" onPress={onOpenHistory} />
+        <Button label="Сбросить демо-счёт" variant="danger" loading={resetting} onPress={reset} />
+      </View>
+      <Text style={[typography.caption, styles.faint]}>
+        Позиции оцениваются по цене продажи VeltriX (что вы получили бы, продав сейчас), без комиссии будущей продажи. Средняя цена включает комиссию покупки.
+      </Text>
+          </View>
+          <View style={styles.deskSide}>
+      <AllocationCard analytics={p.analytics} hidden={hidden} />
+
+      <SectionLabel>Позиции</SectionLabel>
+      {open.length === 0 ? (
+        <Card>
+          <Text style={[typography.body, styles.muted]}>Открытых позиций нет. Всё на счёте — в {p.quoteAsset}.</Text>
+          <Button label="Перейти к торговле" compact onPress={() => onTrade()} style={styles.gap} />
+        </Card>
+      ) : (
+        <Card>{open.map((x) => <PositionRow key={x.asset} p={x} hidden={hidden} onTrade={onTrade} />)}</Card>
+      )}
+      {closed.length > 0 ? (
+        <>
+          <SectionLabel>Закрытые позиции</SectionLabel>
+          <Card>{closed.map((x) => <PositionRow key={x.asset} p={x} hidden={hidden} onTrade={onTrade} />)}</Card>
+        </>
+      ) : null}
+
+          </View>
+        </View>
+      ) : (
+        <>
       <Card accent>
         <View style={styles.between}>
           <Text style={[typography.label, styles.muted]}>Стоимость демо-счёта</Text>
@@ -126,12 +184,18 @@ export function DemoPortfolio({ onTrade, onOpenHistory }: { onTrade: (symbol?: s
       <Text style={[typography.caption, styles.faint]}>
         Позиции оцениваются по цене продажи VeltriX (что вы получили бы, продав сейчас), без комиссии будущей продажи. Средняя цена включает комиссию покупки.
       </Text>
+        </>
+      )}
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
   content: { padding: spacing.lg, paddingBottom: spacing.xxxl },
+  wide: { width: '100%', maxWidth: 1320, alignSelf: 'center', paddingHorizontal: spacing.xl },
+  deskRow: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.lg },
+  deskMain: { flex: 1.25, minWidth: 0 },
+  deskSide: { flex: 1, minWidth: 0 },
   flex: { flex: 1 },
   between: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: spacing.sm },
   inline: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },

@@ -7,11 +7,11 @@ import { ApiError, describeError } from '../api/client';
 import { Landing } from '../web/Landing';
 import { backend, isWebsite, SERVER_ADDRESS_KEY, serverAddressProblem } from '../api/config';
 import { Button } from '../components';
-import { brand, colors, radius, spacing, typography } from '../theme';
+import { brand, colors, elevation, radius, spacing, typography } from '../theme';
 import { formatDecimal } from '../trading/format';
 import { Banner, TextField } from '../ui/kit';
 import { useAuth } from './AuthProvider';
-import { readable } from '../ui/layout';
+import { readable, useLayout } from '../ui/layout';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
@@ -127,22 +127,65 @@ export function WelcomeScreen({ onRegister, onLogin, notice }: { onRegister: () 
 }
 
 function Form({ title, subtitle, children, onBack }: { title: string; subtitle: string; children: React.ReactNode; onBack: () => void }) {
+  const { desktop } = useLayout();
+  const form = (
+    <>
+      <Pressable accessibilityRole="button" accessibilityLabel="Назад" onPress={onBack} hitSlop={10} style={styles.back}>
+        <Text style={[typography.label, styles.muted]}>← Назад</Text>
+      </Pressable>
+      {desktop ? null : <Wordmark />}
+      <Text accessibilityRole="header" style={[typography.display, styles.text, desktop ? styles.formTitleDesk : styles.formTitle]}>
+        {title}
+      </Text>
+      <Text style={[typography.body, styles.muted, styles.formSubtitle]}>{subtitle}</Text>
+      {children}
+    </>
+  );
+  if (desktop) {
+    // Computer: the brand side on the left (what you get, the honest frame), the form card on the right.
+    return (
+      <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <ScrollView contentContainerStyle={styles.split} keyboardShouldPersistTaps="handled">
+          <View style={styles.side}>
+            <View pointerEvents="none" style={styles.sideGlow} />
+            <Wordmark />
+            <View style={styles.sideBody}>
+              <Text style={[typography.micro, { color: colors.accent }]}>Криптобиржа · DEMO</Text>
+              <Text style={styles.sideTitle}>
+                Терминал профессионала.{'\n'}
+                <Text style={{ color: colors.accent }}>Виртуальные деньги.</Text>
+              </Text>
+              {SIDE_POINTS.map((point) => (
+                <View key={point} style={styles.sidePoint}>
+                  <View style={styles.sideTick} />
+                  <Text style={[typography.body, styles.muted, styles.flex]}>{point}</Text>
+                </View>
+              ))}
+            </View>
+            <Text style={[typography.caption, styles.legalLeft]}>VeltriX — демонстрационная платформа. Это не инвестиционная рекомендация; сделки виртуальные.</Text>
+          </View>
+          <View style={styles.formSide}>
+            <View style={styles.formCard}>{form}</View>
+          </View>
+        </ScrollView>
+      </KeyboardAvoidingView>
+    );
+  }
   return (
     <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView contentContainerStyle={[styles.form, readable]} keyboardShouldPersistTaps="handled">
-        <Pressable accessibilityRole="button" accessibilityLabel="Назад" onPress={onBack} hitSlop={10} style={styles.back}>
-          <Text style={[typography.label, styles.muted]}>← Назад</Text>
-        </Pressable>
-        <Wordmark />
-        <Text accessibilityRole="header" style={[typography.display, styles.text, styles.formTitle]}>
-          {title}
-        </Text>
-        <Text style={[typography.body, styles.muted, styles.formSubtitle]}>{subtitle}</Text>
-        {children}
+        {form}
       </ScrollView>
     </KeyboardAvoidingView>
   );
 }
+
+const SIDE_POINTS = [
+  'Свечи, стакан, лента сделок и лимитные заявки на живых ценах Bybit',
+  'AI Assistant объясняет рынок и ваш портфель, AI Support помогает с аккаунтом',
+  'Один аккаунт на сайте и в Android-приложении',
+  'Реальных денег, депозитов и выводов нет — только DEMO',
+] as const;
 
 export function LoginScreen({ onBack, onRegister }: { onBack: () => void; onRegister: () => void }) {
   const { signIn } = useAuth();
@@ -245,4 +288,15 @@ const styles = StyleSheet.create({
   formSubtitle: { marginTop: spacing.sm, marginBottom: spacing.xl },
   gap: { marginBottom: spacing.lg },
   switch: { alignSelf: 'center', marginTop: spacing.xl, padding: spacing.sm },
+  split: { flexGrow: 1, flexDirection: 'row', minHeight: '100%' },
+  side: { flex: 1, padding: spacing.xxl, justifyContent: 'space-between', gap: spacing.xl, backgroundColor: colors.backgroundDeep, borderRightWidth: StyleSheet.hairlineWidth, borderRightColor: colors.hairlineStrong, overflow: 'hidden' },
+  sideGlow: { position: 'absolute', bottom: -200, left: -100, width: 520, height: 520, borderRadius: 520, backgroundColor: 'rgba(198, 255, 0, 0.04)', boxShadow: '0 0 200px 80px rgba(198, 255, 0, 0.07)' },
+  sideBody: { gap: spacing.lg, maxWidth: 520 },
+  sideTitle: { color: colors.textPrimary, fontSize: 44, lineHeight: 50, fontWeight: '800', letterSpacing: -1.4 },
+  sidePoint: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.md },
+  sideTick: { width: 14, height: 2, marginTop: 11, borderRadius: 1, backgroundColor: colors.accent },
+  legalLeft: { color: colors.textTertiary },
+  formSide: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: spacing.xxl },
+  formCard: { width: '100%', maxWidth: 460, padding: spacing.xl, borderRadius: radius.xl, borderWidth: 1, borderColor: colors.hairlineStrong, backgroundColor: colors.surface, boxShadow: elevation.raised },
+  formTitleDesk: { marginTop: spacing.md },
 });
