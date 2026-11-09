@@ -76,6 +76,8 @@ function toPriceAlert(view: PriceAlertView): PriceAlert {
     currency: view.currency,
     condition: view.condition,
     targetPrice: Number(view.targetPrice),
+    changePercent: view.changePercent === null || view.changePercent === undefined ? null : Number(view.changePercent),
+    basePrice: view.basePrice === null || view.basePrice === undefined ? null : Number(view.basePrice),
     enabled: view.enabled,
     status: view.status,
     triggeredAt: view.triggeredAt,
@@ -95,7 +97,7 @@ function toRequest(alert: Omit<PriceAlertInput, 'currency'> & { currency: string
     image: alert.image !== null && alert.image.startsWith('https://') ? alert.image : null,
     currency: alert.currency,
     condition: alert.condition,
-    targetPrice: toDecimalString(alert.targetPrice),
+    ...(alert.changePercent !== undefined ? { changePercent: toDecimalString(alert.changePercent) } : { targetPrice: toDecimalString(alert.targetPrice) }),
   };
 }
 
@@ -141,7 +143,7 @@ export function usePriceAlerts(options: UsePriceAlertsOptions = {}): UsePriceAle
       try {
         const local = await loadAlerts();
         if (local.length > 0) {
-          const result = await api.importAlerts(local.map((a) => toRequest(a)));
+          const result = await api.importAlerts(local.map((a) => toRequest({ ...a, changePercent: undefined })));
           await clearAlerts();
           if (mounted.current) setMigrationNotice(`Оповещения с этого устройства перенесены в аккаунт: ${result.imported}${result.skipped > 0 ? `, пропущено повторов: ${result.skipped}` : ''}.`);
         }

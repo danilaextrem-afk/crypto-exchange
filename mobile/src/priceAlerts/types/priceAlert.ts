@@ -17,6 +17,9 @@ export interface PriceAlert {
   currency: string;
   condition: AlertCondition;
   targetPrice: number;
+  /** Phase 11: a «change by N %» alert — the percent and the price it was counted from. */
+  changePercent?: number | null;
+  basePrice?: number | null;
   enabled: boolean;
   status: AlertStatus;
   /** Данные последнего срабатывания (остаются как история). */
@@ -36,6 +39,8 @@ export interface PriceAlertInput {
   currency: string;
   condition: AlertCondition;
   targetPrice: number;
+  /** Phase 11: set → the server takes the current price and sets the target N % from it. */
+  changePercent?: number;
 }
 
 export interface PriceAlertUpdate {

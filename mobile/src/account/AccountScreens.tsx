@@ -190,6 +190,8 @@ export function SettingsScreen({ onOpenAbout }: { onOpenAbout?: () => void } = {
         <Card style={styles.list}>
           <ToggleRow title="Об исполнении заявок" subtitle="Сервер добавит уведомление о каждой сделке" value={settings.notifyOrderFills} onChange={toggle('notifyOrderFills')} />
           <Divider />
+          <ToggleRow title="О резких движениях рынка" subtitle="Пара VeltriX за час сдвинулась на 3 % и больше или необычно сильно; не чаще раза в 2 часа" value={settings.notifyMarketMoves} onChange={toggle('notifyMarketMoves')} />
+          <Divider />
           <ToggleRow title="Системные уведомления" subtitle="Показывать новые уведомления на телефоне, пока приложение открыто" value={settings.deviceNotifications} onChange={toggle('deviceNotifications')} />
         </Card>
 
