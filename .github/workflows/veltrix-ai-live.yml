@@ -4,6 +4,10 @@ name: VeltriX — live AI tests (quick)
 # The key lives ONLY in the repository secret VELTRIX_AI_API_KEY; it is never printed.
 on:
   workflow_dispatch:
+    inputs:
+      suites:
+        description: "Live suites to run (the free Groq tier allows ~200K tokens a day): phase6, phase9, full"
+        default: "phase9"
   push:
     branches: [veltrix, veltrix-ai-phase9]
     paths: [".github/workflows/veltrix-ai-live.yml", "backend/src/ai/**", "backend/tests-live/**"]
@@ -19,6 +23,7 @@ jobs:
       AI_MODEL: ${{ vars.VELTRIX_AI_MODEL || 'openai/gpt-oss-120b' }}
       AI_REASONING_EFFORT: ${{ vars.VELTRIX_AI_REASONING_EFFORT || 'low' }}
       AI_LIVE_GAP_MS: "20000"   # free tier: tokens per minute are limited
+      SUITES: ${{ inputs.suites || 'phase9' }}   # a push runs only Phase 9: the daily free quota is small
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -44,12 +49,13 @@ jobs:
             curl -s -H "authorization: Bearer $KEY_TRIM" "$AI_BASE_URL/models" | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{try{const j=JSON.parse(d);if(j.error){console.log('error:',j.error.message);return}console.log(j.data.map(m=>m.id).sort().join('\n'))}catch(e){console.log('unreadable reply')}})"
           fi
       - name: "Live: Phase 6 requirements"
+        if: contains(env.SUITES, 'phase6')
         run: npm run test:ai-live:phase6 --prefix backend
       - name: "Live: Phase 9 (context, data honesty, Support classification)"
-        if: always()
+        if: always() && contains(env.SUITES, 'phase9')
         run: npm run test:ai-live:phase9 --prefix backend
       - name: "Live: full pipeline suite"
-        if: always()
+        if: always() && contains(env.SUITES, 'full')
         run: npm run test:ai-live --prefix backend
       - name: Questions and answers (for review in the log)
         if: always()
