@@ -49,6 +49,7 @@ const ROLE: Record<string, string> = { header: 'heading', button: 'button', imag
 function a11y(props: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   if (typeof props.accessibilityLabel === 'string') out['aria-label'] = props.accessibilityLabel;
+  if (typeof props.testID === 'string') out['data-testid'] = props.testID;
   if (typeof props.accessibilityRole === 'string' && ROLE[props.accessibilityRole]) out.role = ROLE[props.accessibilityRole];
   const state = props.accessibilityState as Record<string, boolean> | undefined;
   if (state?.disabled) out['aria-disabled'] = true;
@@ -66,15 +67,32 @@ export function View({ style, children, pointerEvents, onLayout, ...rest }: Base
   const ref = useRef<HTMLDivElement | null>(null);
   const css = toCss(flattenStyle(style));
   if (pointerEvents === 'none') css.pointerEvents = 'none';
+  // As in React Native: onLayout fires on mount and when the frame (position or size) CHANGES — not on
+  // every render. The handler is read through a ref, so an inline function does not re-fire it.
+  const handler = useRef(onLayout);
+  handler.current = onLayout;
+  const last = useRef('');
+  const has = onLayout !== undefined;
+  const check = () => {
+    const el = ref.current;
+    if (!el || !handler.current) return;
+    const layout = { x: el.offsetLeft, y: el.offsetTop, width: el.offsetWidth, height: el.offsetHeight };
+    const key = `${layout.x}:${layout.y}:${layout.width}:${layout.height}`;
+    if (key === last.current) return;
+    last.current = key;
+    handler.current({ nativeEvent: { layout } });
+  };
+  useEffect(() => {
+    if (has) check();
+  });
   useEffect(() => {
     const el = ref.current;
-    if (!onLayout || !el) return undefined;
-    const report = () => onLayout({ nativeEvent: { layout: { x: el.offsetLeft, y: el.offsetTop, width: el.offsetWidth, height: el.offsetHeight } } });
-    report();
-    const observer = new ResizeObserver(report);
+    if (!has || !el) return undefined;
+    const observer = new ResizeObserver(check);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [onLayout]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [has]);
   return <div ref={ref} className="rn-v" style={css} {...a11y(rest)}>{children}</div>;
 }
 

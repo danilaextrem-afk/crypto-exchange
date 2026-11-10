@@ -4,16 +4,20 @@
 # the LOCAL AI imitation (FAKE_AI=1) — its answers say so.
 appId: com.veltrix.app
 ---
-# The APK was just installed, so the app has no state yet; it is already open (first-launch photo).
-- launchApp:
-    stopApp: false
-# A system «isn't responding» dialog of the slow emulator, if one still appears, is not VeltriX: wait it out.
-- tapOn:
-    text: "Wait"
-    optional: true
-- extendedWaitUntil:
-    visible: "Создать аккаунт"
-    timeout: 120000
+# The APK was just installed, so the app has no state yet. On the slow software-GPU emulator the first
+# launch sometimes leaves the home screen in front: launch again (up to 3 times) until the welcome shows.
+- retry:
+    maxRetries: 2
+    commands:
+      - launchApp:
+          stopApp: false
+      # A system «isn't responding» dialog of the slow emulator is not VeltriX: wait it out.
+      - tapOn:
+          text: "Wait"
+          optional: true
+      - extendedWaitUntil:
+          visible: "Создать аккаунт"
+          timeout: 90000
 - takeScreenshot: shots/01-welcome
 - tapOn: "Создать аккаунт"
 - tapOn: "Почта"
@@ -52,7 +56,14 @@ appId: com.veltrix.app
     visible: "Цифра 7"
     timeout: 10000
 - tapOn: "Цифра 0"
-- tapOn: "Запятая"
+- waitForAnimationToEnd:
+    timeout: 5000
+- takeScreenshot: shots/04b-after-zero
+- retry:
+    maxRetries: 3
+    commands:
+      - tapOn:
+          id: "numpad-comma"
 - tapOn: "Цифра 0"
 - tapOn: "Цифра 1"
 - tapOn: "Цифра 5"
@@ -93,7 +104,8 @@ appId: com.veltrix.app
     direction: UP
 - tapOn: "Количество, BTC"
 - tapOn: "Цифра 0"
-- tapOn: "Запятая"
+- tapOn:
+    id: "numpad-comma"
 - tapOn: "Цифра 0"
 - tapOn: "Цифра 0"
 - tapOn: "Цифра 1"

@@ -39,12 +39,20 @@ function parseFlow(text) {
     }
     const opts = {};
     let sub = null;
+    let itemIndent = -1;
     while (i + 1 < lines.length && /^\s+/.test(lines[i + 1])) {
       i++;
+      const indent = /^\s*/.exec(lines[i])[0].length;
       const kv = /^\s+(\w+):\s*(.*)$/.exec(lines[i]);
       const item = /^\s+- (\w+):\s*(.*)$/.exec(lines[i]);
-      if (item !== null) (sub ??= []).push({ cmd: item[1], arg: unq(item[2]) });
-      else if (kv !== null && kv[2] !== '') opts[kv[1]] = unq(kv[2]);
+      if (item !== null) {
+        (sub ??= []).push({ cmd: item[1], arg: item[2] === '' ? {} : unq(item[2]) });
+        itemIndent = indent;
+      } else if (kv !== null && kv[2] !== '') {
+        const last = sub?.at(-1);
+        if (last !== undefined && indent > itemIndent + 2 && typeof last.arg === 'object') last.arg[kv[1]] = unq(kv[2]);
+        else opts[kv[1]] = unq(kv[2]);
+      }
     }
     out.push({ cmd, arg: opts, sub });
   }
@@ -82,6 +90,12 @@ async function find(selector, { onScreen = true } = {}) {
         if (r.width === 0 || r.height === 0) continue;
         if (getComputedStyle(el).visibility === 'hidden') continue;
         if (onScreen && (r.bottom <= 0 || r.top >= window.innerHeight)) continue;
+        // Covered by something else (a sticky banner, a docked panel): not tappable, so not «visible».
+        if (onScreen) {
+          const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+          const host = (n) => n.closest('[role=button],[role=tab],[role=radio],[role=link],button,a,input,textarea');
+          if (top === null || !(el.contains(top) || top.contains(el) || (host(el) !== null && host(el) === host(top)))) continue;
+        }
         const interactive = el.matches('input, textarea, button, [role=button], [role=tab], [role=link], a, [tabindex]') ? 0 : 1;
         hits.push({ x: r.x + r.width / 2, y: r.y + r.height / 2, interactive, top: r.top });
       }
@@ -103,6 +117,7 @@ async function tap(selector, index = 0, optional = false) {
   while (Date.now() < end) {
     const hits = await find(selector);
     if (hits.length > index) {
+      if (process.env.SIM_DEBUG) console.log(`      tap "${selector}" at ${Math.round(hits[index].x)},${Math.round(hits[index].y)} (${hits.length} hits)`);
       await page.mouse.click(hits[index].x, hits[index].y);
       await page.waitForTimeout(400);
       return;
@@ -127,7 +142,7 @@ let n = 0;
 async function run(cmds) {
   for (const { cmd, arg, sub: inner } of cmds) {
     n++;
-    const a = sub(typeof arg === 'string' ? arg : arg.text ?? arg.visible ?? arg.element ?? '');
+    const a = sub(typeof arg === 'string' ? arg : arg.text ?? arg.visible ?? arg.element ?? arg.id ?? '');
     const label = `${String(n).padStart(3)} ${cmd} ${a}`;
     try {
       switch (cmd) {
@@ -136,6 +151,12 @@ async function run(cmds) {
           if (cmd === 'launchApp' && n > 1) await page.reload();
           break;
         case 'tapOn':
+          if (typeof arg === 'object' && arg.id !== undefined) {
+            const el = page.locator(`[data-testid="${arg.id}"]`).first();
+            await el.waitFor({ timeout: 7_000 });
+            await el.click();
+            break;
+          }
           await tap(a, Number(arg.index ?? 0), arg.optional === 'true');
           break;
         case 'extendedWaitUntil':
@@ -148,6 +169,11 @@ async function run(cmds) {
           await page.keyboard.type(a);
           break;
         case 'hideKeyboard':
+        case 'waitForAnimationToEnd':
+          break;
+        case 'retry':
+          await run(inner);
+          n -= inner.length;
           break;
         case 'back':
           await tap('Назад');
@@ -165,7 +191,7 @@ async function run(cmds) {
         default:
           throw new Error(`unknown command ${cmd}`);
       }
-      if (cmd !== 'repeat') console.log(`  ✔ ${label}`);
+      if (cmd !== 'repeat' && cmd !== 'retry') console.log(`  ✔ ${label}`);
     } catch (error) {
       console.log(`  ✖ ${label}: ${error.message}`);
       await page.screenshot({ path: join(here, 'sim-failed.png') });

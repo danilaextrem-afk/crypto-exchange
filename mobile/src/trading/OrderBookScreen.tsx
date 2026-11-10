@@ -266,6 +266,21 @@ function DepthChart({ bids, asks, shares, base }: { bids: readonly { price: stri
   );
 }
 
+/** Phase 11: the depth chart as its own terminal panel (VeltriX prices, 20 levels). */
+export function DepthPanel({ symbol }: { symbol: string }) {
+  const { config } = useAuth();
+  const state = useLiveBook(symbol, 20);
+  const view = state.book?.quote ?? null;
+  const shares = useMemo(() => (view === null ? { bids: [], asks: [] } : cumulativeShares(view.bids, view.asks)), [view]);
+  const pair = config?.pairs.find((p) => p.symbol === symbol);
+  if (view === null) return <Text style={[typography.caption, styles.muted]}>Ждём стакан…</Text>;
+  return (
+    <View style={state.status !== 'live' ? styles.dimmed : undefined}>
+      <DepthChart bids={view.bids} asks={view.asks} shares={shares} base={pair?.baseAsset ?? ''} />
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   depth: { gap: spacing.xs },
   depthPlot: { height: 96, flexDirection: 'row', alignItems: 'flex-end', borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
