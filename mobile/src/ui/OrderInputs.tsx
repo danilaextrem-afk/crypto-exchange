@@ -114,7 +114,7 @@ const styles = StyleSheet.create({
   done: { paddingHorizontal: spacing.md, paddingVertical: spacing.xs, borderRadius: radius.pill, backgroundColor: colors.sheet },
   doneText: { color: colors.onSheet },
   grid: { flexDirection: 'row', flexWrap: 'wrap' },
-  key: { width: '33.333%', height: 64, alignItems: 'center', justifyContent: 'center', borderRadius: radius.lg },
+  key: { width: '33.333%', height: 54, alignItems: 'center', justifyContent: 'center', borderRadius: radius.lg },
   keyPressed: { backgroundColor: '#1A1E1C' },
   keyText: { color: colors.sheet, fontSize: 28, fontWeight: '500', fontVariant: ['tabular-nums'] },
 });

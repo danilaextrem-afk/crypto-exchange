@@ -134,7 +134,7 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
   const [ordersTab, setOrdersTab] = useState<'open' | 'recent'>('open');
   const [pad, setPad] = useState<'price' | 'qty' | null>(null);
   const phoneScroll = useRef<{ scrollTo(options: { y: number; animated?: boolean }): void } | null>(null);
-  const viewportHeight = useRef(0);
+  const stackY = useRef(0);
   const [orderType, setOrderType] = useState<OrderType>('MARKET');
   const [limitText, setLimitText] = useState('');
   const openOrders = useRemote(() => (symbol === null ? Promise.resolve({ items: [], nextCursor: null }) : api.openOrders(symbol)), [symbol]);
@@ -600,11 +600,12 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
   // Dark chart with round tools → black order sheet (Лимит / По рынку, «Цена», «Количество»,
   // «Продать» / «Купить») → lime sheet with the pair and its price → the VeltriX numpad.
   const retry = pending !== null && sendError !== null;
-  // The numpad opens under the price sheet: on a 390×844 phone that is below the fold, so the screen
-  // scrolls it into view (with the field above it) the moment it appears.
-  const revealNumpad = (layout: { y: number; height: number }) => {
-    if (viewportHeight.current <= 0) return;
-    phoneScroll.current?.scrollTo({ y: Math.max(0, layout.y + layout.height - viewportHeight.current + spacing.lg), animated: true });
+  // The numpad is DOCKED under the scrolling content, like a system keyboard: it is always fully on
+  // screen (on Android the earlier in-content numpad slid under the tab bar when the form above it
+  // grew). When it opens, the content scrolls so that the order fields are at the top.
+  const openPad = (which: 'price' | 'qty') => {
+    setPad(which);
+    phoneScroll.current?.scrollTo({ y: Math.max(0, stackY.current - spacing.sm), animated: true });
   };
   const sideLabel = (s2: OrderSide) => (limit ? `Выставить: ${s2 === 'BUY' ? 'покупка' : 'продажа'} ${baseAsset}` : `${s2 === 'BUY' ? 'Купить' : 'Продать'} ${baseAsset}`);
   const phoneOrder = (
@@ -634,7 +635,7 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
             placeholder={price ?? '0'}
             keypad
             active={pad === 'price'}
-            onActivate={() => setPad('price')}
+            onActivate={() => openPad('price')}
             error={touched && priceCheck !== null && !priceCheck.ok ? priceCheck.message : null}
             hint={`Покупка — по этой цене или ниже, продажа — или выше · сейчас ${formatDecimal(price, 2, 2)}`}
           />
@@ -651,7 +652,7 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
           placeholder={pair === null ? '0' : formatDecimal(pair.minQuantity)}
           keypad
           active={pad === 'qty'}
-          onActivate={() => setPad('qty')}
+          onActivate={() => openPad('qty')}
           error={touched && check !== null && !check.ok ? check.message : null}
           hint={
             pair === null
@@ -694,9 +695,7 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
     <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView
         ref={phoneScroll}
-        onLayout={(e: { nativeEvent: { layout: { height: number } } }) => {
-          viewportHeight.current = e.nativeEvent.layout.height;
-        }}
+        style={styles.flex}
         contentContainerStyle={styles.content}
         keyboardShouldPersistTaps="handled"
         refreshControl={<RefreshControl tintColor={colors.accent} refreshing={account.refreshing} onRefresh={() => void Promise.all([account.reload(), recent.reload()])} />}
@@ -713,36 +712,35 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
             <CandleChart symbol={symbol} orderLines={orderLines} height={260} toolColumn />
           </View>
         ) : null}
-        <View style={styles.stack}>
+        <View
+          style={styles.stack}
+          onLayout={(e) => {
+            stackY.current = e.nativeEvent.layout.y;
+          }}
+        >
           {phoneOrder}
           {priceSheet}
         </View>
-        {pad !== null ? (
-          <View onLayout={(e) => revealNumpad(e.nativeEvent.layout)}>
-          <Numpad
-            target={pad === 'price' ? `Цена, ${quoteAsset}` : `Количество, ${baseAsset}`}
-            value={pad === 'price' ? limitText : quantity}
-            placeholder={pad === 'price' ? (price ?? '0') : pair === null ? '0' : formatDecimal(pair.minQuantity)}
-            onDone={() => setPad(null)}
-            onKey={(key) => {
-              setResult(null);
-              if (pad === 'price') setLimitText((v) => applyKey(v, key));
-              else setQuantity((v) => applyKey(v, key));
+        {/* The outcome of a press (the result or the error) scrolls into view the moment it appears. */}
+        {sendError !== null || result !== null ? (
+          <View
+            onLayout={(e) => {
+              phoneScroll.current?.scrollTo({ y: Math.max(0, e.nativeEvent.layout.y - spacing.md), animated: true });
             }}
-          />
+          >
+          {sendError !== null ? (
+            <View style={styles.gap}>
+              <Banner
+                tone="error"
+                title="Заявка не отправлена"
+                message={sendError}
+                action={onExplainError !== undefined ? { label: 'Что это значит?', onPress: () => onExplainError(`Что значит ошибка при демо-заявке: «${sendError}»?`) } : undefined}
+              />
+            </View>
+          ) : null}
+          {resultCard}
           </View>
         ) : null}
-        {sendError !== null ? (
-          <View style={styles.gap}>
-            <Banner
-              tone="error"
-              title="Заявка не отправлена"
-              message={sendError}
-              action={onExplainError !== undefined ? { label: 'Что это значит?', onPress: () => onExplainError(`Что значит ошибка при демо-заявке: «${sendError}»?`) } : undefined}
-            />
-          </View>
-        ) : null}
-        {resultCard}
 
         {pairOpenOrders.length > 0 ? (
           <>
@@ -755,6 +753,21 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
         {recent.data !== null && recent.data.items.length > 0 ? <Card>{recentList}</Card> : recentList}
         {footnote}
       </ScrollView>
+      {pad !== null ? (
+        <View style={styles.padDock}>
+          <Numpad
+            target={pad === 'price' ? `Цена, ${quoteAsset}` : `Количество, ${baseAsset}`}
+            value={pad === 'price' ? limitText : quantity}
+            placeholder={pad === 'price' ? (price ?? '0') : pair === null ? '0' : formatDecimal(pair.minQuantity)}
+            onDone={() => setPad(null)}
+            onKey={(key) => {
+              setResult(null);
+              if (pad === 'price') setLimitText((v) => applyKey(v, key));
+              else setQuantity((v) => applyKey(v, key));
+            }}
+          />
+        </View>
+      ) : null}
     </KeyboardAvoidingView>
   );
 }
@@ -782,6 +795,7 @@ const styles = StyleSheet.create({
   orderSheet: { marginTop: spacing.md, gap: spacing.md, zIndex: 2 },
   phoneChart: { marginTop: spacing.md, marginHorizontal: -spacing.lg, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, backgroundColor: '#151818' },
   stack: { marginHorizontal: -spacing.sm },
+  padDock: { paddingHorizontal: spacing.sm, paddingTop: spacing.xs, paddingBottom: spacing.xs, backgroundColor: colors.background },
   fields: { gap: 0 },
   sideButtons: { flexDirection: 'row', gap: spacing.sm },
   sideBig: { flex: 1, minHeight: 52, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center', backgroundColor: '#232726' },

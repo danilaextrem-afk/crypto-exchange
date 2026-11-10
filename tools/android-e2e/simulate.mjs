@@ -90,6 +90,12 @@ async function find(selector, { onScreen = true } = {}) {
         if (r.width === 0 || r.height === 0) continue;
         if (getComputedStyle(el).visibility === 'hidden') continue;
         if (onScreen && (r.bottom <= 0 || r.top >= window.innerHeight)) continue;
+        // Covered by something else (a sticky banner, a docked panel): not tappable, so not «visible».
+        if (onScreen) {
+          const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+          const host = (n) => n.closest('[role=button],[role=tab],[role=radio],[role=link],button,a,input,textarea');
+          if (top === null || !(el.contains(top) || top.contains(el) || (host(el) !== null && host(el) === host(top)))) continue;
+        }
         const interactive = el.matches('input, textarea, button, [role=button], [role=tab], [role=link], a, [tabindex]') ? 0 : 1;
         hits.push({ x: r.x + r.width / 2, y: r.y + r.height / 2, interactive, top: r.top });
       }
@@ -111,6 +117,7 @@ async function tap(selector, index = 0, optional = false) {
   while (Date.now() < end) {
     const hits = await find(selector);
     if (hits.length > index) {
+      if (process.env.SIM_DEBUG) console.log(`      tap "${selector}" at ${Math.round(hits[index].x)},${Math.round(hits[index].y)} (${hits.length} hits)`);
       await page.mouse.click(hits[index].x, hits[index].y);
       await page.waitForTimeout(400);
       return;
