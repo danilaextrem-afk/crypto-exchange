@@ -37,10 +37,10 @@ docker compose -f docker-compose.prod.yml exec veltrix node -e "fetch('http://12
 
 ## 6. Бэкап и проверка восстановления
 Автоматически каждые 6 ч (`BACKUP_INTERVAL_HOURS=6`, хранится 28 копий в томе `/data/backups`); каждая копия проверяется `integrity_check`.
-Ручной бэкап и **репетиция восстановления** (раз в месяц):
+Ручной бэкап (команда запускает `backup-cli`; в контейнере в этой среде не выполнялась — Docker-демона не было) и **репетиция восстановления** (раз в месяц):
 ```bash
-docker compose -f docker-compose.prod.yml exec veltrix node --disable-warning=ExperimentalWarning -e "import('/app/backend/dist/ops/backup.js').then(async m=>console.log(await m.backupDatabase('/data/veltrix.db','/data/backups',28)))"
-docker run --rm -v $(basename $PWD)_veltrix-data:/data veltrix:local ls -l /data/backups
+docker compose -f docker-compose.prod.yml exec veltrix node --disable-warning=ExperimentalWarning dist/ops/backup-cli.js
+docker compose -f docker-compose.prod.yml exec veltrix ls -l /data/backups
 ```
 Восстановление: остановить `veltrix`, подменить `/data/veltrix.db` нужной копией, удалить `/data/veltrix.db-wal` и `-shm`, запустить, проверить `/v1/ops/integrity`. Автотест `phase6-backup.test.ts` доказывает, что сервер на копии видит те же аккаунты, сеансы и ордера.
 
