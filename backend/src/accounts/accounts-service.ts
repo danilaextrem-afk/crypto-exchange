@@ -7,6 +7,7 @@ import type { AuthConfig, EmailConfig } from '../config/config.ts';
 import type { AuthResult, EmailVerificationView, UserSettings, UserView } from '../contracts/api-types.ts';
 import type { Database } from '../db/database.ts';
 import type { AuditLog } from '../security/audit-log.ts';
+import { FailureStore } from '../security/failure-store.ts';
 import type { ServerSecrets } from '../security/server-secrets.ts';
 import { verificationEmail } from './email-sender.ts';
 import type { EmailSender } from './email-sender.ts';
@@ -25,8 +26,6 @@ const EMAIL_RE = /^[\p{L}\p{N}._%+'-]{1,64}@[\p{L}\p{N}](?:[\p{L}\p{N}-]{0,61}[\
 const TOUCH_EVERY_MS = 60 * 60 * 1000;
 /** Default hard limit on a session's age (Phase 10), used when the configuration does not give one. */
 const DEFAULT_SESSION_MAX_AGE_MS = 90 * 86_400_000;
-/** Upper bound on remembered failure records per table (memory safety). */
-const MAX_FAILURE_RECORDS = 100_000;
 
 export interface AuthContext {
   readonly userId: string;
@@ -59,10 +58,14 @@ interface UserRow {
   email_verified_at: number | null;
 }
 
-interface Failures {
-  count: number;
-  firstAt: number;
-  lockedUntil: number;
+/** One of the user's own sessions, as shown in «devices» (the token itself is never returned). */
+export interface SessionInfo {
+  readonly id: string;
+  readonly client: string;
+  readonly createdAt: number;
+  readonly lastUsedAt: number;
+  readonly expiresAt: number;
+  readonly current: boolean;
 }
 
 export function normalizeEmail(email: string): string {
@@ -96,10 +99,8 @@ export class AccountsService {
   private readonly logger: Logger;
   private readonly newId: () => string;
   private readonly hooks: AccountHooks;
-  /** Failed logins per «e-mail + address» pair. */
-  private readonly failures = new Map<string, Failures>();
-  /** Failed logins per e-mail over all addresses (distributed guessing). */
-  private readonly emailFailures = new Map<string, Failures>();
+  /** Failed logins per «e-mail + address» pair, per e-mail over all addresses, and failed password re-checks. Persistent. */
+  private readonly failureStore: FailureStore;
   private readonly sessionMaxAgeMs: number;
   private readonly maxFailuresPerEmail: number;
   private readonly security: AccountsSecurity | null;
@@ -112,6 +113,7 @@ export class AccountsService {
     this.newId = options.idFactory ?? (() => randomUUID());
     this.hooks = options.hooks ?? {};
     this.security = options.security ?? null;
+    this.failureStore = new FailureStore(options.db, this.security?.secrets ?? null);
     this.sessionMaxAgeMs = options.config.sessionMaxAgeMs ?? Math.max(DEFAULT_SESSION_MAX_AGE_MS, options.config.sessionTtlMs);
     this.maxFailuresPerEmail = options.config.maxLoginFailuresPerEmail ?? options.config.maxLoginFailures * 10;
   }
@@ -189,7 +191,7 @@ export class AccountsService {
     const email = normalizeEmail(input.email);
     const now = this.clock.now();
     const pairKey = failureKey(email, ip);
-    const lockedUntil = Math.max(this.failures.get(pairKey)?.lockedUntil ?? 0, this.emailFailures.get(email)?.lockedUntil ?? 0);
+    const lockedUntil = Math.max(this.failureStore.lockedUntil('login-pair', pairKey, now), this.failureStore.lockedUntil('login-email', email, now));
     if (lockedUntil > now) {
       this.audit('auth.login_locked', { ip });
       throw new AppError(ErrorCodes.RATE_LIMITED, 'Слишком много неудачных попыток входа. Попробуйте позже.', 429, { retryAfterMs: lockedUntil - now });
@@ -209,7 +211,7 @@ export class AccountsService {
     }
     // A correct password clears this address's counter. The e-mail-wide counter is left alone: it
     // counts guesses from everywhere and expires with its window.
-    this.failures.delete(pairKey);
+    this.failureStore.clear('login-pair', pairKey);
     if (needsRehash(row.password_hash, this.config.scryptCost)) {
       const upgraded = await hashPassword(input.password, this.config.scryptCost);
       this.db.run('UPDATE users SET password_hash = ? WHERE id = ?', upgraded, row.id);
@@ -395,9 +397,9 @@ export class AccountsService {
   }
 
   /** Keeps the current session, revokes every other one. */
-  async changePassword(auth: AuthContext, currentPassword: string, newPassword: string): Promise<void> {
+  async changePassword(auth: AuthContext, currentPassword: string, newPassword: string, ip: string | null = null): Promise<void> {
     const row = this.requireRow(auth.userId);
-    if (!(await verifyPassword(currentPassword, row.password_hash))) throw this.invalidCredentials('Текущий пароль указан неверно');
+    await this.recheckPassword(row, currentPassword, 'Текущий пароль указан неверно', ip);
     const problem = passwordProblem(newPassword, row.email);
     if (problem !== null) throw new AppError(ErrorCodes.WEAK_PASSWORD, problem, 400, { field: 'newPassword' });
     if (currentPassword === newPassword) throw new AppError(ErrorCodes.WEAK_PASSWORD, 'Новый пароль должен отличаться от текущего', 400, { field: 'newPassword' });
@@ -413,11 +415,12 @@ export class AccountsService {
   }
 
   /** Permanently deletes the account and every row that belongs to it (ON DELETE CASCADE). */
-  async deleteAccount(userId: string, password: string): Promise<void> {
+  async deleteAccount(userId: string, password: string, ip: string | null = null): Promise<void> {
     const row = this.requireRow(userId);
-    if (!(await verifyPassword(password, row.password_hash))) throw this.invalidCredentials('Пароль указан неверно');
+    await this.recheckPassword(row, password, 'Пароль указан неверно', ip);
     this.db.run('DELETE FROM users WHERE id = ?', userId);
-    this.emailFailures.delete(row.email);
+    this.failureStore.clear('login-email', row.email);
+    this.failureStore.clear('reauth', userId);
     this.logger.info('Account deleted', { userId });
     this.audit('account.deleted', { userId });
   }
@@ -455,22 +458,61 @@ export class AccountsService {
   private recordFailure(email: string, ip: string | null): void {
     const now = this.clock.now();
     const window = this.config.lockoutMs;
-    this.bump(this.failures, failureKey(email, ip), this.config.maxLoginFailures, now, window);
-    this.bump(this.emailFailures, email, this.maxFailuresPerEmail, now, window);
+    this.failureStore.bump('login-pair', failureKey(email, ip), this.config.maxLoginFailures, now, window);
+    this.failureStore.bump('login-email', email, this.maxFailuresPerEmail, now, window);
   }
 
-  private bump(table: Map<string, Failures>, key: string, threshold: number, now: number, window: number): void {
-    const current = table.get(key);
-    const state = current === undefined || now - current.firstAt > window ? { count: 0, firstAt: now, lockedUntil: 0 } : current;
-    state.count += 1;
-    if (state.count >= threshold) state.lockedUntil = now + window;
-    // Re-insert so that the oldest entry (first in the map) is the least recently touched one.
-    table.delete(key);
-    table.set(key, state);
-    if (table.size > MAX_FAILURE_RECORDS) {
-      const oldest = table.keys().next().value;
-      if (oldest !== undefined) table.delete(oldest);
+  /**
+   * Password re-check for sensitive actions (change password, delete account). A stolen session token
+   * must not be a free oracle for guessing the password: failures are counted per ACCOUNT (not per
+   * address, the attacker may rotate addresses) and lock these checks for the lockout period.
+   * Logging in with the right password still works while the re-check is locked.
+   */
+  private async recheckPassword(row: UserRow, password: string, message: string, ip: string | null): Promise<void> {
+    const now = this.clock.now();
+    const lockedUntil = this.failureStore.lockedUntil('reauth', row.id, now);
+    if (lockedUntil > 0) {
+      this.audit('auth.reauth_locked', { userId: row.id, ip });
+      throw new AppError(ErrorCodes.RATE_LIMITED, 'Слишком много неверных паролей. Попробуйте позже.', 429, { retryAfterMs: lockedUntil - now });
     }
+    if (await verifyPassword(password, row.password_hash)) {
+      this.failureStore.clear('reauth', row.id);
+      return;
+    }
+    this.failureStore.bump('reauth', row.id, this.config.maxLoginFailures, now, this.config.lockoutMs);
+    this.audit('auth.reauth_failed', { userId: row.id, ip });
+    throw this.invalidCredentials(message);
+  }
+
+  /** Removes counters whose window is over. Called from a timer. */
+  purgeFailures(): number {
+    return this.failureStore.purge(this.clock.now(), this.config.lockoutMs);
+  }
+
+  /** Deletes every expired or aged-out session (before: only the owner's, at their next login). */
+  purgeSessions(): number {
+    const now = this.clock.now();
+    return this.db.run('DELETE FROM sessions WHERE expires_at <= ? OR created_at + ? <= ?', now, this.sessionMaxAgeMs, now).changes;
+  }
+
+  // ---------------------------------------------------------------- devices (sessions of one account)
+
+  listSessions(auth: AuthContext): SessionInfo[] {
+    const now = this.clock.now();
+    return this.db
+      .all<{ id: string; client: string; created_at: number; last_used_at: number; expires_at: number }>(
+        'SELECT id, client, created_at, last_used_at, expires_at FROM sessions WHERE user_id = ? AND expires_at > ? ORDER BY last_used_at DESC, created_at DESC',
+        auth.userId,
+        now,
+      )
+      .map((row) => ({ id: row.id, client: row.client, createdAt: Number(row.created_at), lastUsedAt: Number(row.last_used_at), expiresAt: Number(row.expires_at), current: row.id === auth.sessionId }));
+  }
+
+  /** Ends one of the user's own sessions (another device). A session of somebody else looks like a missing one. */
+  revokeSession(auth: AuthContext, sessionId: string, ip: string | null = null): void {
+    const changes = this.db.run('DELETE FROM sessions WHERE id = ? AND user_id = ?', sessionId, auth.userId).changes;
+    if (changes === 0) throw new AppError(ErrorCodes.NOT_FOUND, 'Session not found', 404);
+    this.audit('auth.session_revoked', { userId: auth.userId, ip, details: { current: sessionId === auth.sessionId } });
   }
 
   private invalidCredentials(message = 'Неверная почта или пароль'): AppError {

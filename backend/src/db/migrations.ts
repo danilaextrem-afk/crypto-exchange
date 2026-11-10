@@ -329,4 +329,25 @@ ALTER TABLE demo_orders ADD COLUMN locked TEXT NOT NULL DEFAULT '0';
 CREATE INDEX demo_orders_open ON demo_orders(is_open, symbol) WHERE is_open = 1;
 `,
   },
+  {
+    version: 10,
+    name: 'phase 10: persistent login lockouts, indexes for housekeeping and audit counters',
+    sql: `
+-- Failed-login and failed-password-check counters survive a restart (before: in memory only).
+-- key_hash is a keyed hash: neither e-mail addresses nor IP addresses are stored here.
+CREATE TABLE auth_failures (
+  scope TEXT NOT NULL,
+  key_hash TEXT NOT NULL,
+  count INTEGER NOT NULL,
+  first_at INTEGER NOT NULL,
+  locked_until INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (scope, key_hash)
+);
+CREATE INDEX auth_failures_first ON auth_failures(first_at);
+-- Purging expired sessions of everybody (before: only the owner's expired sessions on their next login).
+CREATE INDEX sessions_expires ON sessions(expires_at);
+-- audit_log.count(event, since) and /v1/ops/audit?event=...
+CREATE INDEX audit_log_event ON audit_log(event, at);
+`,
+  },
 ];
