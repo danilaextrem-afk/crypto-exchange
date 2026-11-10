@@ -1,5 +1,5 @@
 import type { MarketCandle } from '../../api/contracts';
-import { boxAtX, candleChangePercent, clampView, indicatorSegments, layoutCandles, movingAverage, MAX_SLOT, MIN_SLOT, niceStep, panView, rangeChangePercent, tickDirection, visibleCandles, zoomView } from '../candleModel';
+import { bollingerBands, rsiSeries, boxAtX, candleChangePercent, clampView, indicatorSegments, layoutCandles, movingAverage, MAX_SLOT, MIN_SLOT, niceStep, panView, rangeChangePercent, tickDirection, visibleCandles, zoomView } from '../candleModel';
 
 const H = 3_600_000;
 const c = (i: number, open: number, high: number, low: number, close: number, volume = 1): MarketCandle => ({
@@ -126,5 +126,20 @@ describe('indicators: moving averages of the close', () => {
     const segs = indicatorSegments(layout, movingAverage(series, 3, 'SMA'), 200);
     expect(segs.length).toBe(3); // 4 defined points → 3 segments
     expect(segs.every((s) => s.x2 > s.x1)).toBe(true);
+  });
+});
+
+describe('Phase 11 chart indicators', () => {
+  const series = (closes: number[]): MarketCandle[] => closes.map((v, i) => c(i, v, v, v, v));
+  it('Bollinger bands: flat prices → bands on the price; null before 20 candles', () => {
+    const { upper, lower } = bollingerBands(series(Array.from({ length: 25 }, () => 10)));
+    expect(upper[18]).toBe(null);
+    expect([upper[19], lower[24]]).toEqual([10, 10]);
+  });
+  it('RSI: only rises → 100, flat → 50, aligned with the candles (null for the first 14)', () => {
+    const up = rsiSeries(series(Array.from({ length: 20 }, (_, i) => i + 1)));
+    expect(up[13]).toBe(null);
+    expect(up[19]).toBe(100);
+    expect(rsiSeries(series(Array.from({ length: 20 }, () => 5)))[19]).toBe(50);
   });
 });

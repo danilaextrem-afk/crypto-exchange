@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { KeyboardAvoidingView, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { KeyboardAvoidingView, Modal, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 
 import { ApiError, describeError, newClientOrderId } from '../api/client';
 import type { DemoAccount, DemoOrder, OrderSide, TradingPairView } from '../api/contracts';
@@ -19,6 +19,7 @@ import { useLayout } from '../ui/layout';
 import { InlineField, Numpad } from '../ui/OrderInputs';
 import { applyKey } from '../ui/numpadModel';
 import { coinForPair } from '../utils/assetLinks';
+import { useFavorites } from '../providers/FavoritesProvider';
 import { feedLabel, useLiveQuote, useNow, useRemote } from './hooks';
 import { CandleChart } from './CandleChart';
 import { tickDirection } from './candleModel';
@@ -130,6 +131,7 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
   const pairs: readonly TradingPairView[] = config?.pairs ?? NO_PAIRS;
   const [symbol, setSymbol] = useState<string | null>(initialSymbol ?? null);
   const coinId = coinForPair(pairs, symbol ?? undefined);
+  const favorites = useFavorites();
   useEffect(() => {
     if (symbol === null && pairs.length > 0) setSymbol(pairs.find((p) => p.symbol === initialSymbol)?.symbol ?? pairs[0]?.symbol ?? null);
   }, [pairs, symbol, initialSymbol]);
@@ -151,6 +153,8 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
   // Phase 11: every order type of the form (market, limit, stop-loss, take-profit, stop-limit, OCO).
   const [orderType, setOrderType] = useState<FormKind>('MARKET');
   const [stopText, setStopText] = useState('');
+  const [fullChart, setFullChart] = useState(false);
+  const { height: windowHeight } = useWindowDimensions();
   /** Why the last «Купить»/«Продать» press did not send (a stop on the wrong side, an OCO target…). */
   const [formError, setFormError] = useState<string | null>(null);
   const [limitText, setLimitText] = useState('');
@@ -314,12 +318,26 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
     setResult(null);
   };
 
+  // Phase 11: favourite pairs — the coin of the pair in «Избранное» (synced with the account): first and starred.
+  const favOf = (p: TradingPairView) => {
+    const id = coinForPair(pairs, p.symbol);
+    return id !== null && favorites.isFavorite(id);
+  };
+  const orderedPairs = [...pairs].sort((a, b) => Number(favOf(b)) - Number(favOf(a)));
   const pairPicker = (
-    <Segmented options={pairs.map((p) => ({ value: p.symbol, label: `${p.baseAsset}/${p.quoteAsset}` }))} value={symbol ?? ''} onChange={(next) => { setSymbol(next); setResult(null); setSendError(null); }} accessibilityLabel="Торговая пара" />
+    <Segmented options={orderedPairs.map((p) => ({ value: p.symbol, label: `${favOf(p) ? '★ ' : ''}${p.baseAsset}/${p.quoteAsset}` }))} value={symbol ?? ''} onChange={(next) => { setSymbol(next); setResult(null); setSendError(null); }} accessibilityLabel="Торговая пара" />
   );
+  const favoriteNow = coinId !== null && favorites.isFavorite(coinId);
+  const favoriteButton =
+    coinId !== null ? (
+      <Pressable accessibilityRole="button" accessibilityLabel={favoriteNow ? 'Убрать пару из избранного' : 'Добавить пару в избранное'} accessibilityState={{ selected: favoriteNow }} onPress={() => favorites.toggleFavorite(coinId)} hitSlop={8}>
+        <Text style={[typography.label, { color: favoriteNow ? colors.accent : colors.textSecondary }]}>{favoriteNow ? '★ В избранном' : '☆ В избранное'}</Text>
+      </Pressable>
+    ) : null;
 
   const links = (
     <View style={styles.links}>
+      {favoriteButton}
       {onOpenCoin !== undefined && coinId !== null ? (
         <Pressable accessibilityRole="button" accessibilityLabel="Открыть страницу монеты" onPress={() => onOpenCoin(coinId)} hitSlop={8}>
           <Text style={[typography.label, { color: colors.accent }]}>О монете →</Text>
@@ -368,6 +386,11 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
         <Pressable accessibilityRole="button" accessibilityLabel="Открыть стакан" onPress={() => symbol !== null && onOpenBook(symbol)} hitSlop={8} style={styles.sheetLink}>
           <Text style={[typography.label, styles.ink]}>Стакан →</Text>
         </Pressable>
+        {coinId !== null ? (
+          <Pressable accessibilityRole="button" accessibilityLabel={favoriteNow ? 'Убрать пару из избранного' : 'Добавить пару в избранное'} accessibilityState={{ selected: favoriteNow }} onPress={() => favorites.toggleFavorite(coinId)} hitSlop={8} style={styles.sheetLink}>
+            <Text style={[typography.label, styles.ink]}>{favoriteNow ? '★' : '☆'}</Text>
+          </Pressable>
+        ) : null}
       </View>
       {!live && quoteState.quote !== null ? <Text style={[typography.caption, styles.ink]}>Цены выше — последние полученные, торговля приостановлена до восстановления данных.</Text> : null}
     </LimeSheet>
@@ -401,7 +424,19 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
     </Panel>
   );
 
-  const chart = symbol !== null ? <CandleChart symbol={symbol} orderLines={orderLines} height={desktop ? 430 : 240} terminal={desktop} /> : null;
+  const chart = symbol !== null ? <CandleChart symbol={symbol} orderLines={orderLines} height={desktop ? 430 : 240} terminal={desktop} onFullscreen={() => setFullChart(true)} /> : null;
+  // Phase 11: the chart full screen — the same chart (indicators, order lines), as tall as the window allows.
+  const fullscreen =
+    symbol !== null && fullChart ? (
+      <Modal visible animationType="slide" onRequestClose={() => setFullChart(false)}>
+        <View style={styles.fullChart}>
+          <Text accessibilityRole="header" style={[typography.heading, styles.text]}>
+            {pair?.baseAsset}/{pair?.quoteAsset}
+          </Text>
+          <CandleChart symbol={symbol} orderLines={orderLines} height={Math.max(260, windowHeight - (desktop ? 260 : 330))} terminal={desktop} toolColumn={!desktop} onClose={() => setFullChart(false)} />
+        </View>
+      </Modal>
+    ) : null;
 
   const balancesBlock =
     account.error !== null && account.data === null ? (
@@ -651,6 +686,7 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
     ) : null;
     return (
       <ScrollView contentContainerStyle={styles.terminal} refreshControl={<RefreshControl tintColor={colors.accent} refreshing={account.refreshing} onRefresh={() => void Promise.all([account.reload(), recent.reload()])} />}>
+        {fullscreen}
         {pairBar}
         <View style={styles.terminalRow}>
           <View style={styles.mainCol}>
@@ -803,6 +839,7 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
 
   return (
     <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      {fullscreen}
       <ScrollView
         ref={phoneScroll}
         onLayout={(e: { nativeEvent: { layout: { height: number } } }) => {
@@ -821,7 +858,7 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
         {pairPicker}
         {symbol !== null ? (
           <View style={styles.phoneChart}>
-            <CandleChart symbol={symbol} orderLines={orderLines} height={260} toolColumn />
+            <CandleChart symbol={symbol} orderLines={orderLines} height={260} toolColumn onFullscreen={() => setFullChart(true)} />
           </View>
         ) : null}
         <View style={styles.stack}>
@@ -925,6 +962,7 @@ const styles = StyleSheet.create({
   dimmed: { opacity: 0.4 },
   balances: { flexDirection: 'row', gap: spacing.lg, marginBottom: spacing.sm },
   stopKinds: { gap: spacing.xs },
+  fullChart: { flex: 1, backgroundColor: colors.background, padding: spacing.lg, paddingTop: spacing.xxl, gap: spacing.sm },
   kindChips: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs },
   formError: { color: colors.negative, marginTop: spacing.xs },
   formTop: { marginTop: spacing.lg },

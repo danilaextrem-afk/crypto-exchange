@@ -219,6 +219,7 @@ export function OrderBookPanel({ symbol, compact = false }: { symbol: string; co
           <Text style={[typography.caption, styles.spread]}>Спред {source === 'quote' ? 'VeltriX' : 'Bybit'}: {spread === null ? '—' : `${formatDecimal(spread, 8)} ${pair?.quoteAsset ?? ''}`}</Text>
         </Card>
       )}
+      {view !== null ? <DepthChart bids={view.bids} asks={view.asks} shares={shares} base={pair?.baseAsset ?? ''} /> : null}
       <Text style={[typography.caption, styles.footnote]}>
         Цены VeltriX = уровни Bybit со спредом {config === null ? '—' : formatDecimal(config.spread.askPercent, 4)}%: покупка округляется вверх, продажа вниз до шага цены. Демо-заявки исполняются по этим уровням, начиная с лучшего, и в стакан биржи не попадают. Полосы — накопленный объём до этой цены.
       </Text>
@@ -228,7 +229,49 @@ export function OrderBookPanel({ symbol, compact = false }: { symbol: string; co
   );
 }
 
+/**
+ * Phase 11: the market depth chart — the cumulative volume of the book: bids to the left of the
+ * middle (from the deepest level to the best), asks to the right. A taller step = more volume to
+ * get through to reach that price. Same shared scale as the bars of the book.
+ */
+function DepthChart({ bids, asks, shares, base }: { bids: readonly { price: string; size: string }[]; asks: readonly { price: string; size: string }[]; shares: { bids: number[]; asks: number[] }; base: string }) {
+  const totalBid = bids.reduce((a, l) => a + (Number(l.size) || 0), 0);
+  const totalAsk = asks.reduce((a, l) => a + (Number(l.size) || 0), 0);
+  const deepBid = bids[bids.length - 1]?.price ?? null;
+  const deepAsk = asks[asks.length - 1]?.price ?? null;
+  return (
+    <View style={styles.depth} accessible accessibilityLabel={`Глубина рынка: на покупку ${formatDecimal(String(totalBid), 4)} ${base} до цены ${formatDecimal(deepBid, 2, 2)}, на продажу ${formatDecimal(String(totalAsk), 4)} ${base} до ${formatDecimal(deepAsk, 2, 2)}`}>
+      <Text style={[typography.label, styles.muted]}>Глубина рынка</Text>
+      <View style={styles.depthPlot}>
+        <View style={styles.depthHalf}>
+          {[...shares.bids].reverse().map((v, i) => (
+            <View key={`b${i}`} style={[styles.depthStep, { height: `${Math.max(2, v * 100)}%`, backgroundColor: 'rgba(37, 211, 160, 0.35)', borderTopColor: colors.positive }]} />
+          ))}
+        </View>
+        <View style={styles.depthMid} />
+        <View style={styles.depthHalf}>
+          {shares.asks.map((v, i) => (
+            <View key={`a${i}`} style={[styles.depthStep, { height: `${Math.max(2, v * 100)}%`, backgroundColor: 'rgba(255, 92, 92, 0.30)', borderTopColor: colors.negative }]} />
+          ))}
+        </View>
+      </View>
+      <View style={styles.between}>
+        <Text style={[typography.caption, numeric, styles.muted]}>{formatDecimal(deepBid, 2, 2)}</Text>
+        <Text style={[typography.caption, numeric, styles.muted]}>
+          {formatDecimal(String(totalBid), 4)} / {formatDecimal(String(totalAsk), 4)} {base}
+        </Text>
+        <Text style={[typography.caption, numeric, styles.muted]}>{formatDecimal(deepAsk, 2, 2)}</Text>
+      </View>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
+  depth: { gap: spacing.xs },
+  depthPlot: { height: 96, flexDirection: 'row', alignItems: 'flex-end', borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
+  depthHalf: { flex: 1, height: '100%', flexDirection: 'row', alignItems: 'flex-end' },
+  depthStep: { flex: 1, borderTopWidth: 1.5 },
+  depthMid: { width: 1, height: '100%', backgroundColor: colors.border },
   content: { padding: spacing.lg, paddingBottom: spacing.xxxl },
   panel: { gap: spacing.md },
   panelCompact: { gap: spacing.sm },
