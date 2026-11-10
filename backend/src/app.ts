@@ -11,6 +11,7 @@ import { AuditLog } from './security/audit-log.ts';
 import { ServerSecrets } from './security/server-secrets.ts';
 import { SecurityMonitor } from './security/security-monitor.ts';
 import { HealthWatcher } from './ops/health-watcher.ts';
+import { checkIntegrity } from './ops/integrity.ts';
 import { IncidentNotifier } from './ops/incidents.ts';
 import { Metrics } from './ops/metrics.ts';
 import type { MetricSample } from './ops/metrics.ts';
@@ -321,7 +322,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
   };
 
   const httpLog = logger.child({ component: 'http-api' });
-  const api = createHttpHandler({ config, clock, logger: httpLog, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist, candles, marketStats, metrics, securityMonitor, gauges, dbPing });
+  const api = createHttpHandler({ config, clock, logger: httpLog, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist, candles, marketStats, metrics, securityMonitor, gauges, dbPing, integrity: () => checkIntegrity(db, () => clock.now()) });
   // Phase 6: the website is served by the same server (one origin for site, API and WebSocket).
   const site = config.api.webDistDir === '' ? null : new StaticSite(config.api.webDistDir, config.api.hstsMaxAgeSeconds);
   const server = createServer(
@@ -421,6 +422,8 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
           accounts.purgeSessions();
           accounts.purgeFailures();
           db.exec('PRAGMA optimize');
+          const report = checkIntegrity(db, () => clock.now());
+          if (!report.ok) void incidents.notify({ kind: 'integrity', severity: 'critical', message: `Accounting integrity check FAILED: ${report.violations.length}${report.truncated ? '+' : ''} violation(s), first: ${report.violations[0]?.check ?? 'unknown'}. GET /v1/ops/integrity for details.` });
         } catch (error) {
           logger.warn('Housekeeping failed', { error });
         }

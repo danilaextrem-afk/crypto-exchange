@@ -6,6 +6,7 @@ import { getArticle, searchArticles } from '../ai/help-center.ts';
 import type { SupportService } from '../ai/support-service.ts';
 import type { AuditLog } from '../security/audit-log.ts';
 import type { SecurityMonitor } from '../security/security-monitor.ts';
+import type { IntegrityReport } from '../ops/integrity.ts';
 import { routeGroup } from '../ops/metrics.ts';
 import type { MetricSample, Metrics } from '../ops/metrics.ts';
 import type { WatchlistService } from '../watchlist/watchlist-service.ts';
@@ -57,6 +58,8 @@ export interface HttpApiOptions {
   readonly securityMonitor?: SecurityMonitor;
   /** Phase 10: gauges of the other subsystems for /v1/ops/metrics (database, WebSocket, market data, process). */
   readonly gauges?: () => MetricSample[];
+  /** Phase 10: read-only accounting integrity check (GET /v1/ops/integrity). */
+  readonly integrity?: () => IntegrityReport;
   /** Phase 10: throws when the database does not answer; used by /ready. */
   readonly dbPing?: () => void;
 }
@@ -846,6 +849,16 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
         requireOps(req, ip, 'read', true);
         if (options.metrics === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
         return { status: 200, body: null, raw: options.metrics.render(options.gauges?.() ?? []), headers: { 'content-type': 'text/plain; version=0.0.4; charset=utf-8' } };
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/ops\/integrity$/,
+      auth: false,
+      handler: ({ req, ip }) => {
+        requireOps(req, ip, 'read', true);
+        if (options.integrity === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
+        return ok(options.integrity());
       },
     },
     { method: 'GET', pattern: /^\/v1\/support\/status$/, auth: true, handler: () => ok(support.status(ai.status(null).support.available)) },
