@@ -46,7 +46,7 @@ export function checkIntegrity(db: Database, now: () => number = Date.now): Inte
 
   const integrity = db.all<{ integrity_check: string }>('PRAGMA integrity_check');
   if (integrity.length !== 1 || integrity[0]?.integrity_check !== 'ok') add('sqlite_integrity', null, null, `integrity_check reported ${integrity.length} problem(s)`);
-  for (const row of db.all<{ table: string }>('PRAGMA foreign_key_check').slice(0, 20)) add('foreign_key', null, null, `row in ${String(row.table)} points to a missing parent`);
+  for (const row of db.all<{ table: string }>('PRAGMA foreign_key_check').slice(0, 20)) add('foreign_key', null, null, 'a row in table ' + String(row.table) + ' points to a missing parent');
 
   const free = new Map<string, Decimal>();
   const lockedStored = new Map<string, Decimal>();

@@ -408,10 +408,26 @@ describe('4-9. over HTTP', () => {
       assert.equal(count(), before);
     });
 
-    it('/ready reports the database; a database that does not answer makes it 503', async () => {
+    it('/ready reports the database as ok', async () => {
       const ready = await http(stack, '/ready');
       assert.equal(ready.status, 200);
       assert.equal(ready.body.data.database, 'ok');
+    });
+
+    it('/ready answers 503 when the database stops answering (its own stack: the database is closed under it)', async () => {
+      const fake = new FakeBybitServer({ deltaIntervalMs: 50 });
+      const own = await startStack(await fake.start());
+      try {
+        await waitLive(own);
+        assert.equal((await http(own, '/ready')).status, 200);
+        own.app.db.close();
+        const down = await http(own, '/ready');
+        assert.equal(down.status, 503);
+        assert.equal((await http(own, '/health')).status, 200, 'liveness stays up: the process is alive, it is not ready');
+      } finally {
+        await own.app.stop().catch(() => undefined);
+        await fake.stop();
+      }
     });
   });
 
