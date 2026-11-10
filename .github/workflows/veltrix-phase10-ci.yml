@@ -26,8 +26,12 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-          cache-dependency-path: backend/package-lock.json
-      - run: npm ci --prefix backend
+          cache-dependency-path: |
+            backend/package-lock.json
+            mobile/package-lock.json
+      - run: |
+          npm ci --prefix backend
+          npm ci --prefix mobile   # the typecheck also checks the app's code against its real dependencies
       - name: Typecheck
         run: npm run typecheck --prefix backend
       - name: Server tests (all; a failure blocks the release)
