@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { openDatabase } from '../src/db/database.ts';
 
-const HOT: Array<[string, string, unknown[]]> = [
+const HOT: Array<[string, string, Array<string | number>]> = [
   ['session lookup by token', 'SELECT id, user_id FROM sessions WHERE token_hash = ?', ['h']],
   ['sessions of a user', 'SELECT id FROM sessions WHERE user_id = ? AND expires_at > ? ORDER BY last_used_at DESC', ['u', 1]],
   ['idempotency lookup', 'SELECT fingerprint, payload FROM demo_orders WHERE user_id = ? AND client_order_id = ?', ['u', 'c']],
