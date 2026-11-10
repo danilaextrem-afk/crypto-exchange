@@ -1,4 +1,6 @@
-import { useEffect, useMemo } from 'react';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { PairIntelligence } from '../api/contracts';
@@ -92,8 +94,10 @@ function Metric({ label, value, tone }: { label: string; value: string; tone?: '
   );
 }
 
-export function MarketPulse({ coins, updatedAt, onCoinPress }: { coins: readonly Coin[]; updatedAt: Date | null; onCoinPress: (coin: Coin) => void }) {
-  const pulse = useMemo(() => marketPulse(coins), [coins]);
+/** Whether the pulse is open on this device ('1' / '0'); nothing stored → open on wide screens only. */
+const PULSE_KEY = 'veltrix.markets.pulse.v1';
+
+function PulseBody({ pulse, onCoinPress }: { pulse: ReturnType<typeof marketPulse>; onCoinPress: (coin: Coin) => void }) {
   const intel = useRemote(() => api.marketIntelligence(), []);
   const now = useNow();
   const { desktop } = useLayout();
@@ -104,8 +108,7 @@ export function MarketPulse({ coins, updatedAt, onCoinPress }: { coins: readonly
   }, [reload]);
 
   return (
-    <View style={styles.wrap}>
-      <SectionLabel>{`Пульс рынка${updatedAt !== null ? ` · CoinGecko, ${formatTime(updatedAt)}` : ''}`}</SectionLabel>
+    <>
       <Card style={[styles.columns, desktop && styles.columnsWide]}>
         <Column title="РАСТУТ · 24 Ч" coins={pulse.gainers} onPress={onCoinPress} />
         <Column title="ПАДАЮТ · 24 Ч" coins={pulse.losers} onPress={onCoinPress} />
@@ -125,6 +128,56 @@ export function MarketPulse({ coins, updatedAt, onCoinPress }: { coins: readonly
         </View>
       )}
       <Text style={[typography.micro, styles.muted]}>Наблюдения о прошлом: не прогноз и не совет.</Text>
+    </>
+  );
+}
+
+export function MarketPulse({ coins, updatedAt, onCoinPress }: { coins: readonly Coin[]; updatedAt: Date | null; onCoinPress: (coin: Coin) => void }) {
+  const pulse = useMemo(() => marketPulse(coins), [coins]);
+  const { desktop } = useLayout();
+  // The coin list is what the screen is for, so on a phone the pulse is one line until it is opened
+  // (the choice is remembered on the device); on a wide screen there is room for both.
+  const [stored, setStored] = useState<boolean | null>(null);
+  useEffect(() => {
+    let alive = true;
+    void AsyncStorage.getItem(PULSE_KEY)
+      .then((raw) => alive && raw !== null && setStored(raw === '1'))
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
+  const open = stored ?? desktop;
+  const toggle = () => {
+    setStored(!open);
+    void AsyncStorage.setItem(PULSE_KEY, open ? '0' : '1').catch(() => undefined);
+  };
+  const up = pulse.gainers[0];
+  const down = pulse.losers[0];
+  const spoken = [up !== undefined ? `лидер роста ${up.symbol.toUpperCase()} ${formatPercent(up.change24hPercent)}` : null, down !== undefined ? `лидер падения ${down.symbol.toUpperCase()} ${formatPercent(down.change24hPercent)}` : null].filter((v) => v !== null).join(', ');
+
+  return (
+    <View style={styles.wrap}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        accessibilityLabel={`Пульс рынка: ${open ? 'свернуть' : 'развернуть'}${spoken !== '' ? `. За 24 часа ${spoken}` : ''}`}
+        onPress={toggle}
+        style={({ pressed }) => [styles.head, pressed && styles.pressed]}
+      >
+        <View style={styles.flex}>
+          <Text style={[typography.label, styles.muted]} numberOfLines={1}>{`Пульс рынка${updatedAt !== null ? ` · CoinGecko, ${formatTime(updatedAt)}` : ''}`}</Text>
+          {!open ? (
+            <View style={styles.headline}>
+              {up !== undefined ? <Text style={[typography.caption, numeric, styles.fixed, { color: colors.positive }]} numberOfLines={1}>{`▲ ${up.symbol.toUpperCase()} ${formatPercent(up.change24hPercent, false)}`}</Text> : null}
+              {down !== undefined ? <Text style={[typography.caption, numeric, styles.fixed, { color: colors.negative }]} numberOfLines={1}>{`▼ ${down.symbol.toUpperCase()} ${formatPercent(down.change24hPercent, false)}`}</Text> : null}
+              <Text style={[typography.caption, styles.muted, styles.flex]} numberOfLines={1}>и пары VeltriX</Text>
+            </View>
+          ) : null}
+        </View>
+        <MaterialIcons name={open ? 'expand-less' : 'expand-more'} size={22} color={colors.textSecondary} />
+      </Pressable>
+      {open ? <PulseBody pulse={pulse} onCoinPress={onCoinPress} /> : null}
     </View>
   );
 }
@@ -135,6 +188,9 @@ const styles = StyleSheet.create({
   text: { color: colors.textPrimary },
   muted: { color: colors.textSecondary },
   pressed: { opacity: 0.6 },
+  head: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 44 },
+  fixed: { flexShrink: 0 },
+  headline: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, marginTop: 2 },
   columns: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.md },
   columnsWide: { flexWrap: 'nowrap' },
   column: { flexBasis: '45%', flexGrow: 1, gap: 2 },

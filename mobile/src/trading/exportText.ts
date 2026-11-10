@@ -7,7 +7,9 @@ import { Platform, Share } from 'react-native';
 export async function exportText(fileName: string, text: string, mime = 'text/csv'): Promise<'downloaded' | 'shared' | 'dismissed'> {
   if (Platform.OS === 'web') {
     const doc = (globalThis as { document?: { createElement(tag: string): { href: string; download: string; click(): void; remove(): void }; body: { appendChild(el: unknown): void } } }).document;
-    const url = URL.createObjectURL(new Blob([text], { type: `${mime};charset=utf-8` }));
+    // fetch().text() drops the UTF-8 BOM; spreadsheets need it to read Cyrillic, so it is put back.
+    const body = text.startsWith('\uFEFF') ? text : `\uFEFF${text}`;
+    const url = URL.createObjectURL(new Blob([body], { type: `${mime};charset=utf-8` }));
     if (doc !== undefined) {
       const a = doc.createElement('a');
       a.href = url;
@@ -19,6 +21,6 @@ export async function exportText(fileName: string, text: string, mime = 'text/cs
     setTimeout(() => URL.revokeObjectURL(url), 10_000);
     return 'downloaded';
   }
-  const result = await Share.share({ title: fileName, message: text });
+  const result = await Share.share({ title: fileName, message: text.replace(/^\uFEFF/, '') });
   return result.action === Share.dismissedAction ? 'dismissed' : 'shared';
 }

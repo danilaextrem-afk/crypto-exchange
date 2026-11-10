@@ -281,6 +281,54 @@ try {
     await shot('12-ledger');
     await page.getByRole('button', { name: 'Назад' }).click();
   });
+  await step('Phase 11: analytics from the server ledger; journal — note, tags, filter, CSV export with the note inside', async () => {
+    await button('Аналитика результатов').click();
+    await text('Результат DEMO-торговли').waitFor({ timeout: 15_000 });
+    await page.getByText(/Заявок с исполнением/i).first().waitFor();
+    await text('BTC/USDT').waitFor();
+    await page.getByText(/Начальный баланс ·/).first().waitFor();
+    await shot('42-analytics');
+    await button('Журнал сделок').click();
+    await button('Экспорт CSV').waitFor({ timeout: 15_000 });
+    await page.getByRole('button', { name: /Добавить заметку: покупка/ }).first().click();
+    await page.getByLabel('Причина входа').fill('пробой уровня');
+    await page.getByLabel('Теги через запятую').fill('Пробой, свинг');
+    await button('Сохранить').click();
+    await text('#пробой').waitFor({ timeout: 10_000 });
+    await text('Вход: пробой уровня').waitFor();
+    await page.getByText(/размечено 1 из/i).waitFor({ timeout: 10_000 });
+    await shot('43-journal');
+    const [download] = await Promise.all([page.waitForEvent('download', { timeout: 15_000 }), button('Экспорт CSV').click()]);
+    const csv = readFileSync(await download.path(), 'utf8');
+    if (!/^\uFEFFdate_utc,order_id,symbol/.test(csv) || !csv.includes('пробой уровня') || !csv.includes('пробой свинг')) throw new Error(`journal CSV is wrong: ${csv.slice(0, 300)}`);
+    if (!/veltrix-demo-journal-\d{4}-\d{2}-\d{2}\.csv/.test(download.suggestedFilename())) throw new Error(`CSV file name: ${download.suggestedFilename()}`);
+    await page.getByRole('button', { name: 'Назад' }).click();
+    await page.getByRole('button', { name: 'Назад' }).click();
+  });
+  await step('Phase 11: market pulse with data age; chart — RSI pane, Bollinger, full screen', async () => {
+    await page.locator('.tab', { hasText: 'Рынок' }).click();
+    // On a phone the pulse is one line (the coin list stays on the first screen) until it is opened.
+    await button('Пульс рынка: развернуть').waitFor({ timeout: 20_000 });
+    await text('Bitcoin').waitFor({ timeout: 10_000 });
+    const firstCoin = await text('Bitcoin').boundingBox();
+    if (firstCoin === null || firstCoin.y > 700) throw new Error(`the coin list is pushed below the first screen: Bitcoin at y=${firstCoin?.y}`);
+    await button('Пульс рынка: развернуть').click();
+    await page.getByText(/Пульс рынка · CoinGecko/i).first().waitFor({ timeout: 20_000 });
+    await page.getByText(/Волатильность, сутки/i).first().waitFor({ timeout: 20_000 });
+    await page.getByText(/Bybit, без спреда VeltriX · обновлено/).first().waitFor();
+    await page.getByText(/Пары VeltriX · аналитика/i).first().scrollIntoViewIfNeeded();
+    await shot('44-market-pulse');
+    await button('Пульс рынка: свернуть').click();
+    await page.getByText(/Волатильность, сутки/i).first().waitFor({ state: 'detached', timeout: 10_000 });
+    await page.locator('.tab', { hasText: 'Торговля' }).click();
+    await button('Показать RSI 14 и полосы Боллинджера').click();
+    await page.getByLabel(/^RSI 14: \d/).first().waitFor({ timeout: 15_000 });
+    await button('График на весь экран').click();
+    await button('Закрыть полноэкранный график').waitFor({ timeout: 10_000 });
+    await shot('45-chart-fullscreen');
+    await button('Закрыть полноэкранный график').click();
+    await button('Скрыть RSI и полосы Боллинджера').click();
+  });
   await step('price alert checked on the server reaches the notification center', async () => {
     const token = await page.evaluate(() => localStorage.getItem('veltrix-preview:veltrix.session.v1'));
     const res = await fetch(`${API}/v1/alerts`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify({ coinId: 'bitcoin', symbol: 'btc', name: 'Bitcoin', condition: 'above', targetPrice: '50000' }) });

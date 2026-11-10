@@ -207,6 +207,44 @@ await step('a deep link reloads into the same signed-in page (session survives r
   await text('LIVE').waitFor({ timeout: 20_000 });
 });
 
+await step('Phase 11 on the desktop terminal: panels are toggled, the layout changes and is remembered after a reload; stop order types are in the form', async () => {
+  const button = (name) => page.getByRole('button', { name, exact: false }).first();
+  await button('Настроить панели терминала').click();
+  await button('Глубина рынка: скрыто').click();
+  await page.getByLabel(/^Глубина рынка: на покупку/).first().waitFor({ timeout: 15_000 });
+  await button('Стакан и сделки: показано').click();
+  await page.getByRole('tab', { name: 'Стакан', exact: true }).waitFor({ state: 'detached', timeout: 10_000 });
+  await button('Форма заявки слева: выключено').click();
+  const form = await page.getByText('Количество, BTC').first().boundingBox();
+  const depth = await page.getByLabel(/^Глубина рынка: на покупку/).first().boundingBox();
+  if (form === null || depth === null || !(form.x < depth.x)) throw new Error(`the order form did not move to the left: form x=${form?.x}, depth x=${depth?.x}`);
+  await page.waitForTimeout(600);
+  await shot('09-terminal-panels-desktop');
+  await page.reload();
+  await page.getByLabel(/^Глубина рынка: на покупку/).first().waitFor({ timeout: 20_000 });
+  if ((await page.getByRole('tab', { name: 'Стакан', exact: true }).count()) !== 0) throw new Error('the hidden order book came back after a reload');
+  await button('Настроить панели терминала').click();
+  await button('Вернуть панели по умолчанию').click();
+  await page.getByRole('tab', { name: 'Стакан', exact: true }).waitFor({ timeout: 10_000 });
+  await page.getByLabel(/^Глубина рынка: на покупку/).first().waitFor({ state: 'detached', timeout: 10_000 });
+  await button('Настроить панели терминала').click();
+  // Conditional orders in the same form.
+  await page.getByRole('tab', { name: 'Стоп', exact: true }).click();
+  await page.getByText(/Стоп-лосс|Стоп-маркет/).first().waitFor({ timeout: 10_000 });
+  await page.getByText(/OCO/).first().waitFor();
+});
+
+await step('Phase 11 pages on the site: analytics from the server ledger, trade journal with the fills of this account', async () => {
+  await page.goto(`${BASE}/analytics`);
+  await page.getByText(/Реализованн/i).first().waitFor({ timeout: 20_000 });
+  await page.waitForTimeout(600);
+  await shot('10-analytics-desktop');
+  await page.goto(`${BASE}/journal`);
+  await page.getByText(/BTC\/USDT|BTCUSDT/).first().waitFor({ timeout: 20_000 });
+  await page.waitForTimeout(600);
+  await shot('11-journal-desktop');
+});
+
 await step('sign out clears the cookie; the landing is back', async () => {
   await page.goto(`${BASE}/`);
   await page.getByRole('link', { name: /^Профиль/ }).click();
