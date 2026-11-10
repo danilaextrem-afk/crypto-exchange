@@ -1,7 +1,6 @@
 name: VeltriX — tests, Android APK/AAB, emulator smoke test
 
-# Ветка veltrix: проект VeltriX (сервер + мобильное приложение Expo). FreeVPN в этом репозитории
-# живёт в своих ветках и этим сценарием не затрагивается.
+# Проект VeltriX (сервер + мобильное приложение Expo).
 #
 # 1. verify  — проверка типов, линтер, все тесты сервера и логики приложения, аудит зависимостей.
 # 2. android — `expo prebuild` + Gradle: release APK (для установки) и AAB (для Google Play).

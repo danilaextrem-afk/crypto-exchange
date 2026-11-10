@@ -1,0 +1,44 @@
+# Prometheus alert rules for VeltriX. Metric names come from GET /v1/ops/metrics (backend/src/app.ts, ops/metrics.ts).
+# Prometheus shows these on its /alerts page; delivery to people is done by the app itself (INCIDENT_WEBHOOK_URL)
+# for database, market data, backup, error bursts and accounting integrity. Add an Alertmanager if you want these too.
+groups:
+  - name: veltrix
+    rules:
+      - alert: VeltrixDown
+        expr: up{job="veltrix"} == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations: { summary: "VeltriX does not answer scrapes" }
+      - alert: VeltrixDatabaseDown
+        expr: veltrix_db_up == 0
+        for: 30s
+        labels: { severity: critical }
+        annotations: { summary: "The database does not answer" }
+      - alert: VeltrixMarketDataDown
+        expr: veltrix_market_live == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations: { summary: "Market data of {{ $labels.symbol }} is not live (orders are refused with 503)" }
+      - alert: VeltrixServerErrors
+        expr: sum(rate(veltrix_http_requests_total{status="5xx"}[5m])) > 0.2
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "More than 0.2 server errors per second for 5 minutes" }
+      - alert: VeltrixSlowApi
+        expr: histogram_quantile(0.95, sum by (le) (rate(veltrix_http_request_duration_ms_bucket[5m]))) > 1000
+        for: 10m
+        labels: { severity: warning }
+        annotations: { summary: "p95 API latency above 1 s for 10 minutes" }
+      - alert: VeltrixBackupStale
+        expr: time() - veltrix_last_backup_timestamp_seconds > 8 * 3600 and veltrix_uptime_seconds > 8 * 3600
+        labels: { severity: critical }
+        annotations: { summary: "No successful database backup for 8 hours (interval is 6)" }
+      - alert: VeltrixSuspiciousTraffic
+        expr: sum(increase(veltrix_suspicious_requests_total[10m])) > 50
+        labels: { severity: warning }
+        annotations: { summary: "Many suspicious requests in 10 minutes (see the audit trail: security.suspicious)" }
+      - alert: VeltrixDatabaseGrowing
+        expr: veltrix_db_wal_bytes > 256 * 1024 * 1024
+        for: 15m
+        labels: { severity: warning }
+        annotations: { summary: "WAL file above 256 MB: checkpoints are not keeping up" }

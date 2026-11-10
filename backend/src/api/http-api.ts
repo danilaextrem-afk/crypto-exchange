@@ -5,6 +5,10 @@ import type { AiService } from '../ai/ai-service.ts';
 import { getArticle, searchArticles } from '../ai/help-center.ts';
 import type { SupportService } from '../ai/support-service.ts';
 import type { AuditLog } from '../security/audit-log.ts';
+import type { SecurityMonitor } from '../security/security-monitor.ts';
+import type { IntegrityReport } from '../ops/integrity.ts';
+import { routeGroup } from '../ops/metrics.ts';
+import type { MetricSample, Metrics } from '../ops/metrics.ts';
 import type { WatchlistService } from '../watchlist/watchlist-service.ts';
 import type { AlertInput, AlertsService } from '../alerts/alerts-service.ts';
 import type { Clock } from '../common/clock.ts';
@@ -48,6 +52,16 @@ export interface HttpApiOptions {
   readonly candles?: CandleService;
   /** 24h statistics and recent public trades (Phase 5 M3); optional for older tests. */
   readonly marketStats?: MarketStatsService;
+  /** Phase 10: request counters and latency histograms (GET /v1/ops/metrics). Optional for older tests. */
+  readonly metrics?: Metrics;
+  /** Phase 10: scanner / guessing detection. Optional for older tests. */
+  readonly securityMonitor?: SecurityMonitor;
+  /** Phase 10: gauges of the other subsystems for /v1/ops/metrics (database, WebSocket, market data, process). */
+  readonly gauges?: () => MetricSample[];
+  /** Phase 10: read-only accounting integrity check (GET /v1/ops/integrity). */
+  readonly integrity?: () => IntegrityReport;
+  /** Phase 10: throws when the database does not answer; used by /ready. */
+  readonly dbPing?: () => void;
 }
 
 interface Ctx {
@@ -218,18 +232,38 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
     return id;
   }
 
-  /** Operator endpoints: bearer OPS_TOKEN (constant-time compare). Without OPS_TOKEN they do not exist. */
-  function requireOps(req: IncomingMessage, ip: string): void {
-    const expected = config.ops.token;
-    if (expected === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
+  /**
+   * Operator endpoints (constant-time compares). Two roles (Phase 10):
+   *  - OPS_TOKEN: full access, including routes that spend money (the AI probe);
+   *  - OPS_READONLY_TOKEN: reading only (metrics, audit, health), meant for dashboards and alerting.
+   * Without any token the endpoints do not exist; a route that needs `write` does not exist either
+   * unless OPS_TOKEN is set. A read-only token on a `write` route is refused with 403.
+   */
+  function requireOps(req: IncomingMessage, ip: string, access: 'read' | 'write' = 'read', quiet = false): void {
+    const fullToken = config.ops.token;
+    const readToken = config.ops.readOnlyToken;
+    if (fullToken === undefined && readToken === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
+    if (access === 'write' && fullToken === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
     throttleAuth(ip);
     const given = Buffer.from(bearer(req) ?? '', 'utf8');
-    const wanted = Buffer.from(expected, 'utf8');
-    if (given.length !== wanted.length || !timingSafeEqual(given, wanted)) {
+    const matches = (expected: string | undefined): boolean => {
+      if (expected === undefined) return false;
+      const wanted = Buffer.from(expected, 'utf8');
+      return given.length === wanted.length && timingSafeEqual(given, wanted);
+    };
+    // Both are always evaluated: the time does not show which token was close.
+    const isFull = matches(fullToken);
+    const isRead = matches(readToken);
+    if (!isFull && !isRead) {
       audit?.record('ops.denied', { ip });
       throw unauthorized();
     }
-    audit?.record('ops.access', { ip, details: { path: 'ops' } });
+    if (access === 'write' && !isFull) {
+      audit?.record('ops.denied', { ip, details: { reason: 'read_only_token' } });
+      throw new AppError(ErrorCodes.UNAUTHORIZED, 'This token is read-only', 403);
+    }
+    // A monitoring system scrapes every few seconds: those reads are counted in the metrics, not in the audit trail.
+    if (!quiet) audit?.record('ops.access', { ip, details: { path: 'ops', role: isFull ? 'full' : 'read' } });
   }
 
   function idParam(params: readonly string[], prefix: string): string {
@@ -255,9 +289,16 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
       pattern: /^\/ready$/,
       auth: false,
       handler: () => {
+        // The database is checked first: without it nothing works, whatever the markets say.
+        try {
+          options.dbPing?.();
+        } catch (error) {
+          logger.error('Readiness: the database does not answer', { error });
+          throw new AppError(ErrorCodes.INTERNAL_ERROR, 'Database is not available', 503, { database: 'down' });
+        }
         const statuses = hub.pairs.map((p) => ({ symbol: p.symbol, status: p.market.getState().status }));
         if (statuses.some((s) => s.status !== 'live')) throw new AppError(ErrorCodes.MARKET_DATA_UNAVAILABLE, 'Market data is not live for every pair', 503, { markets: statuses });
-        return ok({ status: 'ready', markets: statuses, serverTime: now() });
+        return ok({ status: 'ready', database: 'ok', markets: statuses, serverTime: now() });
       },
     },
     { method: 'GET', pattern: /^\/v1\/config$/, auth: false, handler: () => ok(toPublicConfig(config, hub.pairs, features(), now())) },
@@ -437,6 +478,18 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
         return ok({ settings: accounts.updateSettings(auth.userId, patch) });
       },
     },
+    { method: 'GET', pattern: /^\/v1\/me\/sessions$/, auth: true, handler: ({ auth }) => ok({ sessions: accounts.listSessions(auth) }) },
+    {
+      method: 'DELETE',
+      pattern: /^\/v1\/me\/sessions\/([^/]+)$/,
+      auth: true,
+      handler: ({ req, auth, ip, params }) => {
+        const id = idParam(params, 'ses');
+        accounts.revokeSession(auth, id, ip);
+        // Ending the session this request runs on is a sign-out: the website's cookie is cleared too.
+        return id === auth.sessionId ? signedOut(req, { revoked: true, current: true }) : ok({ revoked: true, current: false });
+      },
+    },
     {
       method: 'POST',
       pattern: /^\/v1\/me\/password$/,
@@ -447,7 +500,7 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
         const currentPassword = reader.string('currentPassword', PASSWORD_FIELD);
         const newPassword = reader.string('newPassword', PASSWORD_FIELD);
         reader.finish();
-        await accounts.changePassword(auth, currentPassword, newPassword);
+        await accounts.changePassword(auth, currentPassword, newPassword, ip);
         return ok({ changed: true, otherSessionsRevoked: true });
       },
     },
@@ -460,23 +513,40 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
         const reader = await body();
         const password = reader.string('password', PASSWORD_FIELD);
         reader.finish();
-        await accounts.deleteAccount(auth.userId, password);
+        await accounts.deleteAccount(auth.userId, password, ip);
         return signedOut(req, { deleted: true });
       },
     },
 
     // ---------------------------------------------------------------- DEMO trading and portfolio
     { method: 'GET', pattern: /^\/v1\/demo\/account$/, auth: true, handler: ({ auth }) => demoOk(ledger.getAccount(auth.userId)) },
-    { method: 'POST', pattern: /^\/v1\/demo\/account\/reset$/, auth: true, handler: ({ auth }) => demoOk(ledger.resetAccount(auth.userId)) },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/demo\/account\/reset$/,
+      auth: true,
+      handler: ({ auth, ip }) => {
+        const account = ledger.resetAccount(auth.userId);
+        audit?.record('demo.account_reset', { userId: auth.userId, ip });
+        return demoOk(account);
+      },
+    },
     {
       method: 'POST',
       pattern: /^\/v1\/demo\/orders$/,
       auth: true,
-      handler: async ({ auth, req }) => {
+      handler: async ({ auth, req, ip }) => {
         const decision = orderLimiter.take(`user:${auth.userId}`);
         if (!decision.allowed) throw new AppError(ErrorCodes.RATE_LIMITED, 'Too many orders, slow down', 429, { retryAfterMs: decision.retryAfterMs });
         const input = parsePlaceOrder(await readJson(req, config.api.bodyLimitBytes));
         const outcome = ledger.placeOrder(auth.userId, input);
+        // A replay (same clientOrderId) is not a new action. Quantities are plain decimal strings: safe for the trail.
+        if (!outcome.replayed) {
+          audit?.record('trade.order_placed', {
+            userId: auth.userId,
+            ip,
+            details: { orderId: outcome.order.orderId, symbol: outcome.order.symbol, side: outcome.order.side, type: outcome.order.type, status: outcome.order.status, quantity: outcome.order.requestedQuantity },
+          });
+        }
         return demoOk(outcome, outcome.replayed ? 200 : 201);
       },
     },
@@ -496,12 +566,14 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
       method: 'POST',
       pattern: /^\/v1\/demo\/orders\/([^/]+)\/cancel$/,
       auth: true,
-      handler: ({ auth, params }) => {
+      handler: ({ auth, params, ip }) => {
         const decision = orderLimiter.take(`user:${auth.userId}`);
         if (!decision.allowed) throw new AppError(ErrorCodes.RATE_LIMITED, 'Too many orders, slow down', 429, { retryAfterMs: decision.retryAfterMs });
         const orderId = params[0] ?? '';
         if (!ORDER_ID_RE.test(orderId)) throw new AppError(ErrorCodes.NOT_FOUND, 'Order not found', 404);
-        return demoOk(ledger.cancelOrder(auth.userId, orderId));
+        const outcome = ledger.cancelOrder(auth.userId, orderId);
+        audit?.record('trade.order_cancelled', { userId: auth.userId, ip, details: { orderId, symbol: outcome.order.symbol } });
+        return demoOk(outcome);
       },
     },
     {
@@ -753,7 +825,7 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
       pattern: /^\/v1\/ops\/ai\/probe$/,
       auth: false,
       handler: async ({ req, ip }) => {
-        requireOps(req, ip);
+        requireOps(req, ip, 'write');
         return ok(await ai.probe());
       },
     },
@@ -767,6 +839,26 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
         const event = url.searchParams.get('event') ?? undefined;
         if (event !== undefined && !/^[a-z_.]{3,40}$/.test(event)) throw badRequest('event must look like auth.login');
         return ok({ items: audit.recent({ limit: intParam(url, 'limit', 100, 1, 1_000), ...(event !== undefined ? { event } : {}) }) });
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/ops\/metrics$/,
+      auth: false,
+      handler: ({ req, ip }) => {
+        requireOps(req, ip, 'read', true);
+        if (options.metrics === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
+        return { status: 200, body: null, raw: options.metrics.render(options.gauges?.() ?? []), headers: { 'content-type': 'text/plain; version=0.0.4; charset=utf-8' } };
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/ops\/integrity$/,
+      auth: false,
+      handler: ({ req, ip }) => {
+        requireOps(req, ip, 'read', true);
+        if (options.integrity === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
+        return ok(options.integrity());
       },
     },
     { method: 'GET', pattern: /^\/v1\/support\/status$/, auth: true, handler: () => ok(support.status(ai.status(null).support.available)) },
@@ -816,9 +908,12 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
     };
   }
 
+  /** Phase 10: Strict-Transport-Security (browsers ignore it on plain http, so it is safe behind a TLS proxy). */
+  const hstsHeaders: Record<string, string> = config.api.hstsMaxAgeSeconds > 0 ? { 'strict-transport-security': `max-age=${config.api.hstsMaxAgeSeconds}` } : {};
+
   function send(res: ServerResponse, status: number, text: string, extra: Record<string, string>): void {
     if (res.headersSent) return;
-    res.writeHead(status, { ...BASE_HEADERS, ...extra, 'content-length': String(Buffer.byteLength(text)) });
+    res.writeHead(status, { ...BASE_HEADERS, ...hstsHeaders, ...extra, 'content-length': String(Buffer.byteLength(text)) });
     res.end(text);
   }
 
@@ -829,7 +924,7 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const started = now();
     const requestId = randomUUID();
-    const ip = clientIp(req, config.trustProxy);
+    const ip = clientIp(req, config.trustProxy, config.trustProxyHops ?? 0);
     let url: URL;
     try {
       url = new URL(req.url ?? '/', 'http://localhost');
@@ -906,6 +1001,9 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
         send(res, 500, JSON.stringify({ ok: false, error: { code: ErrorCodes.INTERNAL_ERROR, message: 'Internal error' } } satisfies ApiErrorBody), extra);
       }
     } finally {
+      const elapsed = now() - started;
+      options.metrics?.record(routeGroup(url.pathname), status, elapsed, now());
+      options.securityMonitor?.observe({ ip, status, method: req.method ?? '', target: req.url ?? '' });
       logger.info('HTTP request', { requestId, method: req.method, path: url.pathname, status, ms: now() - started, ip, ...(userId !== undefined ? { userId } : {}) });
     }
   }

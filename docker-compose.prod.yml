@@ -1,0 +1,80 @@
+# VeltriX — production-style stack on one host: the app (API + website + WebSocket) behind Caddy (automatic HTTPS),
+# with Prometheus (metrics + alert rules) and a nightly verified backup. No secrets in this file: everything comes
+# from the environment / an .env file next to it that is NEVER committed (see DEPLOYMENT.md).
+#   docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
+services:
+  veltrix:
+    build: .
+    image: veltrix:${VELTRIX_TAG:-local}
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      TRUST_PROXY: "true"
+      TRUST_PROXY_HOPS: "1"          # Caddy is the only proxy in front: the address it appended is the client
+      SERVER_SECRET: "${SERVER_SECRET:?set it: openssl rand -hex 32}"
+      OPS_TOKEN: "${OPS_TOKEN:?set it: openssl rand -hex 32}"
+      OPS_READONLY_TOKEN: "${OPS_READONLY_TOKEN:?set it: openssl rand -hex 32}"
+      INCIDENT_WEBHOOK_URL: ${INCIDENT_WEBHOOK_URL:-}
+      BACKUP_INTERVAL_HOURS: "6"
+      BACKUP_KEEP: "28"
+      EMAIL_VERIFICATION: ${EMAIL_VERIFICATION:-off}
+      AI_PROVIDER: ${AI_PROVIDER:-none}
+      AI_API_KEY: ${AI_API_KEY:-}
+      AI_BASE_URL: ${AI_BASE_URL:-}
+      AI_MODEL: ${AI_MODEL:-}
+    volumes:
+      - veltrix-data:/data
+    expose: ["8080"]                  # not published: only Caddy and Prometheus reach it
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    deploy:
+      resources:
+        limits: { memory: 768m, cpus: "1.5" }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    logging:
+      driver: json-file
+      options: { max-size: "20m", max-file: "10" }
+
+  caddy:
+    image: caddy:2.8-alpine
+    restart: unless-stopped
+    depends_on: [veltrix]
+    ports: ["80:80", "443:443"]
+    environment:
+      VELTRIX_DOMAIN: "${VELTRIX_DOMAIN:?your domain}"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options: { max-size: "20m", max-file: "10" }
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    restart: unless-stopped
+    depends_on: [veltrix]
+    environment:
+      OPS_READONLY_TOKEN: ${OPS_READONLY_TOKEN}
+    entrypoint: ["/bin/sh", "-c", "printf '%s' \"$$OPS_READONLY_TOKEN\" > /tmp/ops_token && exec /bin/prometheus --config.file=/etc/prometheus/prometheus.yml --storage.tsdb.retention.time=30d"]
+    volumes:
+      - ./deploy/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus-data:/prometheus
+    expose: ["9090"]                  # reach it through an SSH tunnel; never publish it
+
+volumes:
+  veltrix-data:
+  caddy-data:
+  caddy-config:
+  prometheus-data:
