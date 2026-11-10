@@ -9,6 +9,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FakeBybitServer } from '../src/dev/fake-bybit-server.ts';
+import type { TestUser } from '../tests/e2e-support.ts';
 import { TestWsClient, http, jsonPost, register, startStack, waitFor, waitLive } from '../tests/e2e-support.ts';
 
 const results: Record<string, unknown> = {};
@@ -55,7 +56,7 @@ await waitLive(stack);
 await run('GET /health (200 conc)', 5000, 200, async () => (await fetch(`${stack.base}/health`)).status);
 await run('GET /v1/market/quote (200 conc)', 5000, 200, async () => (await fetch(`${stack.base}/v1/market/quote?symbol=BTCUSDT`)).status);
 
-const users = [];
+const users: TestUser[] = [];
 for (let i = 0; i < 20; i += 1) users.push(await register(stack));
 await run('GET /v1/portfolio (auth, 50 conc)', 3000, 50, async (i) => (await fetch(`${stack.base}/v1/portfolio`, { headers: users[i % users.length]!.auth })).status);
 await run('POST /v1/demo/orders MARKET (20 users)', 1000, 20, async (i) => (await fetch(`${stack.base}/v1/demo/orders`, jsonPost({ clientOrderId: `load-${i}-${Date.now()}`, symbol: 'BTCUSDT', side: i % 2 === 0 ? 'BUY' : 'SELL', type: 'MARKET', quantity: '0.0002' }, users[i % users.length]!.auth))).status);
