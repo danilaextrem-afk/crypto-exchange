@@ -9,6 +9,7 @@ import { LoadingState } from '../components';
 import { colors, numeric, radius, spacing, typography } from '../theme';
 import { Banner, Card, Chip, Freshness, Segmented, Tabs } from '../ui/kit';
 import { decimalDifference, formatAge, formatDecimal } from './format';
+import { PriceSources } from './PriceSources';
 import { feedLabel, useLiveBook, useNow, useRemote } from './hooks';
 import { cumulativeShares } from './bookModel';
 import { readable } from '../ui/layout';
@@ -220,6 +221,7 @@ export function OrderBookPanel({ symbol, compact = false }: { symbol: string; co
         </Card>
       )}
       {view !== null ? <DepthChart bids={view.bids} asks={view.asks} shares={shares} base={pair?.baseAsset ?? ''} /> : null}
+      <PriceSources symbol={symbol} />
       <Text style={[typography.caption, styles.footnote]}>
         Цены VeltriX = уровни Bybit со спредом {config === null ? '—' : formatDecimal(config.spread.askPercent, 4)}%: покупка округляется вверх, продажа вниз до шага цены. Демо-заявки исполняются по этим уровням, начиная с лучшего, и в стакан биржи не попадают. Полосы — накопленный объём до этой цены.
       </Text>

@@ -191,6 +191,15 @@ try {
     await page.getByRole('button', { name: 'Открыть стакан' }).click();
     await text('Спред VeltriX').waitFor({ timeout: 10_000 });
     await shot('09-orderbook');
+    // Phase 12: where the price comes from — the execution feed first, three venues for comparison.
+    await text('Цена сходится с другими биржами').waitFor({ timeout: 15_000 });
+    for (const venue of ['OKX', 'Kraken', 'Coinbase']) await page.getByLabel(new RegExp(`^${venue}, для сравнения: На связи, покупка`)).first().waitFor({ timeout: 15_000 });
+    await page.getByLabel(/Bybit, источник исполнения: На связи/).first().waitFor();
+    await page.getByText('XBTUSDT', { exact: true }).first().waitFor();
+    await page.getByText(/VeltriX на них не торгует/).first().waitFor();
+    await page.getByText('XBTUSDT', { exact: true }).first().scrollIntoViewIfNeeded();
+    await shot('46-price-sources');
+    await page.getByRole('tab', { name: 'Сделки', exact: true }).scrollIntoViewIfNeeded();
     await page.getByRole('tab', { name: 'Сделки', exact: true }).click();
     await text('сделки биржи, без спреда VeltriX').waitFor({ timeout: 10_000 });
     await text('Объём BTC').waitFor();

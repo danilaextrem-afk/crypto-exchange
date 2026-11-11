@@ -25,7 +25,7 @@ if (!process.env.SKIP_BUILD) {
   rmSync(dist, { recursive: true, force: true });
   const env = { ...process.env };
   delete env.EXPO_PUBLIC_VELTRIX_API_URL; // the site uses its own origin
-  execFileSync('npx', ['expo', 'export', '--platform', 'web', '--output-dir', dist], { cwd: mobileDir, env, stdio: ['ignore', 'ignore', 'inherit'] });
+  execFileSync('npx', ['expo', 'export', '--platform', 'web', '--output-dir', dist, '--clear'], { cwd: mobileDir, env, stdio: ['ignore', 'ignore', 'inherit'] });
   console.log('built the website with expo export -p web');
 }
 
@@ -232,6 +232,22 @@ await step('Phase 11 on the desktop terminal: panels are toggled, the layout cha
   await page.getByRole('tab', { name: 'Стоп', exact: true }).click();
   await page.getByText(/Стоп-лосс|Стоп-маркет/).first().waitFor({ timeout: 10_000 });
   await page.getByText(/OCO/).first().waitFor();
+});
+
+await step('Phase 12 on the desktop terminal: the «Источники цен» panel — execution feed and three venues for comparison', async () => {
+  const button = (name) => page.getByRole('button', { name, exact: false }).first();
+  await page.goto(`${BASE}/trade`);
+  await button('Настроить панели терминала').click();
+  await button('Источники цен: скрыто').click();
+  await page.getByText('Цена сходится с другими биржами').first().waitFor({ timeout: 20_000 });
+  for (const venue of ['OKX', 'Kraken', 'Coinbase']) await page.getByLabel(new RegExp(`^${venue}, для сравнения: На связи, покупка`)).first().waitFor({ timeout: 15_000 });
+  await page.getByLabel(/Bybit, источник исполнения: На связи/).first().waitFor();
+  await page.getByText(/VeltriX на них не торгует/).first().waitFor();
+  await page.getByText('Цена сходится с другими биржами').first().scrollIntoViewIfNeeded();
+  await page.waitForTimeout(500);
+  await shot('12-price-sources-desktop');
+  await button('Вернуть панели по умолчанию').click();
+  await button('Настроить панели терминала').click();
 });
 
 await step('Phase 11 pages on the site: analytics from the server ledger, trade journal with the fills of this account', async () => {

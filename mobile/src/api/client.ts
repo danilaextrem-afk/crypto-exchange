@@ -9,6 +9,7 @@
  * `onSessionExpired`, so the app returns to the sign-in screen instead of failing silently.
  */
 import type {
+  LiquidityOverview,
   AiConversation,
   JournalEntry,
   JournalStats,
@@ -327,6 +328,11 @@ export class VeltrixApi {
   /** Phase 11: volatility, ranges and anomalies of the VeltriX pairs. */
   marketIntelligence(): Promise<MarketIntelligence> {
     return this.call<MarketIntelligence>('GET', '/v1/market/intelligence', { auth: false });
+  }
+
+  /** Phase 12: the execution feed and the reference venues of one pair. */
+  marketLiquidity(symbol: string): Promise<LiquidityOverview> {
+    return this.call<LiquidityOverview>('GET', `/v1/market/liquidity?symbol=${encodeURIComponent(symbol)}`, { auth: false });
   }
 
   /** Open DEMO limit orders, oldest first (Phase 5). */
