@@ -726,6 +726,40 @@ try {
     await page.getByRole('button', { name: 'Войти' }).click();
     await page.locator('.tab', { hasText: 'Главная' }).waitFor({ timeout: 15_000 });
   });
+  await step('final release: admin panel — role from ADMIN_EMAILS, overview, users, maintenance switched on and off with the password, security trail', async () => {
+    await restartWith({ FAKE_AI: '1', ADMIN_EMAILS: email });
+    await page.reload();
+    await page.locator('.tab', { hasText: 'Профиль' }).click({ timeout: 20_000 });
+    await button('Панель администратора').click();
+    await text('Пользователи').waitFor({ timeout: 15_000 });
+    await text('Книги учёта').waitFor({ timeout: 15_000 });
+    await shot('50-admin-overview');
+    await page.getByRole('tab', { name: 'Флаги' }).click();
+    await text('Режим обслуживания').waitFor({ timeout: 10_000 });
+    await page.getByRole('button', { name: 'Включить', exact: true }).first().click();
+    await page.getByLabel('Ваш пароль — подтверждение действия').fill('wrong-pass-0');
+    await page.getByRole('button', { name: 'Подтвердить', exact: true }).click();
+    await text('неверно').waitFor({ timeout: 10_000 });
+    await page.getByLabel('Ваш пароль — подтверждение действия').fill(password);
+    await page.getByRole('button', { name: 'Подтвердить', exact: true }).click();
+    const cfg = async () => (await fetch(`${API}/v1/config`).then((r) => r.json())).data.features.maintenance;
+    for (let i = 0; i < 20 && !(await cfg()); i++) await page.waitForTimeout(250);
+    if (!(await cfg())) throw new Error('maintenance did not switch on');
+    await shot('51-admin-maintenance-on');
+    await page.getByRole('button', { name: 'Выключить', exact: true }).first().click();
+    await page.getByLabel('Ваш пароль — подтверждение действия').fill(password);
+    await page.getByRole('button', { name: 'Подтвердить', exact: true }).click();
+    for (let i = 0; i < 20 && (await cfg()); i++) await page.waitForTimeout(250);
+    if (await cfg()) throw new Error('maintenance did not switch off');
+    await page.getByRole('tab', { name: 'Пользователи' }).click();
+    await page.getByLabel('Поиск: начало почты или id').fill(email.slice(0, 8));
+    await page.getByRole('button', { name: `Пользователь ${email}` }).click({ timeout: 10_000 });
+    await text('2FA вкл').waitFor({ timeout: 10_000 });
+    await shot('52-admin-user');
+    await page.getByRole('tab', { name: 'Журнал' }).click();
+    await text('Изменён флаг').waitFor({ timeout: 10_000 });
+    await shot('53-admin-security');
+  });
 } catch {
   // reported below
 } finally {

@@ -9,6 +9,10 @@
  * `onSessionExpired`, so the app returns to the sign-in screen instead of failing silently.
  */
 import type {
+  AdminMeView,
+  AdminOverview,
+  AdminTicketView,
+  AdminUserView,
   AiConversation,
   AiConversationDetail,
   AiFeedback,
@@ -28,6 +32,8 @@ import type {
   DemoTrade,
   DeviceSessionView,
   EmailVerificationView,
+  FeatureFlagKey,
+  FeatureFlagView,
   HelpArticle,
   HelpArticleSummary,
   JournalEntry,
@@ -52,6 +58,8 @@ import type {
   PortfolioHistory,
   PriceAlertView,
   PublicConfig,
+  SecurityEventView,
+  StaffRole,
   SupportClassification,
   SupportStatus,
   SupportTicket,
@@ -131,6 +139,7 @@ const MESSAGES: Partial<Record<ClientErrorCode, string>> = {
   NOT_CONFIGURED: 'Адрес сервера VeltriX не задан (EXPO_PUBLIC_VELTRIX_API_URL).',
   RATE_LIMITED: 'Слишком много запросов. Подождите немного.',
   MARKET_DATA_UNAVAILABLE: 'Рыночные данные сейчас недоступны — заявка не принята.',
+  MFA_SETUP_REQUIRED: 'Для работы в панели администратора включите двухфакторный вход: Настройки → Безопасность входа.',
   PRICE_CHECK_FAILED: 'Цена пары расходится с другими биржами больше допустимого — заявки по паре приостановлены до восстановления.',
   QUOTE_UNAVAILABLE: 'Котировка сейчас недоступна.',
   UPSTREAM_UNAVAILABLE: 'Источник рыночных данных временно недоступен.',
@@ -249,6 +258,60 @@ export class VeltrixApi {
     const result = await this.call<{ revoked: boolean; current: boolean }>('DELETE', `/v1/me/sessions/${encodeURIComponent(id)}`);
     if (result.current) await this.storeToken(null);
     return { current: result.current };
+  }
+
+  // ---------------------------------------------------------------- Final release: admin panel
+
+  adminMe(): Promise<AdminMeView> {
+    return this.call<AdminMeView>('GET', '/v1/admin/me');
+  }
+
+  adminOverview(): Promise<AdminOverview> {
+    return this.call<AdminOverview>('GET', '/v1/admin/overview');
+  }
+
+  async adminUsers(q: string): Promise<AdminUserView[]> {
+    return (await this.call<{ items: AdminUserView[] }>('GET', `/v1/admin/users?q=${encodeURIComponent(q)}&limit=50`)).items;
+  }
+
+  adminUser(id: string): Promise<AdminUserView> {
+    return this.call<AdminUserView>('GET', `/v1/admin/users/${encodeURIComponent(id)}`);
+  }
+
+  adminSuspend(id: string, password: string, reason: string): Promise<AdminUserView> {
+    return this.call<AdminUserView>('POST', `/v1/admin/users/${encodeURIComponent(id)}/suspend`, { body: { password, reason } });
+  }
+
+  adminRestore(id: string, password: string): Promise<AdminUserView> {
+    return this.call<AdminUserView>('POST', `/v1/admin/users/${encodeURIComponent(id)}/restore`, { body: { password } });
+  }
+
+  async adminEndSessions(id: string, password: string): Promise<number> {
+    return (await this.call<{ ended: number }>('POST', `/v1/admin/users/${encodeURIComponent(id)}/sessions/revoke`, { body: { password } })).ended;
+  }
+
+  async adminSetRoles(id: string, roles: readonly StaffRole[], password: string): Promise<StaffRole[]> {
+    return (await this.call<{ roles: StaffRole[] }>('PATCH', `/v1/admin/users/${encodeURIComponent(id)}/roles`, { body: { roles, password } })).roles;
+  }
+
+  async adminFlags(): Promise<FeatureFlagView[]> {
+    return (await this.call<{ items: FeatureFlagView[] }>('GET', '/v1/admin/flags')).items;
+  }
+
+  async adminSetFlag(key: FeatureFlagKey, enabled: boolean, password: string): Promise<FeatureFlagView[]> {
+    return (await this.call<{ items: FeatureFlagView[] }>('PATCH', `/v1/admin/flags/${key}`, { body: { enabled, password } })).items;
+  }
+
+  async adminTickets(progress: AdminTicketView['progress'] | null): Promise<AdminTicketView[]> {
+    return (await this.call<{ items: AdminTicketView[] }>('GET', `/v1/admin/tickets${progress === null ? '' : `?progress=${progress}`}`)).items;
+  }
+
+  async adminUpdateTicket(id: string, change: { progress?: AdminTicketView['progress']; priority?: AdminTicketView['priority'] }): Promise<void> {
+    await this.call('PATCH', `/v1/admin/tickets/${encodeURIComponent(id)}`, { body: change });
+  }
+
+  async adminSecurityEvents(event: string | null): Promise<SecurityEventView[]> {
+    return (await this.call<{ items: SecurityEventView[] }>('GET', `/v1/admin/security-events?limit=100${event === null ? '' : `&event=${encodeURIComponent(event)}`}`)).items;
   }
 
   /** Always forgets the local session, even if the server can not be reached. */

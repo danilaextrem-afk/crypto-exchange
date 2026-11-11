@@ -26,6 +26,8 @@ export interface ProfileNavigation {
   openAnalytics(): void;
   openJournal(): void;
   openAlerts(): void;
+  /** Final release: only staff see this entry. */
+  openAdmin?(): void;
 }
 
 /** Profile tab: who you are, where things are, and how to leave. */
@@ -118,6 +120,12 @@ export function ProfileScreen({ nav }: { nav: ProfileNavigation }) {
           <ListRow icon="headset-mic" title="Поддержка" subtitle="Справка, AI Support, обращения" onPress={nav.openSupport} />
           <Divider />
           <ListRow icon="tune" title="Настройки" subtitle="Приватность, уведомления, пароль" onPress={nav.openSettings} />
+          {state.roles.length > 0 && nav.openAdmin !== undefined ? (
+            <>
+              <Divider />
+              <ListRow icon="admin-panel-settings" title="Панель администратора" subtitle="Пользователи, обращения, флаги, журнал безопасности" onPress={nav.openAdmin} />
+            </>
+          ) : null}
         </Card>
 
         <SectionLabel>Аккаунт</SectionLabel>

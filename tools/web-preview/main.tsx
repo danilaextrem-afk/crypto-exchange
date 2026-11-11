@@ -24,6 +24,7 @@ import OrderBookRoute from '../../mobile/app/orderbook/[symbol]';
 import HistoryRoute from '../../mobile/app/history';
 import AnalyticsRoute from '../../mobile/app/analytics';
 import JournalRoute from '../../mobile/app/journal';
+import AdminRoute from '../../mobile/app/admin';
 import FavoritesRoute from '../../mobile/app/favorites';
 import ConverterRoute from '../../mobile/app/converter';
 import PriceAlertsRoute from '../../mobile/app/price-alerts';
@@ -51,6 +52,7 @@ const ROUTES: RouteTable = {
   history: HistoryRoute,
   analytics: AnalyticsRoute,
   journal: JournalRoute,
+  admin: AdminRoute,
   favorites: FavoritesRoute,
   converter: ConverterRoute,
   'price-alerts': PriceAlertsRoute,

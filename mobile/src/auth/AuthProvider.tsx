@@ -1,7 +1,7 @@
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 
 import { ApiError } from '../api/client';
-import type { PublicConfig, UserSettings, UserView } from '../api/contracts';
+import type { PublicConfig, StaffRole, UserSettings, UserView } from '../api/contracts';
 import { api, onSessionExpired } from '../api/runtime';
 
 export type AuthState =
@@ -9,7 +9,7 @@ export type AuthState =
   /** A session exists but the server can not be reached: do not throw the user out. */
   | { readonly status: 'offline' }
   | { readonly status: 'signedOut'; readonly reason: 'expired' | null }
-  | { readonly status: 'signedIn'; readonly user: UserView; readonly settings: UserSettings };
+  | { readonly status: 'signedIn'; readonly user: UserView; readonly settings: UserSettings; /** Final release: staff roles (empty for everybody else). */ readonly roles: readonly StaffRole[] };
 
 interface AuthContextValue {
   readonly state: AuthState;
@@ -63,7 +63,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     try {
       const me = await api.me();
-      setState({ status: 'signedIn', user: me.user, settings: me.settings });
+      setState({ status: 'signedIn', user: me.user, settings: me.settings, roles: me.roles ?? [] });
     } catch (error) {
       if (error instanceof ApiError && error.isOffline) setState({ status: 'offline' });
       else setState({ status: 'signedOut', reason: error instanceof ApiError && error.code === 'UNAUTHORIZED' ? 'expired' : null });
@@ -81,7 +81,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [restore]);
 
   const value = useMemo<AuthContextValue>(() => {
-    const signedIn = (user: UserView, settings: UserSettings) => setState({ status: 'signedIn', user, settings });
+    const signedIn = (user: UserView, settings: UserSettings, roles: readonly StaffRole[] = []) => setState({ status: 'signedIn', user, settings, roles });
     const current = () => (state.status === 'signedIn' ? state : null);
     return {
       state,
@@ -91,17 +91,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       async signIn(email, password) {
         const { user } = await api.login(email, password);
         const me = await api.me();
-        signedIn(user, me.settings);
+        signedIn(user, me.settings, me.roles ?? []);
       },
       async completeMfa(challenge, code) {
         const { user } = await api.loginMfa(challenge, code);
         const me = await api.me();
-        signedIn(user, me.settings);
+        signedIn(user, me.settings, me.roles ?? []);
       },
       async signUp(email, password, displayName) {
         const { user } = await api.register(email, password, displayName);
         const me = await api.me();
-        signedIn(user, me.settings);
+        signedIn(user, me.settings, me.roles ?? []);
       },
       async signOut() {
         try {
