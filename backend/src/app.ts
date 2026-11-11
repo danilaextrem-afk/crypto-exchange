@@ -37,6 +37,8 @@ import type { WebSocketFactory } from './market-data/bybit-feed.ts';
 import { CoinGeckoGateway } from './market-data/coingecko-gateway.ts';
 import { MarketHub } from './market-data/market-hub.ts';
 import { NotificationsService } from './notifications/notifications-service.ts';
+import { LiquidityAggregator } from './liquidity/aggregator.ts';
+import { VENUES } from './liquidity/venues.ts';
 import { loadIntelligence, pairIntelligence } from './market-data/intelligence.ts';
 import { MarketMoveWatcher } from './market-data/market-move-watcher.ts';
 import { JournalService } from './journal/journal-service.ts';
@@ -72,6 +74,8 @@ export interface App {
   readonly watchlist: WatchlistService;
   readonly support: SupportService;
   readonly wsApi: WsApiServer;
+  /** Phase 12: reference price venues and the price check. */
+  readonly liquidity: LiquidityAggregator;
   /** Off-site snapshots (REMOTE_BACKUP=github), or null when off. */
   readonly remoteBackup: RemoteBackup | null;
   /** Starts market feeds, background jobs and the HTTP/WebSocket server. Resolves with the bound port. */
@@ -91,6 +95,8 @@ export function outboundRules(config: AppConfig): OutboundRule[] {
     const hook = new URL(config.support.webhookUrl);
     rules.push({ origin: hook.origin, methods: ['POST'], pathPrefixes: [hook.pathname] });
   }
+  // Phase 12: reference price venues — GET on their public market data only, no keys.
+  for (const id of config.liquidity.sources) rules.push({ origin: new URL(config.liquidity.baseUrls[id]).origin, methods: ['GET'], pathPrefixes: [VENUES[id].pathPrefix] });
   rules.push(...remoteBackupRules(config.remoteBackup));
   if (config.email.provider === 'resend') rules.push({ origin: new URL(RESEND_URL).origin, methods: ['POST'], pathPrefixes: [new URL(RESEND_URL).pathname] });
   if (config.email.provider === 'webhook' && config.email.webhookUrl !== undefined) {
@@ -134,6 +140,16 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
   const notifications = new NotificationsService({ db, clock, ...ids });
   const secrets = new ServerSecrets(db);
   const audit = new AuditLog({ db, clock, secrets });
+  // Phase 12: reference venues next to the execution feed (comparison and quality control only).
+  const liquidity = new LiquidityAggregator({
+    config: config.liquidity,
+    pairs: hub.pairs.map((p) => ({ config: p.config, market: p.market })),
+    http,
+    clock,
+    logger: logger.child({ component: 'liquidity' }),
+    executionName: config.markets.dataMode === 'simulated' ? 'Имитация Bybit' : 'Bybit',
+  });
+  liquidity.onQuality.subscribe((change) => audit.record('liquidity.quality', { details: { symbol: change.symbol, from: change.from, to: change.to, deviation: change.deviationPercent } }));
   const accountsLog = logger.child({ component: 'accounts' });
   const accounts = new AccountsService({
     db,
@@ -287,7 +303,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
   });
 
   const httpLog = logger.child({ component: 'http-api' });
-  const api = createHttpHandler({ config, clock, logger: httpLog, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist, candles, marketStats, journal });
+  const api = createHttpHandler({ config, clock, logger: httpLog, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist, candles, marketStats, journal, liquidity });
   // Phase 6: the website is served by the same server (one origin for site, API and WebSocket).
   const site = config.api.webDistDir === '' ? null : new StaticSite(config.api.webDistDir);
   const server = createServer(
@@ -356,6 +372,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
     watchlist,
     wsApi,
     remoteBackup,
+    liquidity,
     async start() {
       if (started) throw new Error('App already started');
       started = true;
@@ -363,6 +380,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
       wsApi.start();
       alertMonitor.start();
       marketMoves.start();
+      liquidity.start();
       support.start();
       ai.start();
       audit.purge();
@@ -423,6 +441,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
       if (remoteTimer !== null) clock.clearInterval(remoteTimer);
       alertMonitor.stop();
       marketMoves.stop();
+      liquidity.stop();
       wsApi.stop();
       hub.stop();
       await new Promise<void>((resolve) => {

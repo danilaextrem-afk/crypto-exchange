@@ -17,7 +17,11 @@ export type AuditEvent =
   | 'account.deleted'
   | 'ai.blocked_unverified'
   | 'ops.access'
-  | 'ops.denied';
+  | 'ops.denied'
+  /** Phase 12: the execution price left / returned to the corridor of the reference venues. */
+  | 'liquidity.quality'
+  /** Phase 12: an order was refused because of that (LIQUIDITY_GUARD=block). */
+  | 'liquidity.order_blocked';
 
 export interface AuditEntry {
   readonly seq: number;

@@ -126,6 +126,7 @@ const MESSAGES: Partial<Record<ClientErrorCode, string>> = {
   NOT_CONFIGURED: 'Адрес сервера VeltriX не задан (EXPO_PUBLIC_VELTRIX_API_URL).',
   RATE_LIMITED: 'Слишком много запросов. Подождите немного.',
   MARKET_DATA_UNAVAILABLE: 'Рыночные данные сейчас недоступны — заявка не принята.',
+  PRICE_CHECK_FAILED: 'Цена пары расходится с другими биржами больше допустимого — заявки по паре приостановлены до восстановления.',
   QUOTE_UNAVAILABLE: 'Котировка сейчас недоступна.',
   UPSTREAM_UNAVAILABLE: 'Источник рыночных данных временно недоступен.',
   UNAUTHORIZED: 'Сеанс завершён. Войдите снова.',

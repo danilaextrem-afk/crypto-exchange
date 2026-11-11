@@ -181,7 +181,7 @@ export class FakeBybitServer {
       book.bids.push([(price - i * spec.step).toFixed(spec.decimals), '1']);
       book.asks.push([(price + spec.step + i * spec.step).toFixed(spec.decimals), '1']);
     }
-    this.updateId += 1;
+    // The update number is shared by all pairs and is NOT advanced here: the other pairs must not see a gap.
     const text = this.message(book, 'snapshot', book.bids, book.asks);
     for (const peer of this.peers) if (peer.topics.has(book.topic)) peer.conn.send(text);
   }

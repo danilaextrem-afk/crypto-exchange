@@ -44,6 +44,20 @@
 ### `GET /v1/market/candles`
 `?symbol=&interval=1m|5m|15m|1h|4h|1d|1w` (по умолчанию `1h`). `MarketCandles`: до 200 свечей от старых к новым из публичного `GET /v5/market/kline` Bybit. Цены — **биржевые, без спреда VeltriX** (`priceBasis: "exchange"`); последняя свеча ещё открыта. Кэш 5 с (1m) … 5 мин (1w), один запрос к бирже на пару и период одновременно. Если биржа не ответила — последняя удачная копия с `stale: true` (не старше 30 мин), иначе `503 MARKET_DATA_UNAVAILABLE`. `source: "simulated"` — локальная имитация в режиме разработки.
 
+### `GET /v1/market/liquidity`
+Phase 12. `?symbol=` необязателен (без него — все пары). Отдаёт `LiquidityOverview`: откуда берётся цена и как она соотносится с другими биржами.
+
+- `pairs[].sources[0]` — **источник исполнения** (`role: "execution"`): стакан Bybit, по которому VeltriX исполняет DEMO-заявки.
+- остальные — **биржи для сравнения** (`role: "reference"`): OKX, Kraken, Coinbase. Публичные лучшие цены покупки и продажи, опрос раз в `LIQUIDITY_POLL_MS`. VeltriX на них не торгует; их цены никогда не используются для исполнения.
+- у каждого источника: `status` (`live` · `stale` · `down` · `connecting` · `unsupported` — биржа не торгует парой), `venueSymbol` (как пару называет биржа: `BTC-USDT`, `XBTUSDT`), `bid`/`ask`/`mid` без спреда VeltriX, `deviationPercent` от цены исполнения, `ageMs`, `latencyMs`, `failures` подряд, `lastError`.
+- `consensus.mid` — медиана средних цен живых бирж, `consensus.sources` — сколько их участвовало.
+- `quality`: `ok` · `deviation` (цена исполнения ушла от медианы дальше `maxDeviationPercent`) · `insufficient` (живых бирж меньше `LIQUIDITY_MIN_SOURCES` — сравнивать не с чем).
+- `guard`: `warn` — расхождение только показывается и пишется в журнал безопасности; `block` — новые заявки по паре получают `503 PRICE_CHECK_FAILED`, пока цена не вернётся.
+- `disclosure` — постоянный текст: где исполняются заявки и для чего показаны чужие цены.
+- `enabled: false` — сравнение выключено (`LIQUIDITY_SOURCES=off`), `pairs` пуст.
+
+Биржа, которая не отвечает, опрашивается всё реже (пауза растёт вдвое до `LIQUIDITY_MAX_BACKOFF_MS`, со случайной добавкой) и возвращается сама.
+
 ### `GET /v1/market/intelligence`
 Phase 11. Отдаёт `MarketIntelligence` по всем парам VeltriX. Цены биржевые, без спреда (`priceBasis: "exchange"`). Источник — свечи 1 ч и статистика 24 ч из того же кэша, что `candles` и `ticker`.
 
