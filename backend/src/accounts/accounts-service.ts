@@ -158,7 +158,7 @@ export class AccountsService {
   async register(input: { email: string; password: string; displayName: string | undefined }, client: string, ip: string | null = null): Promise<AuthResult> {
     const email = normalizeEmail(input.email);
     this.checkRegistrationLimit(ip);
-    if (!EMAIL_RE.test(email) || email.length > 254) throw new AppError(ErrorCodes.INVALID_REQUEST, 'Укажите корректный адрес почты', 400, { field: 'email' });
+    if (email.length > 254 || !EMAIL_RE.test(email)) throw new AppError(ErrorCodes.INVALID_REQUEST, 'Укажите корректный адрес почты', 400, { field: 'email' });
     const problem = passwordProblem(input.password, email);
     if (problem !== null) throw new AppError(ErrorCodes.WEAK_PASSWORD, problem, 400, { field: 'password' });
     if (this.findByEmail(email) !== undefined) throw this.emailTaken();
