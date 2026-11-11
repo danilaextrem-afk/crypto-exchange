@@ -2,6 +2,8 @@
  * Shared harness of the Phase 11 ledger tests: a real DemoLedger on in-memory SQLite and a pair whose
  * order book the test moves. VeltriX prices: ask = raw ask × 1.001 (ceil to tick), bid = raw bid × 0.999.
  */
+import { ReconciliationService } from '../src/accounting/reconciliation.ts';
+import { SystemLedger } from '../src/accounting/system-ledger.ts';
 import assert from 'node:assert/strict';
 import { ManualClock } from '../src/common/clock.ts';
 import { AppError } from '../src/common/errors.ts';
@@ -67,16 +69,23 @@ export function addUser(db: Database, id: string): void {
   db.run("INSERT INTO users (id, email, display_name, password_hash, created_at, updated_at, password_changed_at) VALUES (?, ?, 'T', 'x', 0, 0, 0)", id, `${id}@example.com`);
 }
 
-export function setup(overrides: Partial<DemoConfig> = {}, dbPath = ':memory:') {
+export function setup(overrides: Partial<DemoConfig> = {}, dbPath = ':memory:', withAccounting = true) {
   const clock = new ManualClock();
   const db = openDatabase(dbPath);
   for (const id of ['acc-1', 'acc-2']) addUser(db, id);
   const pair = new StubPair(clock);
   const directory: PairDirectory = { get: (symbol) => (symbol === 'BTCUSDT' ? pair : undefined), defaultPair: pair, symbols: () => ['BTCUSDT'] };
   let n = 0;
-  const ledger = new DemoLedger({ db, config: demoConfig(overrides), quoteAsset: 'USDT', pairs: directory, clock, logger: silentLogger, idFactory: () => String(++n) });
-  return { ledger, source: pair, clock, db };
+  // Phase 12: every ledger test also writes the system side, and assertInvariants checks that the books balance.
+  const accounting = withAccounting ? new SystemLedger({ db, clock, logger: silentLogger }) : undefined;
+  const ledger = new DemoLedger({ db, config: demoConfig(overrides), quoteAsset: 'USDT', pairs: directory, clock, logger: silentLogger, idFactory: () => String(++n), ...(accounting === undefined ? {} : { accounting }) });
+  const reconciliation = accounting === undefined ? undefined : new ReconciliationService({ db, system: accounting, clock, logger: silentLogger });
+  if (reconciliation !== undefined) books.set(db, reconciliation);
+  return { ledger, source: pair, clock, db, accounting, reconciliation };
 }
+
+/** The reconciliation of each test database (see assertInvariants). */
+const books = new WeakMap<Database, ReconciliationService>();
 
 
 export function expectAppError(fn: () => unknown, code: string): AppError {
@@ -107,6 +116,9 @@ export function assertInvariants(ledger: DemoLedger, db: Database, account = 'ac
     assert.equal((reserved.get(b.asset) ?? Decimal.ZERO).toString(), D(b.locked).toString(), `locked = open reservations for ${b.asset}`);
     assert.ok(!D(b.free).isNegative() && !D(b.locked).isNegative());
   }
+  // Phase 12: and the books as a whole — users + system accounts = 0, RESERVED = reservations.
+  const report = books.get(db)?.run({ users: 'all' });
+  if (report !== undefined) assert.equal(report.ok, true, `the books do not balance: ${JSON.stringify({ assets: report.assets.filter((a) => !a.ok), system: report.systemMismatches, examples: report.examples })}`);
 }
 
 

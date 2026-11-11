@@ -362,4 +362,46 @@ ALTER TABLE price_alerts ADD COLUMN base_price TEXT;
 CREATE INDEX demo_orders_user_open ON demo_orders(user_id, symbol) WHERE is_open = 1;
 `,
   },
+  {
+    version: 13,
+    name: 'Phase 12: wake index of open orders (the matching round no longer reads every open order)',
+    sql: `
+-- The price level that wakes an open order and the side it is crossed from (see conditional.ts, wakeOf).
+-- wake_price is a double used only to pre-select candidates; the decision is made on exact decimals.
+ALTER TABLE demo_orders ADD COLUMN wake_dir TEXT;
+ALTER TABLE demo_orders ADD COLUMN wake_price REAL;
+UPDATE demo_orders SET
+  wake_dir = CASE
+    WHEN json_extract(payload, '$.stopPrice') IS NOT NULL AND json_extract(payload, '$.triggered') = 0 THEN COALESCE(json_extract(payload, '$.trigger'), 'UP')
+    WHEN side = 'BUY' THEN 'DOWN' ELSE 'UP' END,
+  wake_price = CAST(CASE
+    WHEN json_extract(payload, '$.stopPrice') IS NOT NULL AND json_extract(payload, '$.triggered') = 0 THEN json_extract(payload, '$.stopPrice')
+    ELSE json_extract(payload, '$.limitPrice') END AS REAL)
+WHERE is_open = 1;
+CREATE INDEX demo_orders_wake ON demo_orders(symbol, side, wake_dir, wake_price) WHERE is_open = 1;
+`,
+  },
+  {
+    version: 14,
+    name: 'Phase 12: system accounts — the other side of every DEMO posting (double entry), for reconciliation',
+    sql: `
+-- No user ids here: the system side survives an account reset or deletion.
+CREATE TABLE system_ledger (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  account TEXT NOT NULL CHECK (account IN ('ISSUANCE', 'RESERVED', 'MARKET', 'SPREAD', 'FEES')),
+  asset TEXT NOT NULL,
+  amount TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  order_id TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX system_ledger_account ON system_ledger(account, asset, seq);
+CREATE TABLE system_balances (
+  account TEXT NOT NULL,
+  asset TEXT NOT NULL,
+  amount TEXT NOT NULL,
+  PRIMARY KEY (account, asset)
+) WITHOUT ROWID;
+`,
+  },
 ];

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Clock } from '../common/clock.ts';
+import type { SystemLedger } from '../accounting/system-ledger.ts';
 import { Decimal } from '../common/decimal.ts';
 import { AppError, ErrorCodes } from '../common/errors.ts';
 import type { Logger } from '../common/logger.ts';
@@ -20,7 +21,7 @@ import type { Database } from '../db/database.ts';
 import type { ExecutionContext, QuoteFailure } from '../spread-engine/quote-service.ts';
 import type { SpreadEngine } from '../spread-engine/spread-engine.ts';
 import { applyFillToPosition, planExecution } from './execution.ts';
-import { TYPE_LABEL, isConditional, slippageBound, triggerFor, triggerHit, waitingForTrigger, watchedPrice } from './conditional.ts';
+import { TYPE_LABEL, isConditional, slippageBound, triggerFor, triggerHit, waitingForTrigger, watchedPrice, wakeOf } from './conditional.ts';
 import type { Conditional, Trigger } from './conditional.ts';
 import type { PositionState } from './execution.ts';
 
@@ -109,6 +110,8 @@ export interface PositionRow extends PositionState {
 }
 
 interface Options {
+  /** Phase 12: the system side of every posting (double entry). Optional for older tests. */
+  readonly accounting?: SystemLedger;
   readonly db: Database;
   readonly config: DemoConfig;
   readonly quoteAsset: string;
@@ -131,6 +134,9 @@ const D = (text: string): Decimal => Decimal.parse(text);
  * Validation errors and unavailable market data abort before anything is written, so the same
  * clientOrderId can be retried.
  */
+/** Relative margin of the wake pre-filter (doubles); the exact comparison on decimals follows it. */
+const WAKE_MARGIN = 1e-9;
+
 export class DemoLedger {
   private readonly options: Options;
   private readonly newId: () => string;
@@ -314,6 +320,7 @@ export class DemoLedger {
       order.open ? 1 : 0,
       order.lockedAmount,
     );
+    this.indexWake(order);
     return order;
   }
 
@@ -562,6 +569,7 @@ export class DemoLedger {
         this.ledgerEntry(userId, 'TRADE', baseAsset, baseDelta, nextBase, orderId, now);
         this.ledgerEntry(userId, 'TRADE', quoteAsset, tradeAmount, quoteAfterTrade, orderId, now);
         if (orderFee.isPositive()) this.ledgerEntry(userId, 'FEE', quoteAsset, orderFee.neg(), nextQuote, orderId, now);
+        this.options.accounting?.spread(quoteAsset, plan.spreadCost, orderId, now);
         const position = this.position(userId, baseAsset);
         const next = applyFillToPosition(position, { side: input.side, quantity: filled, notional, fee: orderFee }, precision);
         db.run(
@@ -636,6 +644,7 @@ export class DemoLedger {
     this.ensureAccount(userId);
     db.transaction(() => {
       const now = clock.now();
+      this.burnFunds(userId, now);
       for (const table of ['demo_trades', 'demo_orders', 'demo_ledger', 'demo_positions', 'demo_balances', 'demo_equity_snapshots']) {
         db.run(`DELETE FROM ${table} WHERE user_id = ?`, userId);
       }
@@ -643,6 +652,23 @@ export class DemoLedger {
       this.writeInitialBalance(userId, 'RESET', now);
     });
     return this.getAccount(userId);
+  }
+
+  /**
+   * Phase 12: the user's DEMO funds are about to be deleted (reset, account deletion): the system side
+   * takes them back, so the books still balance. Call inside the transaction that deletes the rows.
+   */
+  burnFunds(userId: string, now: number = this.options.clock.now()): void {
+    const { accounting, db } = this.options;
+    if (accounting === undefined) return;
+    const free = new Map<string, Decimal>();
+    for (const row of db.all<{ asset: string; amount: string }>('SELECT asset, amount FROM demo_balances WHERE user_id = ?', userId)) free.set(row.asset, Decimal.parse(row.amount));
+    const locked = new Map<string, Decimal>();
+    for (const row of db.all<{ payload: string; locked: string }>("SELECT payload, locked FROM demo_orders WHERE user_id = ? AND is_open = 1 AND locked != '0'", userId)) {
+      const asset = (JSON.parse(row.payload) as DemoOrder).lockedAsset;
+      if (asset !== null && asset !== undefined) locked.set(asset, (locked.get(asset) ?? Decimal.ZERO).add(Decimal.parse(row.locked)));
+    }
+    accounting.burn(free, locked, now);
   }
 
   // ================================================================ limit orders (Phase 5)
@@ -770,6 +796,7 @@ export class DemoLedger {
         order.open ? 1 : 0,
         order.lockedAmount,
       );
+      this.indexWake(order);
       // The marketable part fills right away, like on an exchange.
       const final = order.open ? (this.fillOpenOrder(userId, order, pair, context, now) ?? order) : order;
       return { order: final, replayed: false, balances: this.balanceViews(userId) };
@@ -822,16 +849,31 @@ export class DemoLedger {
    */
   matchOpenOrders(): number {
     const { db, pairs, clock, logger } = this.options;
-    const symbols = db.all<{ symbol: string }>('SELECT DISTINCT symbol FROM demo_orders WHERE is_open = 1').map((r) => r.symbol);
+    // The configured pairs (an order of a pair that is no longer configured can not be priced anyway).
+    const symbols = pairs.symbols();
     let touched = 0;
     for (const symbol of symbols) {
       const pair = pairs.get(symbol);
       if (pair === undefined) continue;
       const context = pair.getExecutionContext();
       if (!context.ok) continue;
+      // Phase 12: only the orders whose wake level the price has reached (index demo_orders_wake), in
+      // the order they were placed. The margin covers the double rounding of the pre-filter; the exact
+      // decision is made below on decimals, as before.
+      const bid = Number(context.quote.bid.toString());
+      const ask = Number(context.quote.ask.toString());
+      const pick = (side: 'BUY' | 'SELL', dir: 'UP' | 'DOWN') =>
+        `SELECT seq, order_id, user_id, payload FROM demo_orders INDEXED BY demo_orders_wake WHERE is_open = 1 AND symbol = ? AND side = '${side}' AND wake_dir = '${dir}' AND wake_price ${dir === 'DOWN' ? '>=' : '<='} ?`;
       const candidates = db.all<{ order_id: string; user_id: string; payload: string }>(
-        'SELECT order_id, user_id, payload FROM demo_orders WHERE is_open = 1 AND symbol = ? ORDER BY seq ASC',
+        `${pick('BUY', 'DOWN')} UNION ALL ${pick('BUY', 'UP')} UNION ALL ${pick('SELL', 'UP')} UNION ALL ${pick('SELL', 'DOWN')} ORDER BY seq ASC`,
         symbol,
+        ask * (1 - WAKE_MARGIN),
+        symbol,
+        ask * (1 + WAKE_MARGIN),
+        symbol,
+        bid * (1 + WAKE_MARGIN),
+        symbol,
+        bid * (1 - WAKE_MARGIN),
       );
       for (const candidate of candidates) {
         const order = normalizeOrder(JSON.parse(candidate.payload) as DemoOrder);
@@ -925,6 +967,7 @@ export class DemoLedger {
     this.ledgerEntry(userId, 'TRADE', baseAsset, baseDelta, base, order.orderId, now);
     this.ledgerEntry(userId, 'TRADE', quoteAsset, tradeQuote, quoteAfterTrade, order.orderId, now);
     if (fee.isPositive()) this.ledgerEntry(userId, 'FEE', quoteAsset, fee.neg(), quote, order.orderId, now);
+    this.options.accounting?.spread(quoteAsset, plan.spreadCost, order.orderId, now);
     const position = applyFillToPosition(this.position(userId, baseAsset), { side: order.side, quantity: plan.filledQuantity, notional: plan.notional, fee }, precision);
     this.writePosition(userId, baseAsset, position, now);
 
@@ -1030,15 +1073,25 @@ export class DemoLedger {
   }
 
   private saveOrder(userId: string, order: DemoOrder): void {
+    const wake = wakeOf(order);
     this.options.db.run(
-      'UPDATE demo_orders SET status = ?, payload = ?, is_open = ?, locked = ? WHERE user_id = ? AND order_id = ?',
+      'UPDATE demo_orders SET status = ?, payload = ?, is_open = ?, locked = ?, wake_dir = ?, wake_price = ? WHERE user_id = ? AND order_id = ?',
       order.status,
       JSON.stringify(order),
       order.open ? 1 : 0,
       order.lockedAmount,
+      wake?.dir ?? null,
+      wake?.price ?? null,
       userId,
       order.orderId,
     );
+  }
+
+  /** Phase 12: the level that wakes a just-inserted open order (see wakeOf). */
+  private indexWake(order: DemoOrder): void {
+    const wake = wakeOf(order);
+    if (wake === null) return;
+    this.options.db.run('UPDATE demo_orders SET wake_dir = ?, wake_price = ? WHERE order_id = ?', wake.dir, wake.price, order.orderId);
   }
 
   private writePosition(userId: string, asset: string, next: PositionState, now: number): void {
@@ -1124,6 +1177,8 @@ export class DemoLedger {
   }
 
   private ledgerEntry(userId: string, kind: DemoLedgerKind, asset: string, amount: Decimal, balanceAfter: Decimal, orderId: string | null, now: number): void {
+    // Phase 12: the equal and opposite posting on a system account, in the same transaction.
+    this.options.accounting?.mirror(kind, asset, amount, orderId, now);
     this.options.db.run(
       'INSERT INTO demo_ledger (entry_id, user_id, kind, asset, amount, balance_after, order_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       `demo_led_${this.newId()}`,

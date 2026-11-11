@@ -26,6 +26,8 @@ import type { MarketStatsService } from '../market-data/market-stats.ts';
 import type { CandleInterval } from '../contracts/api-types.ts';
 import type { NotificationsService } from '../notifications/notifications-service.ts';
 import type { PortfolioService } from '../portfolio/portfolio-service.ts';
+import type { ReconciliationService } from '../accounting/reconciliation.ts';
+import type { LiquidityAggregator } from '../liquidity/aggregator.ts';
 import { loadIntelligence } from '../market-data/intelligence.ts';
 import { JournalService, parseJournalUpdate } from '../journal/journal-service.ts';
 import { parsePlaceOco, parsePlaceOrder } from './order-request.ts';
@@ -54,7 +56,15 @@ export interface HttpApiOptions {
   readonly marketStats?: MarketStatsService;
   /** Phase 11: the trader's journal. */
   readonly journal?: JournalService;
+  /** Phase 12: reference price venues and the price check; optional for older tests. */
+  readonly liquidity?: LiquidityAggregator;
+  /** Phase 12: reconciliation of the DEMO books (ops only). */
+  readonly reconciliation?: ReconciliationService;
 }
+
+/** Said with every comparison: other venues' prices are never VeltriX liquidity. */
+export const LIQUIDITY_DISCLOSURE =
+  'DEMO-заявки VeltriX исполняет только по стакану Bybit со спредом VeltriX. Цены других бирж показаны для сравнения и контроля качества данных: VeltriX на них не торгует и их ликвидностью не располагает.';
 
 interface Ctx {
   readonly req: IncomingMessage;
@@ -284,6 +294,15 @@ function symbolFilter(url: URL): string | null {
     return { aiAssistant: status.assistant.available, aiSupport: status.support.available, supportTickets: supportStatus.ticketsEnabled, supportEmail: supportStatus.email };
   };
 
+  /** Phase 12: with LIQUIDITY_GUARD=block a new order waits while the execution price disagrees with the other venues. */
+  const priceCheck = (symbol: string | null, userId: string): void => {
+    const pair = symbol ?? hub.defaultPair.symbol;
+    const reason = options.liquidity?.blockReason(pair) ?? null;
+    if (reason === null) return;
+    audit?.record('liquidity.order_blocked', { userId, details: { symbol: pair } });
+    throw new AppError(ErrorCodes.PRICE_CHECK_FAILED, reason, 503, { symbol: pair });
+  };
+
   const routes: Route[] = [
     // ---------------------------------------------------------------- service
     { method: 'GET', pattern: /^\/health$/, auth: false, handler: () => ok({ status: 'ok', serverTime: now() }) },
@@ -308,6 +327,19 @@ function symbolFilter(url: URL): string | null {
         const { candles, marketStats } = options;
         if (candles === undefined || marketStats === undefined) throw new AppError(ErrorCodes.MARKET_DATA_UNAVAILABLE, 'Market statistics are not available on this server', 503);
         return ok(await loadIntelligence(hub.symbols(), { source: config.markets.dataMode === 'simulated' ? 'simulated' : 'bybit', candles: (s) => candles.get(s, '1h'), ticker: (s) => marketStats.ticker(s) }, now()));
+      },
+    },
+    {
+      // Phase 12: where the price comes from. The execution feed first, then the reference venues.
+      method: 'GET',
+      pattern: /^\/v1\/market\/liquidity$/,
+      auth: false,
+      handler: ({ url }) => {
+        const { liquidity } = options;
+        const symbol = url.searchParams.get('symbol');
+        if (symbol !== null && hub.get(symbol) === undefined) throw new AppError(ErrorCodes.INVALID_REQUEST, 'Unknown symbol', 400);
+        const pairs = liquidity === undefined || !liquidity.enabled ? [] : symbol === null ? liquidity.views() : [liquidity.view(symbol)].filter((v) => v !== null);
+        return ok({ enabled: liquidity?.enabled ?? false, pairs, disclosure: LIQUIDITY_DISCLOSURE, serverTime: now() });
       },
     },
     { method: 'GET', pattern: /^\/v1\/market\/status$/, auth: false, handler: ({ url }) => ok(toStatusView(pairParam(url).market.getState(), config.market.staleAfterMs, now())) },
@@ -523,6 +555,7 @@ function symbolFilter(url: URL): string | null {
         const decision = orderLimiter.take(`user:${auth.userId}`);
         if (!decision.allowed) throw new AppError(ErrorCodes.RATE_LIMITED, 'Too many orders, slow down', 429, { retryAfterMs: decision.retryAfterMs });
         const input = parsePlaceOrder(await readJson(req, config.api.bodyLimitBytes));
+        priceCheck(input.symbol, auth.userId);
         const outcome = ledger.placeOrder(auth.userId, input);
         return demoOk(outcome, outcome.replayed ? 200 : 201);
       },
@@ -534,7 +567,9 @@ function symbolFilter(url: URL): string | null {
       handler: async ({ auth, req }) => {
         const decision = orderLimiter.take(`user:${auth.userId}`);
         if (!decision.allowed) throw new AppError(ErrorCodes.RATE_LIMITED, 'Too many orders, slow down', 429, { retryAfterMs: decision.retryAfterMs });
-        const outcome = ledger.placeOcoOrder(auth.userId, parsePlaceOco(await readJson(req, config.api.bodyLimitBytes)));
+        const oco = parsePlaceOco(await readJson(req, config.api.bodyLimitBytes));
+        priceCheck(oco.symbol, auth.userId);
+        const outcome = ledger.placeOcoOrder(auth.userId, oco);
         return demoOk(outcome, outcome.replayed ? 200 : 201);
       },
     },
@@ -873,6 +908,17 @@ function symbolFilter(url: URL): string | null {
       handler: async ({ req, ip }) => {
         requireOps(req, ip);
         return ok(await ai.probe());
+      },
+    },
+    {
+      // Phase 12: a full reconciliation of the DEMO books, on request. Totals only, no personal data.
+      method: 'GET',
+      pattern: /^\/v1\/ops\/reconciliation$/,
+      auth: false,
+      handler: ({ req, ip }) => {
+        requireOps(req, ip);
+        if (options.reconciliation === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
+        return ok(options.reconciliation.run({ users: 'all' }));
       },
     },
     {

@@ -149,6 +149,9 @@ export interface EmailConfig {
 /** Operator access to monitoring (GET /v1/ops/ai). Without a token the endpoint does not exist. */
 export interface OpsConfig {
   readonly token: string | undefined;
+  /** Phase 12: how often the books are reconciled (0 — only on request) and how many users are checked in detail each time. */
+  readonly reconcileIntervalMs: number;
+  readonly reconcileSampleUsers: number;
 }
 
 export interface WsConfig {
@@ -235,6 +238,25 @@ export interface SupportConfig {
   readonly webhookUrl: string | undefined;
 }
 
+/** Phase 12: reference price sources next to the execution feed (see src/liquidity). */
+export type LiquidityVenueId = 'okx' | 'kraken' | 'coinbase';
+export interface LiquidityConfig {
+  /** Empty = the comparison is off. */
+  readonly sources: readonly LiquidityVenueId[];
+  readonly baseUrls: Readonly<Record<LiquidityVenueId, string>>;
+  readonly pollMs: number;
+  readonly timeoutMs: number;
+  /** A venue's price older than this is not used. */
+  readonly staleAfterMs: number;
+  readonly maxBackoffMs: number;
+  /** A larger difference between the execution price and the venues' median is reported. */
+  readonly maxDeviationPercent: Decimal;
+  /** How many live venues make a comparison (one alone could be the wrong one). */
+  readonly minSources: number;
+  /** off — no check; warn — report; block — also refuse new DEMO orders on that pair. */
+  readonly guard: 'off' | 'warn' | 'block';
+}
+
 export interface AppConfig {
   readonly nodeEnv: 'development' | 'test' | 'production';
   readonly host: string;
@@ -260,6 +282,7 @@ export interface AppConfig {
   readonly support: SupportConfig;
   readonly email: EmailConfig;
   readonly ops: OpsConfig;
+  readonly liquidity: LiquidityConfig;
 }
 
 class Reader {
@@ -616,7 +639,7 @@ export function loadConfig(env: Env): AppConfig {
 
   const opsToken = r.optionalStr('OPS_TOKEN');
   if (opsToken !== undefined && !/^[A-Za-z0-9_-]{32,256}$/.test(opsToken)) r.problems.push('OPS_TOKEN must be 32-256 characters: letters, digits, "-" or "_"');
-  const ops: OpsConfig = { token: opsToken };
+  const ops: OpsConfig = { token: opsToken, reconcileIntervalMs: r.int('RECONCILE_INTERVAL_MS', 600_000, 0, 86_400_000), reconcileSampleUsers: r.int('RECONCILE_SAMPLE_USERS', 200, 0, 100_000) };
 
   const port = r.int('PORT', 8080, 0, 65_535);
   const host = r.str('HOST', '127.0.0.1', /^[A-Za-z0-9.:-]{1,253}$/);
@@ -642,8 +665,35 @@ export function loadConfig(env: Env): AppConfig {
     if (remoteBackup.key === undefined || remoteBackup.key.length < 32) r.problems.push('REMOTE_BACKUP_KEY must be a random secret of at least 32 characters (snapshots are encrypted with it; keep a copy, without it they can not be restored)');
     if (databasePath === ':memory:') r.problems.push('REMOTE_BACKUP needs a database file (DATABASE_PATH is :memory:)');
   }
+  // ---- Phase 12: reference price sources (public market data, GET only, no keys)
+  const venueIds = ['okx', 'kraken', 'coinbase'] as const;
+  const liquiditySources: LiquidityVenueId[] = [];
+  // In tests nothing goes to the real venues unless a test points the URLs at a local imitation.
+  for (const item of r.list('LIQUIDITY_SOURCES', nodeEnv === 'test' ? 'off' : 'okx,kraken,coinbase')) {
+    const id = item.toLowerCase();
+    if (id === 'off' || id === 'none') continue;
+    if ((venueIds as readonly string[]).includes(id)) {
+      if (!liquiditySources.includes(id as LiquidityVenueId)) liquiditySources.push(id as LiquidityVenueId);
+    } else r.problems.push(`LIQUIDITY_SOURCES: unknown source "${item}" (known: ${venueIds.join(', ')}; "off" disables the comparison)`);
+  }
+  const venueUrl = (value: string | undefined, fallback: string) => (value ?? fallback).replace(/\/+$/, '');
+  const liquidity: LiquidityConfig = {
+    sources: liquiditySources,
+    baseUrls: {
+      okx: venueUrl(r.url('OKX_REST_URL', 'https://www.okx.com', { httpsOnly: !allowInsecureUpstreams }), 'https://www.okx.com'),
+      kraken: venueUrl(r.url('KRAKEN_REST_URL', 'https://api.kraken.com', { httpsOnly: !allowInsecureUpstreams }), 'https://api.kraken.com'),
+      coinbase: venueUrl(r.url('COINBASE_REST_URL', 'https://api.exchange.coinbase.com', { httpsOnly: !allowInsecureUpstreams }), 'https://api.exchange.coinbase.com'),
+    },
+    pollMs: r.int('LIQUIDITY_POLL_MS', 5_000, 200, 600_000),
+    timeoutMs: r.int('LIQUIDITY_TIMEOUT_MS', 4_000, 100, 60_000),
+    staleAfterMs: r.int('LIQUIDITY_STALE_AFTER_MS', 20_000, 500, 3_600_000),
+    maxBackoffMs: r.int('LIQUIDITY_MAX_BACKOFF_MS', 60_000, 200, 3_600_000),
+    maxDeviationPercent: r.dec('LIQUIDITY_MAX_DEVIATION_PERCENT', '1', '0.01', '50'),
+    minSources: r.int('LIQUIDITY_MIN_SOURCES', 2, 1, 3),
+    guard: r.oneOf('LIQUIDITY_GUARD', 'warn', ['off', 'warn', 'block'] as const),
+  };
   if (r.problems.length > 0) throw new ConfigError(r.problems);
-  return { nodeEnv, host, port, logLevel, trustProxy, databasePath, backup, remoteBackup, market, markets, spread, demo, api, auth, ws, coingecko, alerts, ai, support, email, ops };
+  return { nodeEnv, host, port, logLevel, trustProxy, databasePath, backup, remoteBackup, market, markets, spread, demo, api, auth, ws, coingecko, alerts, ai, support, email, ops, liquidity };
 }
 
 function toNumber(value: Decimal | undefined): number | null {
@@ -674,6 +724,7 @@ export function toSafeSummary(config: AppConfig): Record<string, unknown> {
     aiCostTracked: config.ai.priceInputPerMTok !== null && config.ai.priceOutputPerMTok !== null,
     aiDailyCostLimitUsd: config.ai.dailyCostLimitUsd,
     opsEndpoint: config.ops.token !== undefined,
+    liquiditySources: config.liquidity.sources.length > 0 ? `${config.liquidity.sources.join(', ')} (reference only, guard ${config.liquidity.guard})` : 'off',
     trustProxy: config.trustProxy,
     corsAllowedOrigins: config.api.corsAllowedOrigins,
     wsAllowedOrigins: config.ws.allowedOrigins,

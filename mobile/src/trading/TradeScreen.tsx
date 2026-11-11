@@ -15,6 +15,7 @@ import { STATUS_LABEL } from './orderLabels';
 import { MarketStatsRow } from './MarketStatsRow';
 import { OpenOrdersCard } from './OpenOrdersCard';
 import { DepthPanel, TerminalBook } from './OrderBookScreen';
+import { PriceSources } from './PriceSources';
 import { useLayout } from '../ui/layout';
 import { InlineField, Numpad } from '../ui/OrderInputs';
 import { applyKey } from '../ui/numpadModel';
@@ -445,7 +446,7 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
       </View>
       {panelsOpen ? (
         <View style={styles.panelChips} accessibilityLabel="Панели терминала">
-          {(['book', 'depth', 'orders', 'account', 'formLeft'] as const).map((key) => (
+          {(['book', 'depth', 'sources', 'orders', 'account', 'formLeft'] as const).map((key) => (
             <Chip key={key} label={PANEL_LABEL[key]} selected={panels[key]} onPress={() => changePanels(togglePanel(panels, key))} accessibilityLabel={key === 'formLeft' ? `Форма заявки слева: ${panels[key] ? 'включено' : 'выключено'}` : `${PANEL_LABEL[key]}: ${panels[key] ? 'показано, нажмите чтобы скрыть' : 'скрыто, нажмите чтобы показать'}`} />
           ))}
           {!isDefault(panels) ? <Chip label="Сбросить" onPress={() => changePanels(DEFAULT_PANELS)} accessibilityLabel="Вернуть панели по умолчанию" /> : null}
@@ -740,6 +741,11 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
             {panels.depth && symbol !== null ? (
               <Panel>
                 <DepthPanel symbol={symbol} />
+              </Panel>
+            ) : null}
+            {panels.sources && symbol !== null ? (
+              <Panel>
+                <PriceSources symbol={symbol} />
               </Panel>
             ) : null}
             {wide ? null : book}

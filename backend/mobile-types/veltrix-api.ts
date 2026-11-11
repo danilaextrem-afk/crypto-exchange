@@ -87,6 +87,8 @@ export type ApiErrorCode =
   | 'RATE_LIMITED'
   | 'IDEMPOTENCY_CONFLICT'
   | 'MARKET_DATA_UNAVAILABLE'
+  /** Phase 12: the execution price disagrees with the reference venues; new orders on the pair wait (503). */
+  | 'PRICE_CHECK_FAILED'
   | 'QUOTE_UNAVAILABLE'
   | 'EMAIL_NOT_VERIFIED'
   | 'VERIFICATION_CODE_INVALID'
@@ -998,4 +1000,59 @@ export interface MarketIntelligence {
   priceBasis: 'exchange';
   pairs: PairIntelligence[];
   generatedAt: number;
+}
+
+// ---------------------------------------------------------------- Phase 12: price sources
+
+/** live — fresh; stale — the last price is old; down — requests fail; connecting — no answer yet; unsupported — the venue does not list the pair. */
+export type LiquiditySourceStatus = 'live' | 'stale' | 'down' | 'connecting' | 'unsupported';
+/** ok — the execution price agrees with the venues; deviation — it differs by more than the limit; insufficient — not enough live venues to compare. */
+export type LiquidityQuality = 'ok' | 'deviation' | 'insufficient';
+
+export interface LiquiditySourceView {
+  /** "execution" for the feed VeltriX fills DEMO orders on; a venue id otherwise. */
+  readonly id: string;
+  readonly name: string;
+  /** Only the execution source is used for orders. Reference venues are shown for comparison. */
+  readonly role: 'execution' | 'reference';
+  /** The pair as that venue names it. */
+  readonly venueSymbol: string | null;
+  readonly status: LiquiditySourceStatus;
+  /** Raw prices of that venue (no VeltriX spread). */
+  readonly bid: string | null;
+  readonly ask: string | null;
+  readonly mid: string | null;
+  /** (this venue's mid − execution mid) / execution mid × 100; null for the execution row or without live data. */
+  readonly deviationPercent: string | null;
+  readonly ageMs: number | null;
+  /** Reference: smoothed request time. Execution: delay between the exchange's clock and arrival. */
+  readonly latencyMs: number | null;
+  /** Requests failed in a row (execution: reconnects of the stream). */
+  readonly failures: number;
+  readonly lastError: string | null;
+}
+
+export interface LiquidityView {
+  readonly symbol: string;
+  readonly baseAsset: string;
+  readonly quoteAsset: string;
+  /** The execution source first, then the reference venues. */
+  readonly sources: readonly LiquiditySourceView[];
+  /** Median of the live reference venues' mid prices and how many took part. */
+  readonly consensus: { readonly mid: string | null; readonly sources: number };
+  /** (execution mid − consensus) / consensus × 100. */
+  readonly executionDeviationPercent: string | null;
+  readonly quality: LiquidityQuality;
+  readonly maxDeviationPercent: string;
+  readonly guard: 'off' | 'warn' | 'block';
+  readonly updatedAt: number;
+}
+
+export interface LiquidityOverview {
+  /** false — the comparison is switched off on this server. */
+  readonly enabled: boolean;
+  readonly pairs: readonly LiquidityView[];
+  /** Always the same statement: where orders are filled and what the other prices are for. */
+  readonly disclosure: string;
+  readonly serverTime: number;
 }

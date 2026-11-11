@@ -9,6 +9,7 @@
  * `onSessionExpired`, so the app returns to the sign-in screen instead of failing silently.
  */
 import type {
+  LiquidityOverview,
   AiConversation,
   JournalEntry,
   JournalStats,
@@ -126,6 +127,7 @@ const MESSAGES: Partial<Record<ClientErrorCode, string>> = {
   NOT_CONFIGURED: 'Адрес сервера VeltriX не задан (EXPO_PUBLIC_VELTRIX_API_URL).',
   RATE_LIMITED: 'Слишком много запросов. Подождите немного.',
   MARKET_DATA_UNAVAILABLE: 'Рыночные данные сейчас недоступны — заявка не принята.',
+  PRICE_CHECK_FAILED: 'Цена пары расходится с другими биржами больше допустимого — заявки по паре приостановлены до восстановления.',
   QUOTE_UNAVAILABLE: 'Котировка сейчас недоступна.',
   UPSTREAM_UNAVAILABLE: 'Источник рыночных данных временно недоступен.',
   UNAUTHORIZED: 'Сеанс завершён. Войдите снова.',
@@ -326,6 +328,11 @@ export class VeltrixApi {
   /** Phase 11: volatility, ranges and anomalies of the VeltriX pairs. */
   marketIntelligence(): Promise<MarketIntelligence> {
     return this.call<MarketIntelligence>('GET', '/v1/market/intelligence', { auth: false });
+  }
+
+  /** Phase 12: the execution feed and the reference venues of one pair. */
+  marketLiquidity(symbol: string): Promise<LiquidityOverview> {
+    return this.call<LiquidityOverview>('GET', `/v1/market/liquidity?symbol=${encodeURIComponent(symbol)}`, { auth: false });
   }
 
   /** Open DEMO limit orders, oldest first (Phase 5). */

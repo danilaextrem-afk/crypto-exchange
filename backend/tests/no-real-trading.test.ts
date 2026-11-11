@@ -33,7 +33,11 @@ const FORBIDDEN: Array<[RegExp, string, readonly string[]]> = [
   [/from 'node:https'|import\s+(\*\s+as\s+)?\w+\s+from\s+'node:http'/, 'node:http(s) client module import', []],
   [/import\s*\{[^}]*\b(request|get)\b[^}]*\}\s*from\s*'node:https?'/, 'node:http client import', []],
   [/\bnet\.(connect|createConnection)\(|from 'node:net'.*\b(connect|createConnection)\b/, 'raw outgoing socket', []],
-  [/withdraw|transfer\s*\(|wallet-balance/i, 'funds movement', []],
+  // Phase 12: src/funding holds the SANDBOX rules of deposit/withdrawal processing. Allowed only there;
+  // tests/phase12-funding.test.ts proves it has no network code and that nothing in the app imports it.
+  [/withdraw|transfer\s*\(|wallet-balance/i, 'funds movement', ['funding/chain-adapter.ts', 'funding/processing.ts', 'funding/sandbox-chain.ts']],
+  // Phase 12: the reference venues (OKX, Kraken, Coinbase) are read through their PUBLIC tickers only.
+  [/OK-ACCESS-|CB-ACCESS-|API-Sign\b|\/api\/v5\/(trade|account|asset|users)\b|\/0\/private\/|\/(orders|accounts|fills)\b.*coinbase/i, 'reference venue private endpoint or key header', []],
 ];
 
 describe('No real trading is possible', () => {

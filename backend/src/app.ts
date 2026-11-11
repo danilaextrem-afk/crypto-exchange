@@ -37,6 +37,10 @@ import type { WebSocketFactory } from './market-data/bybit-feed.ts';
 import { CoinGeckoGateway } from './market-data/coingecko-gateway.ts';
 import { MarketHub } from './market-data/market-hub.ts';
 import { NotificationsService } from './notifications/notifications-service.ts';
+import { ReconciliationService } from './accounting/reconciliation.ts';
+import { SystemLedger } from './accounting/system-ledger.ts';
+import { LiquidityAggregator } from './liquidity/aggregator.ts';
+import { VENUES } from './liquidity/venues.ts';
 import { loadIntelligence, pairIntelligence } from './market-data/intelligence.ts';
 import { MarketMoveWatcher } from './market-data/market-move-watcher.ts';
 import { JournalService } from './journal/journal-service.ts';
@@ -72,6 +76,10 @@ export interface App {
   readonly watchlist: WatchlistService;
   readonly support: SupportService;
   readonly wsApi: WsApiServer;
+  /** Phase 12: reference price venues and the price check. */
+  readonly liquidity: LiquidityAggregator;
+  /** Phase 12: the check that the DEMO books balance. */
+  readonly reconciliation: ReconciliationService;
   /** Off-site snapshots (REMOTE_BACKUP=github), or null when off. */
   readonly remoteBackup: RemoteBackup | null;
   /** Starts market feeds, background jobs and the HTTP/WebSocket server. Resolves with the bound port. */
@@ -91,6 +99,8 @@ export function outboundRules(config: AppConfig): OutboundRule[] {
     const hook = new URL(config.support.webhookUrl);
     rules.push({ origin: hook.origin, methods: ['POST'], pathPrefixes: [hook.pathname] });
   }
+  // Phase 12: reference price venues — GET on their public market data only, no keys.
+  for (const id of config.liquidity.sources) rules.push({ origin: new URL(config.liquidity.baseUrls[id]).origin, methods: ['GET'], pathPrefixes: [VENUES[id].pathPrefix] });
   rules.push(...remoteBackupRules(config.remoteBackup));
   if (config.email.provider === 'resend') rules.push({ origin: new URL(RESEND_URL).origin, methods: ['POST'], pathPrefixes: [new URL(RESEND_URL).pathname] });
   if (config.email.provider === 'webhook' && config.email.webhookUrl !== undefined) {
@@ -134,6 +144,30 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
   const notifications = new NotificationsService({ db, clock, ...ids });
   const secrets = new ServerSecrets(db);
   const audit = new AuditLog({ db, clock, secrets });
+  // Phase 12: reference venues next to the execution feed (comparison and quality control only).
+  const liquidity = new LiquidityAggregator({
+    config: config.liquidity,
+    pairs: hub.pairs.map((p) => ({ config: p.config, market: p.market })),
+    http,
+    clock,
+    logger: logger.child({ component: 'liquidity' }),
+    executionName: config.markets.dataMode === 'simulated' ? 'Имитация Bybit' : 'Bybit',
+  });
+  // Phase 12: the system side of every posting, and the check that the books balance.
+  const accounting = new SystemLedger({ db, clock, logger: logger.child({ component: 'accounting' }) });
+  let lastBooksOk = true;
+  const reconciliation = new ReconciliationService({
+    db,
+    system: accounting,
+    clock,
+    logger: logger.child({ component: 'reconciliation' }),
+    onReport: (report) => {
+      // One audit row when the books stop balancing (not one per run while they stay broken).
+      if (!report.ok && lastBooksOk) audit.record('accounting.mismatch', { details: { assets: report.assets.filter((a) => !a.ok).length, users: report.users.mismatched, system: report.systemMismatches.length } });
+      lastBooksOk = report.ok;
+    },
+  });
+  liquidity.onQuality.subscribe((change) => audit.record('liquidity.quality', { details: { symbol: change.symbol, from: change.from, to: change.to, deviation: change.deviationPercent } }));
   const accountsLog = logger.child({ component: 'accounts' });
   const accounts = new AccountsService({
     db,
@@ -143,7 +177,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
     ...ids,
     security: { email: config.email, sender: createEmailSender(config.email, http, accountsLog), secrets, audit },
   });
-  const ledger = new DemoLedger({ db, config: config.demo, quoteAsset: config.markets.quoteAsset, pairs: hub, clock, logger: logger.child({ component: 'demo-trading' }), ...ids });
+  const ledger = new DemoLedger({ db, config: config.demo, quoteAsset: config.markets.quoteAsset, pairs: hub, clock, logger: logger.child({ component: 'demo-trading' }), accounting, ...ids });
   const marks = {
     quoteFor: (asset: string) => {
       const pair = hub.pairs.find((p) => p.config.baseAsset === asset);
@@ -193,6 +227,8 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
   const support = new SupportService({ db, config: config.support, http, clock, logger: logger.child({ component: 'support' }), ...ids });
 
   accounts.setHooks({
+    // Phase 12: a deleted account returns its DEMO funds to the system side, so the books still balance.
+    onBeforeDelete: (userId) => ledger.burnFunds(userId),
     onUserCreated: (userId) => {
       ledger.ensureAccount(userId);
       notifications.create(userId, {
@@ -287,7 +323,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
   });
 
   const httpLog = logger.child({ component: 'http-api' });
-  const api = createHttpHandler({ config, clock, logger: httpLog, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist, candles, marketStats, journal });
+  const api = createHttpHandler({ config, clock, logger: httpLog, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist, candles, marketStats, journal, liquidity, reconciliation });
   // Phase 6: the website is served by the same server (one origin for site, API and WebSocket).
   const site = config.api.webDistDir === '' ? null : new StaticSite(config.api.webDistDir);
   const server = createServer(
@@ -356,6 +392,8 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
     watchlist,
     wsApi,
     remoteBackup,
+    liquidity,
+    reconciliation,
     async start() {
       if (started) throw new Error('App already started');
       started = true;
@@ -363,6 +401,9 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
       wsApi.start();
       alertMonitor.start();
       marketMoves.start();
+      liquidity.start();
+      accounting.ensureOpening();
+      if (config.ops.reconcileIntervalMs > 0) reconciliation.start(config.ops.reconcileIntervalMs, config.ops.reconcileSampleUsers);
       support.start();
       ai.start();
       audit.purge();
@@ -423,6 +464,8 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
       if (remoteTimer !== null) clock.clearInterval(remoteTimer);
       alertMonitor.stop();
       marketMoves.stop();
+      liquidity.stop();
+      reconciliation.stop();
       wsApi.stop();
       hub.stop();
       await new Promise<void>((resolve) => {
