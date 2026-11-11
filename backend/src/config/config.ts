@@ -107,6 +107,8 @@ export interface ApiConfig {
   readonly corsAllowedOrigins: readonly string[];
   /** Phase 6: folder with the website build (expo export -p web); empty = the server serves no site. */
   readonly webDistDir: string;
+  /** Phase 10: Strict-Transport-Security max-age in seconds; 0 = the header is not sent. */
+  readonly hstsMaxAgeSeconds: number;
 }
 
 export interface AuthConfig {
@@ -120,10 +122,28 @@ export interface AuthConfig {
   readonly webCookieSecure: boolean;
   /** Register/login attempts per IP. */
   readonly rateLimit: { readonly capacity: number; readonly perMinute: number };
+  /** Failed logins in a row for one e-mail FROM ONE ADDRESS before that pair is locked (Phase 10). */
   readonly maxLoginFailures: number;
   readonly lockoutMs: number;
   /** New accounts per IP address in 24 h (sliding). Generous: mobile carriers share addresses. */
   readonly registrationsPerIpPerDay: number;
+  /**
+   * Phase 10. Hard limit on a session's age: a sliding session never lives longer than this, even if
+   * it is used every day. Optional so that older code and tests keep working; default 90 days.
+   */
+  readonly sessionMaxAgeMs?: number;
+  /**
+   * Phase 10. Failed logins for one e-mail from ANY addresses before the e-mail is locked for everybody.
+   * Much higher than `maxLoginFailures`, so one attacker can not lock somebody else's account.
+   * Default 10 x maxLoginFailures.
+   */
+  readonly maxLoginFailuresPerEmail?: number;
+  /**
+   * Phase 10. Secret kept OUTSIDE the database (SERVER_SECRET). It keys the hashes of IP addresses and
+   * e-mail codes. Without it a key stored in the database itself is used, and a copy of the database
+   * then contains everything needed to undo those hashes.
+   */
+  readonly serverSecret?: string | undefined;
 }
 
 export type EmailProviderName = 'none' | 'log' | 'outbox' | 'resend' | 'webhook';
@@ -146,12 +166,17 @@ export interface EmailConfig {
   readonly maxAttempts: number;
 }
 
-/** Operator access to monitoring (GET /v1/ops/ai). Without a token the endpoint does not exist. */
+/**
+ * Operator access to monitoring (/v1/ops/*). Without any token the endpoints do not exist.
+ * `token` may do everything (including the paid AI probe); `readOnlyToken` (Phase 10) may only read:
+ * dashboards and alerting get that one, so a leaked monitoring token can not spend money.
+ */
 export interface OpsConfig {
   readonly token: string | undefined;
   /** Phase 12: how often the books are reconciled (0 — only on request) and how many users are checked in detail each time. */
   readonly reconcileIntervalMs: number;
   readonly reconcileSampleUsers: number;
+  readonly readOnlyToken?: string | undefined;
 }
 
 export interface WsConfig {
@@ -263,6 +288,12 @@ export interface AppConfig {
   readonly port: number;
   readonly logLevel: LogLevel;
   readonly trustProxy: boolean;
+  /**
+   * Phase 10 (TRUST_PROXY_HOPS). How many trusted proxies sit in front of the server. 0 = legacy: the
+   * LEFTMOST X-Forwarded-For entry is used, which a client can forge. N >= 1: the entry N places from
+   * the right (the one your own proxy wrote). Optional so that older code and tests keep working.
+   */
+  readonly trustProxyHops?: number;
   readonly databasePath: string;
   /** Phase 6: automatic verified database backups (intervalHours 0 = off). */
   readonly backup: { readonly intervalHours: number; readonly dir: string; readonly keep: number };
@@ -283,6 +314,27 @@ export interface AppConfig {
   readonly email: EmailConfig;
   readonly ops: OpsConfig;
   readonly liquidity: LiquidityConfig;
+  /** Phase 10: notices about outages and suspicious traffic (optional for older code and tests). */
+  readonly incidents?: IncidentConfig;
+  readonly securityMonitor?: SecurityMonitorConfig;
+}
+
+/** Phase 10: where outage notices go. Without a webhook they are only logged. */
+export interface IncidentConfig {
+  readonly webhookUrl: string | undefined;
+  /** The same kind of notice is not repeated more often than this, ms. */
+  readonly cooldownMs: number;
+  /** Market data that stays not-live this long is an incident, ms. */
+  readonly marketDownAfterMs: number;
+  /** This many server errors (5xx) within one minute is an incident. */
+  readonly errorBurstPerMin: number;
+}
+
+/** Phase 10: thresholds of the suspicious-traffic monitor (per address, per minute). */
+export interface SecurityMonitorConfig {
+  readonly notFoundPerMin: number;
+  readonly unauthorizedPerMin: number;
+  readonly rateLimitedPerMin: number;
 }
 
 class Reader {
@@ -516,18 +568,29 @@ export function loadConfig(env: Env): AppConfig {
     orderRateLimit: { capacity: r.int('ORDER_RATE_LIMIT_BURST', 10, 1, 1_000), refillPerSec: r.int('ORDER_RATE_LIMIT_PER_SEC', 2, 1, 1_000) },
     corsAllowedOrigins,
     webDistDir: r.str('WEB_DIST_DIR', ''),
+    // 180 days in production (browsers ignore the header on plain http, so it is harmless behind a proxy).
+    hstsMaxAgeSeconds: r.int('HSTS_MAX_AGE_SECONDS', production ? 15_552_000 : 0, 0, 63_072_000),
   };
   const scryptCost = r.int('PASSWORD_SCRYPT_COST', 15, 10, 20);
   if (production && scryptCost < 15) r.problems.push('PASSWORD_SCRYPT_COST must be at least 15 when NODE_ENV=production');
   if (production && !r.bool('WEB_COOKIE_SECURE', true)) r.problems.push('WEB_COOKIE_SECURE=false is for http development only, not for NODE_ENV=production');
+  const sessionTtlMs = r.int('SESSION_TTL_DAYS', 30, 1, 365) * 86_400_000;
+  const sessionMaxAgeMs = r.int('SESSION_MAX_AGE_DAYS', 90, 1, 3_650) * 86_400_000;
+  if (sessionMaxAgeMs < sessionTtlMs) r.problems.push('SESSION_MAX_AGE_DAYS must not be smaller than SESSION_TTL_DAYS');
+  const maxLoginFailures = r.int('LOGIN_MAX_FAILURES', 5, 1, 100);
+  const serverSecret = r.optionalStr('SERVER_SECRET');
+  if (serverSecret !== undefined && !/^[^\s]{32,256}$/.test(serverSecret)) r.problems.push('SERVER_SECRET must be 32-256 characters without spaces (for example: openssl rand -base64 48)');
   const auth: AuthConfig = {
     scryptCost,
-    sessionTtlMs: r.int('SESSION_TTL_DAYS', 30, 1, 365) * 86_400_000,
+    sessionTtlMs,
+    sessionMaxAgeMs,
     webCookieSecure: r.bool('WEB_COOKIE_SECURE', true),
     rateLimit: { capacity: r.int('AUTH_RATE_LIMIT_BURST', 10, 1, 10_000), perMinute: r.int('AUTH_RATE_LIMIT_PER_MIN', 10, 1, 10_000) },
-    maxLoginFailures: r.int('LOGIN_MAX_FAILURES', 5, 1, 100),
+    maxLoginFailures,
+    maxLoginFailuresPerEmail: r.int('LOGIN_MAX_FAILURES_PER_EMAIL', maxLoginFailures * 10, 1, 10_000),
     lockoutMs: r.int('LOGIN_LOCKOUT_MS', 900_000, 1_000, 86_400_000),
     registrationsPerIpPerDay: r.int('REGISTRATIONS_PER_IP_PER_DAY', 20, 1, 100_000),
+    serverSecret,
   };
 
   // ---- WebSocket API
@@ -639,12 +702,38 @@ export function loadConfig(env: Env): AppConfig {
 
   const opsToken = r.optionalStr('OPS_TOKEN');
   if (opsToken !== undefined && !/^[A-Za-z0-9_-]{32,256}$/.test(opsToken)) r.problems.push('OPS_TOKEN must be 32-256 characters: letters, digits, "-" or "_"');
-  const ops: OpsConfig = { token: opsToken, reconcileIntervalMs: r.int('RECONCILE_INTERVAL_MS', 600_000, 0, 86_400_000), reconcileSampleUsers: r.int('RECONCILE_SAMPLE_USERS', 200, 0, 100_000) };
+  const opsReadOnlyToken = r.optionalStr('OPS_READONLY_TOKEN');
+  if (opsReadOnlyToken !== undefined && !/^[A-Za-z0-9_-]{32,256}$/.test(opsReadOnlyToken)) r.problems.push('OPS_READONLY_TOKEN must be 32-256 characters: letters, digits, "-" or "_"');
+  if (opsReadOnlyToken !== undefined && opsReadOnlyToken === opsToken) r.problems.push('OPS_READONLY_TOKEN must differ from OPS_TOKEN (otherwise it is not read-only)');
+  const ops: OpsConfig = { token: opsToken, readOnlyToken: opsReadOnlyToken, reconcileIntervalMs: r.int('RECONCILE_INTERVAL_MS', 600_000, 0, 86_400_000), reconcileSampleUsers: r.int('RECONCILE_SAMPLE_USERS', 200, 0, 100_000) };
 
   const port = r.int('PORT', 8080, 0, 65_535);
   const host = r.str('HOST', '127.0.0.1', /^[A-Za-z0-9.:-]{1,253}$/);
   const logLevel = r.oneOf('LOG_LEVEL', 'info', ['debug', 'info', 'warn', 'error', 'silent'] as const);
   const trustProxy = r.bool('TRUST_PROXY', false);
+  const trustProxyHops = r.int('TRUST_PROXY_HOPS', 0, 0, 10);
+  if (trustProxyHops > 0 && !trustProxy) r.problems.push('TRUST_PROXY_HOPS needs TRUST_PROXY=true');
+  const incidentWebhook = r.optionalStr('INCIDENT_WEBHOOK_URL');
+  if (incidentWebhook !== undefined) {
+    let parsed: URL | null = null;
+    try {
+      parsed = new URL(incidentWebhook);
+    } catch {
+      parsed = null;
+    }
+    if (parsed === null || parsed.protocol !== 'https:' || parsed.username !== '' || parsed.password !== '') r.problems.push('INCIDENT_WEBHOOK_URL must be an https URL without credentials in it');
+  }
+  const incidents: IncidentConfig = {
+    webhookUrl: incidentWebhook,
+    cooldownMs: r.int('INCIDENT_COOLDOWN_MIN', 30, 1, 1_440) * 60_000,
+    marketDownAfterMs: r.int('INCIDENT_MARKET_DOWN_SEC', 120, 10, 86_400) * 1_000,
+    errorBurstPerMin: r.int('INCIDENT_ERRORS_PER_MIN', 20, 1, 100_000),
+  };
+  const securityMonitor: SecurityMonitorConfig = {
+    notFoundPerMin: r.int('SUSPICIOUS_404_PER_MIN', 30, 5, 100_000),
+    unauthorizedPerMin: r.int('SUSPICIOUS_401_PER_MIN', 30, 5, 100_000),
+    rateLimitedPerMin: r.int('SUSPICIOUS_429_PER_MIN', 60, 5, 100_000),
+  };
   const databasePath = r.str('DATABASE_PATH', './data/veltrix.db', /^(:memory:|[^\0]{1,1024})$/);
   if (production && databasePath === ':memory:') r.problems.push('DATABASE_PATH=:memory: is not allowed when NODE_ENV=production');
 
@@ -693,7 +782,7 @@ export function loadConfig(env: Env): AppConfig {
     guard: r.oneOf('LIQUIDITY_GUARD', 'warn', ['off', 'warn', 'block'] as const),
   };
   if (r.problems.length > 0) throw new ConfigError(r.problems);
-  return { nodeEnv, host, port, logLevel, trustProxy, databasePath, backup, remoteBackup, market, markets, spread, demo, api, auth, ws, coingecko, alerts, ai, support, email, ops, liquidity };
+  return { nodeEnv, host, port, logLevel, trustProxy, trustProxyHops, databasePath, backup, remoteBackup, market, markets, spread, demo, api, auth, ws, coingecko, alerts, ai, support, email, ops, incidents, securityMonitor, liquidity };
 }
 
 function toNumber(value: Decimal | undefined): number | null {
@@ -725,7 +814,13 @@ export function toSafeSummary(config: AppConfig): Record<string, unknown> {
     aiDailyCostLimitUsd: config.ai.dailyCostLimitUsd,
     opsEndpoint: config.ops.token !== undefined,
     liquiditySources: config.liquidity.sources.length > 0 ? `${config.liquidity.sources.join(', ')} (reference only, guard ${config.liquidity.guard})` : 'off',
+    opsReadOnlyEndpoint: config.ops.readOnlyToken !== undefined,
+    serverSecretConfigured: config.auth.serverSecret !== undefined,
+    hstsMaxAgeSeconds: config.api.hstsMaxAgeSeconds,
+    sessionMaxAgeDays: Math.round((config.auth.sessionMaxAgeMs ?? 0) / 86_400_000),
     trustProxy: config.trustProxy,
+    trustProxyHops: config.trustProxyHops ?? 0,
+    incidentWebhookConfigured: config.incidents?.webhookUrl !== undefined,
     corsAllowedOrigins: config.api.corsAllowedOrigins,
     wsAllowedOrigins: config.ws.allowedOrigins,
   };

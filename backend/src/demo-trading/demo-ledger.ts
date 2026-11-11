@@ -137,6 +137,15 @@ const D = (text: string): Decimal => Decimal.parse(text);
 /** Relative margin of the wake pre-filter (doubles); the exact comparison on decimals follows it. */
 const WAKE_MARGIN = 1e-9;
 
+/**
+ * Phase 12: the open orders of one pair whose wake level the price has reached — four range searches on
+ * demo_orders_wake, in placement order. A crossing DOWN wakes when the level is at or above the price,
+ * UP when it is at or below. Constant text; every value is bound (no SQL built from strings).
+ */
+const WAKE_DOWN = 'SELECT seq, order_id, user_id, payload FROM demo_orders INDEXED BY demo_orders_wake WHERE is_open = 1 AND symbol = ? AND side = ? AND wake_dir = ? AND wake_price >= ?';
+const WAKE_UP = 'SELECT seq, order_id, user_id, payload FROM demo_orders INDEXED BY demo_orders_wake WHERE is_open = 1 AND symbol = ? AND side = ? AND wake_dir = ? AND wake_price <= ?';
+export const WAKE_QUERY = `${WAKE_DOWN} UNION ALL ${WAKE_UP} UNION ALL ${WAKE_UP} UNION ALL ${WAKE_DOWN} ORDER BY seq ASC`;
+
 export class DemoLedger {
   private readonly options: Options;
   private readonly newId: () => string;
@@ -371,7 +380,12 @@ export class DemoLedger {
     }
     const stopType: Conditional = input.stopLimitPrice === null ? 'STOP_MARKET' : 'STOP_LIMIT';
     const fingerprint = `${pair.config.symbol}|${input.side}|${input.quantity.toString()}|OCO|${input.limitPrice.toString()}|${input.stopPrice.toString()}|${input.stopLimitPrice?.toString() ?? ''}|${stopType === 'STOP_MARKET' ? slippage.toString() : ''}`;
-    const legs = (groupId: string) => db.all<{ payload: string }>('SELECT payload FROM demo_orders WHERE user_id = ? AND client_order_id IN (?, ?) ORDER BY seq', userId, `${input.clientOrderId}`, `${input.clientOrderId}-stop`).map((r) => normalizeOrder(JSON.parse(r.payload) as DemoOrder)).filter((o) => o.ocoGroupId === groupId || groupId === '');
+    const stopLegId = `${input.clientOrderId}-stop`;
+    const legs = (groupId: string) =>
+      db
+        .all<{ payload: string }>('SELECT payload FROM demo_orders WHERE user_id = ? AND client_order_id IN (?, ?) ORDER BY seq', userId, input.clientOrderId, stopLegId)
+        .map((r) => normalizeOrder(JSON.parse(r.payload) as DemoOrder))
+        .filter((o) => o.ocoGroupId === groupId || groupId === '');
     return db.transaction(() => {
       const known = this.replay(userId, input.clientOrderId, fingerprint);
       if (known !== null) {
@@ -862,18 +876,12 @@ export class DemoLedger {
       // decision is made below on decimals, as before.
       const bid = Number(context.quote.bid.toString());
       const ask = Number(context.quote.ask.toString());
-      const pick = (side: 'BUY' | 'SELL', dir: 'UP' | 'DOWN') =>
-        `SELECT seq, order_id, user_id, payload FROM demo_orders INDEXED BY demo_orders_wake WHERE is_open = 1 AND symbol = ? AND side = '${side}' AND wake_dir = '${dir}' AND wake_price ${dir === 'DOWN' ? '>=' : '<='} ?`;
       const candidates = db.all<{ order_id: string; user_id: string; payload: string }>(
-        `${pick('BUY', 'DOWN')} UNION ALL ${pick('BUY', 'UP')} UNION ALL ${pick('SELL', 'UP')} UNION ALL ${pick('SELL', 'DOWN')} ORDER BY seq ASC`,
-        symbol,
-        ask * (1 - WAKE_MARGIN),
-        symbol,
-        ask * (1 + WAKE_MARGIN),
-        symbol,
-        bid * (1 + WAKE_MARGIN),
-        symbol,
-        bid * (1 - WAKE_MARGIN),
+        WAKE_QUERY,
+        symbol, 'BUY', 'DOWN', ask * (1 - WAKE_MARGIN),
+        symbol, 'BUY', 'UP', ask * (1 + WAKE_MARGIN),
+        symbol, 'SELL', 'UP', bid * (1 + WAKE_MARGIN),
+        symbol, 'SELL', 'DOWN', bid * (1 - WAKE_MARGIN),
       );
       for (const candidate of candidates) {
         const order = normalizeOrder(JSON.parse(candidate.payload) as DemoOrder);

@@ -140,13 +140,17 @@ export class AlertsService {
     const current = this.require(userId, id);
     if (patch.targetPrice !== undefined && !patch.targetPrice.isPositive()) throw new AppError(ErrorCodes.INVALID_REQUEST, 'targetPrice must be greater than 0', 400);
     const ruleChanged = patch.condition !== undefined || patch.targetPrice !== undefined;
+    // A changed rule is no longer «N % from the price then»: the percent and its base are forgotten.
+    // CASE keeps the statement constant; the flag is a bound value like the others.
     this.db.run(
-      `UPDATE price_alerts SET enabled = ?, condition = ?, target_price = ?, status = ?, updated_at = ?${ruleChanged ? ', change_percent = NULL, base_price = NULL' : ''} WHERE id = ? AND user_id = ?`,
+      'UPDATE price_alerts SET enabled = ?, condition = ?, target_price = ?, status = ?, updated_at = ?, change_percent = CASE WHEN ? THEN NULL ELSE change_percent END, base_price = CASE WHEN ? THEN NULL ELSE base_price END WHERE id = ? AND user_id = ?',
       (patch.enabled ?? current.enabled) ? 1 : 0,
       patch.condition ?? current.condition,
       (patch.targetPrice ?? Decimal.parse(current.targetPrice)).toString(),
       ruleChanged ? 'waiting' : current.status,
       this.clock.now(),
+      ruleChanged ? 1 : 0,
+      ruleChanged ? 1 : 0,
       id,
       userId,
     );

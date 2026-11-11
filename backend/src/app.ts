@@ -1,5 +1,7 @@
 import { buildAssistantContext, topicsOf } from './ai/assistant-context.ts';
 import type { AssistantRequestContext } from './ai/assistant-context.ts';
+import { statSync } from 'node:fs';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
@@ -9,6 +11,12 @@ import { createAiProvider } from './ai/provider.ts';
 import { createEmailSender, RESEND_URL } from './accounts/email-sender.ts';
 import { AuditLog } from './security/audit-log.ts';
 import { ServerSecrets } from './security/server-secrets.ts';
+import { SecurityMonitor } from './security/security-monitor.ts';
+import { HealthWatcher } from './ops/health-watcher.ts';
+import { checkIntegrity } from './ops/integrity.ts';
+import { IncidentNotifier } from './ops/incidents.ts';
+import { Metrics } from './ops/metrics.ts';
+import type { MetricSample } from './ops/metrics.ts';
 import { WatchlistService } from './watchlist/watchlist-service.ts';
 import { CandleService } from './market-data/candles.ts';
 import { StaticSite } from './api/static-site.ts';
@@ -73,6 +81,12 @@ export interface App {
   readonly gateway: CoinGeckoGateway;
   readonly ai: AiService;
   readonly audit: AuditLog;
+  /** Phase 10: request counters and latency histograms. */
+  readonly metrics: Metrics;
+  /** Phase 10: scanner and guessing detection. */
+  readonly securityMonitor: SecurityMonitor;
+  /** Phase 10: outage notices (log, and a webhook when INCIDENT_WEBHOOK_URL is set). */
+  readonly incidents: IncidentNotifier;
   readonly watchlist: WatchlistService;
   readonly support: SupportService;
   readonly wsApi: WsApiServer;
@@ -102,6 +116,10 @@ export function outboundRules(config: AppConfig): OutboundRule[] {
   // Phase 12: reference price venues — GET on their public market data only, no keys.
   for (const id of config.liquidity.sources) rules.push({ origin: new URL(config.liquidity.baseUrls[id]).origin, methods: ['GET'], pathPrefixes: [VENUES[id].pathPrefix] });
   rules.push(...remoteBackupRules(config.remoteBackup));
+  if (config.incidents?.webhookUrl !== undefined) {
+    const hook = new URL(config.incidents.webhookUrl);
+    rules.push({ origin: hook.origin, methods: ['POST'], pathPrefixes: [hook.pathname] });
+  }
   if (config.email.provider === 'resend') rules.push({ origin: new URL(RESEND_URL).origin, methods: ['POST'], pathPrefixes: [new URL(RESEND_URL).pathname] });
   if (config.email.provider === 'webhook' && config.email.webhookUrl !== undefined) {
     const relay = new URL(config.email.webhookUrl);
@@ -142,8 +160,26 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
 
   const hub = new MarketHub({ config, clock, logger, http, ...(deps.wsFactory ? { wsFactory: deps.wsFactory } : {}) });
   const notifications = new NotificationsService({ db, clock, ...ids });
-  const secrets = new ServerSecrets(db);
+  const secrets = new ServerSecrets(db, config.auth.serverSecret);
+  if (config.nodeEnv === 'production' && !secrets.external) {
+    logger.warn('SERVER_SECRET is not set: the key of the IP and e-mail-code hashes is stored in the database, so a copy of the database or of a backup contains it. Set SERVER_SECRET (see .env.example).');
+  }
   const audit = new AuditLog({ db, clock, secrets });
+  if (config.nodeEnv === 'production' && config.trustProxy && (config.trustProxyHops ?? 0) === 0) {
+    logger.warn('TRUST_PROXY=true without TRUST_PROXY_HOPS: the LEFTMOST X-Forwarded-For entry is used, and a client can forge it (rate limits, lockouts and WebSocket limits can be bypassed). Set TRUST_PROXY_HOPS to the number of proxies in front of the server.');
+  }
+  const metrics = new Metrics();
+  const securityMonitor = new SecurityMonitor({
+    config: config.securityMonitor ?? { notFoundPerMin: 30, unauthorizedPerMin: 30, rateLimitedPerMin: 60 },
+    clock,
+    logger: logger.child({ component: 'security-monitor' }),
+    audit,
+  });
+  const incidentConfig = config.incidents ?? { webhookUrl: undefined, cooldownMs: 30 * 60_000, marketDownAfterMs: 120_000, errorBurstPerMin: 20 };
+  const incidents = new IncidentNotifier({ http, url: incidentConfig.webhookUrl, cooldownMs: incidentConfig.cooldownMs, clock, logger: logger.child({ component: 'incidents' }) });
+  const startedAt = clock.now();
+  const loopDelay = monitorEventLoopDelay({ resolution: 20 });
+  let lastBackupAt = 0;
   // Phase 12: reference venues next to the execution feed (comparison and quality control only).
   const liquidity = new LiquidityAggregator({
     config: config.liquidity,
@@ -316,16 +352,70 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
   const wsApi = new WsApiServer({
     config: config.ws,
     trustProxy: config.trustProxy,
+    trustProxyHops: config.trustProxyHops ?? 0,
     staleAfterMs: config.market.staleAfterMs,
     markets: hub,
     clock,
     logger: logger.child({ component: 'ws-api' }),
   });
 
+  const dbPing = (): void => {
+    if (db.get<{ ok: number }>('SELECT 1 AS ok')?.ok !== 1) throw new Error('database ping returned nothing');
+  };
+  const fileSize = (path: string): number => {
+    try {
+      return statSync(path).size;
+    } catch {
+      return 0;
+    }
+  };
+  /** Gauges of the other subsystems for GET /v1/ops/metrics. Cheap reads only. */
+  const gauges = (): MetricSample[] => {
+    const memory = process.memoryUsage();
+    const out: MetricSample[] = [];
+    const g = (name: string, help: string, value: number, labels?: Record<string, string>, type: 'gauge' | 'counter' = 'gauge') => out.push({ name, help, type, value, ...(labels ? { labels } : {}) });
+    g('veltrix_uptime_seconds', 'Seconds since the server started.', (clock.now() - startedAt) / 1000);
+    g('process_resident_memory_bytes', 'Resident set size.', memory.rss);
+    g('nodejs_heap_used_bytes', 'V8 heap in use.', memory.heapUsed);
+    g('nodejs_eventloop_lag_p99_ms', 'Event loop delay, 99th percentile since the last scrape, ms.', loopDelay.count > 0 ? loopDelay.percentile(99) / 1e6 : 0);
+    loopDelay.reset();
+    const pingStart = performance.now();
+    let up = 1;
+    try {
+      dbPing();
+    } catch {
+      up = 0;
+    }
+    g('veltrix_db_up', '1 when the database answers.', up);
+    g('veltrix_db_ping_ms', 'Time of SELECT 1, ms.', performance.now() - pingStart);
+    if (config.databasePath !== ':memory:') {
+      g('veltrix_db_size_bytes', 'Size of the database file.', fileSize(config.databasePath));
+      g('veltrix_db_wal_bytes', 'Size of the write-ahead log (grows if checkpoints do not keep up).', fileSize(`${config.databasePath}-wal`));
+    }
+    const count = (sql: string, ...params: Array<string | number>): number => {
+      try {
+        return Number(db.get<{ n: number }>(sql, ...params)?.n ?? 0);
+      } catch {
+        return 0;
+      }
+    };
+    g('veltrix_users_total', 'Registered accounts.', count('SELECT COUNT(*) AS n FROM users'));
+    g('veltrix_sessions_active', 'Sessions that have not expired.', count('SELECT COUNT(*) AS n FROM sessions WHERE expires_at > ?', clock.now()));
+    g('veltrix_open_orders', 'Open DEMO limit orders.', count('SELECT COUNT(*) AS n FROM demo_orders WHERE is_open = 1'));
+    g('veltrix_auth_failures_tracked', 'Counters of failed logins and password checks currently kept.', count('SELECT COUNT(*) AS n FROM auth_failures'));
+    for (const pair of hub.pairs) g('veltrix_market_live', '1 when market data of the pair is live.', pair.market.getState().status === 'live' ? 1 : 0, { symbol: pair.symbol });
+    g('veltrix_ws_clients', 'Connected WebSocket clients.', wsApi.clientCount);
+    for (const [reason, value] of Object.entries(securityMonitor.snapshot())) g('veltrix_suspicious_requests_total', 'Suspicious traffic detections by reason.', value, { reason }, 'counter');
+    g('veltrix_security_monitor_addresses', 'Addresses the monitor currently tracks.', securityMonitor.trackedAddresses());
+    for (const [result, value] of Object.entries(incidents.stats)) g('veltrix_incident_notices_total', 'Incident webhook notices by result.', value, { result }, 'counter');
+    g('veltrix_last_backup_timestamp_seconds', 'Unix time of the last successful local backup (0 = none since start).', lastBackupAt / 1000);
+    return out;
+  };
+
   const httpLog = logger.child({ component: 'http-api' });
-  const api = createHttpHandler({ config, clock, logger: httpLog, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist, candles, marketStats, journal, liquidity, reconciliation });
+  const api = createHttpHandler({ config, clock, logger: httpLog, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist, candles, marketStats, metrics, securityMonitor, gauges, dbPing, integrity: () => checkIntegrity(db, () => clock.now()), journal, liquidity, reconciliation });
   // Phase 6: the website is served by the same server (one origin for site, API and WebSocket).
-  const site = config.api.webDistDir === '' ? null : new StaticSite(config.api.webDistDir);
+  const site = config.api.webDistDir === '' ? null : new StaticSite(config.api.webDistDir, config.api.hstsMaxAgeSeconds);
   const server = createServer(
     {
       requestTimeout: config.api.requestTimeoutMs,
@@ -374,6 +464,18 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
   let matchTimer: unknown = null;
   let backupTimer: unknown = null;
   let remoteTimer: unknown = null;
+  let watchTimer: unknown = null;
+  /** Every 15 s: is something broken that nobody would notice from a single request? */
+  const watcher = new HealthWatcher({
+    clock,
+    logger,
+    incidents,
+    dbPing,
+    marketStatuses: () => hub.pairs.map((p) => ({ symbol: p.symbol, status: p.market.getState().status })),
+    serverErrorsLastMinute: () => metrics.recentServerErrors(clock.now(), 60_000),
+    marketDownAfterMs: incidentConfig.marketDownAfterMs,
+    errorBurstPerMin: incidentConfig.errorBurstPerMin,
+  });
 
   return {
     server,
@@ -389,6 +491,9 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
     ai,
     support,
     audit,
+    metrics,
+    securityMonitor,
+    incidents,
     watchlist,
     wsApi,
     remoteBackup,
@@ -406,8 +511,23 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
       if (config.ops.reconcileIntervalMs > 0) reconciliation.start(config.ops.reconcileIntervalMs, config.ops.reconcileSampleUsers);
       support.start();
       ai.start();
-      audit.purge();
-      auditTimer = clock.setInterval(() => audit.purge(), 6 * 3_600_000);
+      loopDelay.enable();
+      // Housekeeping: audit trail past its retention, expired sessions of everybody, finished lockout counters.
+      const housekeeping = (): void => {
+        try {
+          audit.purge();
+          accounts.purgeSessions();
+          accounts.purgeFailures();
+          db.exec('PRAGMA optimize');
+          const report = checkIntegrity(db, () => clock.now());
+          if (!report.ok) void incidents.notify({ kind: 'integrity', severity: 'critical', message: `Accounting integrity check FAILED: ${report.violations.length}${report.truncated ? '+' : ''} violation(s), first: ${report.violations[0]?.check ?? 'unknown'}. GET /v1/ops/integrity for details.` });
+        } catch (error) {
+          logger.warn('Housekeeping failed', { error });
+        }
+      };
+      housekeeping();
+      auditTimer = clock.setInterval(housekeeping, 6 * 3_600_000);
+      watchTimer = clock.setInterval(() => watcher.tick(), 15_000);
       // DEMO value history: once an hour every account gets today's value (if all prices are live),
       // so the history has a point for each day even when the user does not open the app.
       snapshotTimer = clock.setInterval(() => {
@@ -422,8 +542,14 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
       if (config.backup.intervalHours > 0) {
         const runBackup = () => {
           backupDatabase(config.databasePath, config.backup.dir, config.backup.keep)
-            .then((report) => logger.info('Database backup created', { file: report.file, bytes: report.bytes, users: report.users, orders: report.orders, removed: report.removed.length }))
-            .catch((error: unknown) => logger.error('Database backup FAILED', { error: error instanceof Error ? error.message : String(error) }));
+            .then((report) => {
+              lastBackupAt = clock.now();
+              logger.info('Database backup created', { file: report.file, bytes: report.bytes, users: report.users, orders: report.orders, removed: report.removed.length });
+            })
+            .catch((error: unknown) => {
+              logger.error('Database backup FAILED', { error: error instanceof Error ? error.message : String(error) });
+              void incidents.notify({ kind: 'backup', severity: 'critical', message: 'The scheduled database backup FAILED. Check disk space and BACKUP_DIR; the next attempt is at the next interval.' });
+            });
         };
         backupTimer = clock.setInterval(runBackup, config.backup.intervalHours * 3_600_000);
       }
@@ -457,6 +583,8 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
       stopped = true;
       support.stop();
       ai.stop();
+      loopDelay.disable();
+      if (watchTimer !== null) clock.clearInterval(watchTimer);
       if (auditTimer !== null) clock.clearInterval(auditTimer);
       if (snapshotTimer !== null) clock.clearInterval(snapshotTimer);
       if (matchTimer !== null) clock.clearInterval(matchTimer);

@@ -10,34 +10,47 @@ import { MIGRATIONS } from '../src/db/migrations.ts';
 const PHASE11 = 'Phase 11: trading journal; percent price alerts';
 
 describe('Phase 11 migrations', () => {
-  it('version 10 is left to Phase 10; every version is used once', () => {
+  it('version 10 belongs to Phase 10 (merged), 11 to Phase 11; every version is used once, in order', () => {
     const versions = MIGRATIONS.map((m) => m.version);
     assert.equal(new Set(versions).size, versions.length, 'no number is used twice');
-    assert.ok(!versions.includes(10), 'Phase 10 (another branch) owns version 10');
+    assert.deepEqual(versions, [...versions].sort((a, b) => a - b));
+    assert.match(MIGRATIONS.find((m) => m.version === 10)?.name ?? '', /phase 10/i);
     assert.equal(MIGRATIONS.find((m) => m.name === PHASE11)?.version, 11);
   });
 
-  it('a database created by the first Phase 11 build (journal recorded as version 10) is renumbered, nothing runs twice', () => {
+  /** Undo Phase 10's migration in a fresh database (as if it never ran there). */
+  const withoutPhase10 = (db: ReturnType<typeof openDatabase>) => {
+    db.exec('DROP TABLE auth_failures; DROP INDEX sessions_expires; DROP INDEX audit_log_event;');
+    db.run('DELETE FROM schema_migrations WHERE version = 10');
+  };
+  /** Undo Phase 11's migrations 11-12. */
+  const withoutPhase11 = (db: ReturnType<typeof openDatabase>) => {
+    db.exec('DROP TABLE trade_journal; DROP INDEX demo_orders_user_open; ALTER TABLE price_alerts DROP COLUMN change_percent; ALTER TABLE price_alerts DROP COLUMN base_price;');
+    db.run('DELETE FROM schema_migrations WHERE version IN (11, 12)');
+  };
+
+  it('a database created by the first Phase 11 build (journal recorded as version 10, no Phase 10) is renumbered; Phase 10 then runs; nothing runs twice', () => {
     const db = openDatabase(':memory:');
-    // The state such a database is in: the journal migration recorded as 10, no later migrations.
+    withoutPhase10(db);
     db.run('DELETE FROM schema_migrations WHERE version = 12');
     db.exec('DROP INDEX demo_orders_user_open');
     db.run('UPDATE schema_migrations SET version = 10 WHERE version = 11');
     const result = migrate(db);
-    assert.deepEqual(result.applied, [12], 'only the new index; the journal tables are not created again');
+    assert.deepEqual(result.applied, [10, 12], 'Phase 10 and the new index; the journal tables are not created again');
     const rows = db.all<{ version: number; name: string }>('SELECT version, name FROM schema_migrations WHERE version BETWEEN 10 AND 12 ORDER BY version');
-    assert.deepEqual(rows.map((r) => [Number(r.version), r.name === PHASE11]), [[11, true], [12, false]]);
-    // The journal still works after it.
+    assert.deepEqual(rows.map((r) => [Number(r.version), r.name === PHASE11]), [[10, false], [11, true], [12, false]]);
     assert.equal(db.all('SELECT * FROM trade_journal').length, 0);
+    assert.equal(db.all('SELECT * FROM auth_failures').length, 0);
     assert.deepEqual(migrate(db).applied, []);
     db.close();
   });
 
-  it('a database that ran Phase 10 as version 10 gets Phase 11 on top (the merged order)', () => {
+  it('a database of the Phase 10 branch (10 done, no Phase 11) gets Phase 11 on top; Phase 10 is not mistaken for Phase 11', () => {
     const db = openDatabase(':memory:');
-    db.run("INSERT INTO schema_migrations (version, name, applied_at) VALUES (10, 'phase 10: persistent login lockouts, indexes for housekeeping and audit counters', 0)");
-    assert.deepEqual(migrate(db).applied, [], 'Phase 10 row is not mistaken for Phase 11');
+    withoutPhase11(db);
+    assert.deepEqual(migrate(db).applied, [11, 12]);
     assert.deepEqual(db.all<{ version: number }>('SELECT version FROM schema_migrations WHERE version BETWEEN 10 AND 12 ORDER BY version').map((r) => Number(r.version)), [10, 11, 12]);
+    assert.equal(db.all('SELECT * FROM trade_journal').length, 0);
     db.close();
   });
 });

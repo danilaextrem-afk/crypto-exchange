@@ -9,6 +9,7 @@ import { describe, it } from 'node:test';
 import { triggerHit, waitingForTrigger, wakeOf, watchedPrice } from '../src/demo-trading/conditional.ts';
 import type { DemoOrder } from '../src/contracts/api-types.ts';
 import type { PlaceOrderInput } from '../src/demo-trading/demo-ledger.ts';
+import { WAKE_QUERY } from '../src/demo-trading/demo-ledger.ts';
 import { Decimal } from '../src/common/decimal.ts';
 import type { Database } from '../src/db/database.ts';
 import { MIGRATIONS } from '../src/db/migrations.ts';
@@ -175,9 +176,8 @@ describe('Phase 12 engine: the wake index', () => {
 
   it('the round reads the index: four range searches, no scan of the open orders', () => {
     const { db } = setup();
-    const pick = (side: string, dir: string) => `SELECT seq, order_id, user_id, payload FROM demo_orders INDEXED BY demo_orders_wake WHERE is_open = 1 AND symbol = ? AND side = '${side}' AND wake_dir = '${dir}' AND wake_price ${dir === 'DOWN' ? '>=' : '<='} ?`;
-    const sql = `${pick('BUY', 'DOWN')} UNION ALL ${pick('BUY', 'UP')} UNION ALL ${pick('SELL', 'UP')} UNION ALL ${pick('SELL', 'DOWN')} ORDER BY seq ASC`;
-    const plan = db.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`, 'BTCUSDT', 1, 'BTCUSDT', 1, 'BTCUSDT', 1, 'BTCUSDT', 1).map((r) => r.detail);
+    const sql = WAKE_QUERY;
+    const plan = db.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`, 'BTCUSDT', 'BUY', 'DOWN', 1, 'BTCUSDT', 'BUY', 'UP', 1, 'BTCUSDT', 'SELL', 'UP', 1, 'BTCUSDT', 'SELL', 'DOWN', 1).map((r) => r.detail);
     const searches = plan.filter((d) => /SEARCH demo_orders USING INDEX demo_orders_wake \(symbol=\? AND side=\? AND wake_dir=\? AND wake_price[<>]\?\)/.test(d));
     assert.equal(searches.length, 4, plan.join(' | '));
     assert.ok(!plan.some((d) => /^SCAN demo_orders/.test(d)), plan.join(' | '));

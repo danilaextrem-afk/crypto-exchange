@@ -135,7 +135,10 @@ export class ReconciliationService {
 
       // The running totals against the ledger they were built from.
       const ledgerSums = new Map<string, Decimal>();
-      for (const row of db.all<{ account: string; asset: string; amount: string }>('SELECT account, asset, amount FROM system_ledger')) add(ledgerSums, `${row.account}:${row.asset}`, Decimal.parse(row.amount));
+      for (const row of db.all<{ account: string; asset: string; amount: string }>('SELECT account, asset, amount FROM system_ledger')) {
+        const key = `${row.account}:${row.asset}`;
+        add(ledgerSums, key, Decimal.parse(row.amount));
+      }
       const systemMismatches: string[] = [];
       for (const [account, byAsset] of balances) {
         for (const [asset, amount] of byAsset) if (!(ledgerSums.get(`${account}:${asset}`) ?? Decimal.ZERO).eq(amount)) systemMismatches.push(`${account} ${asset}`);
