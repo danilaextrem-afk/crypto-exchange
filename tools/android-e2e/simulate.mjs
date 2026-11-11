@@ -126,9 +126,18 @@ async function tap(selector, index = 0, optional = false) {
   }
   if (!optional) throw new Error(`tapOn "${selector}": no such element on screen`);
 }
-async function scrollUntilVisible(selector, direction) {
+async function scrollUntilVisible(selector, direction, center = false) {
   for (let i = 0; i < 20; i++) {
-    if ((await find(selector)).length > 0) return;
+    const hits = await find(selector);
+    if (hits.length > 0) {
+      // centerElement: the element is brought to the middle of the screen (Maestro does the same).
+      if (center && Math.abs(hits[0].y - 422) > 60) {
+        await page.mouse.move(195, 420);
+        await page.mouse.wheel(0, hits[0].y - 422);
+        await page.waitForTimeout(300);
+      }
+      return;
+    }
     await page.mouse.move(195, 420);
     await page.mouse.wheel(0, direction === 'UP' ? -500 : 500);
     await page.waitForTimeout(300);
@@ -171,6 +180,16 @@ async function run(cmds) {
         case 'hideKeyboard':
         case 'waitForAnimationToEnd':
           break;
+        case 'swipe': {
+          // "50%,45%" → "50%,20%": the page under the finger scrolls by the distance of the drag.
+          const pt = (v) => String(v).split(',').map((n, i) => (parseFloat(n) / 100) * (i === 0 ? 390 : 844));
+          const [x0, y0] = pt(arg.start);
+          const [, y1] = pt(arg.end);
+          await page.mouse.move(x0, y0);
+          await page.mouse.wheel(0, y0 - y1);
+          await page.waitForTimeout(400);
+          break;
+        }
         case 'retry':
           await run(inner);
           n -= inner.length;
@@ -179,7 +198,7 @@ async function run(cmds) {
           await tap('Назад');
           break;
         case 'scrollUntilVisible':
-          await scrollUntilVisible(a, arg.direction ?? 'DOWN');
+          await scrollUntilVisible(a, arg.direction ?? 'DOWN', arg.centerElement === 'true');
           break;
         case 'repeat':
           for (let i = 0; i < Number(arg.times); i++) await run(inner);
