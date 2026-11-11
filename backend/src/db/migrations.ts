@@ -453,4 +453,31 @@ CREATE TABLE mfa_challenges (
 CREATE INDEX mfa_challenges_expires ON mfa_challenges(expires_at);
 `,
   },
+  {
+    version: 16,
+    name: 'Final release: staff roles, reversible account suspension, feature flags, ticket progress and priority',
+    sql: `
+CREATE TABLE user_roles (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  role TEXT NOT NULL CHECK (role IN ('support', 'moderator', 'admin')),
+  granted_by TEXT NOT NULL,
+  granted_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, role)
+) WITHOUT ROWID;
+CREATE INDEX user_roles_role ON user_roles(role);
+-- Suspension is reversible: the account and its data stay, sign-in is refused.
+ALTER TABLE users ADD COLUMN suspended_at INTEGER;
+ALTER TABLE users ADD COLUMN suspended_reason TEXT;
+CREATE TABLE feature_flags (
+  key TEXT PRIMARY KEY,
+  enabled INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  updated_by TEXT
+) WITHOUT ROWID;
+-- Staff side of a ticket: how far it is, and how urgent (delivery to a helpdesk stays in status).
+ALTER TABLE support_tickets ADD COLUMN progress TEXT NOT NULL DEFAULT 'open' CHECK (progress IN ('open', 'in_progress', 'resolved'));
+ALTER TABLE support_tickets ADD COLUMN priority TEXT NOT NULL DEFAULT 'normal' CHECK (priority IN ('low', 'normal', 'high', 'urgent'));
+CREATE INDEX support_tickets_progress ON support_tickets(progress, priority);
+`,
+  },
 ];

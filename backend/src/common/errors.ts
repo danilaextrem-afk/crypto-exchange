@@ -12,6 +12,14 @@ export const ErrorCodes = {
   MFA_REQUIRED: 'MFA_REQUIRED',
   /** Final release: the one-time code was wrong, used or expired. */
   MFA_INVALID: 'MFA_INVALID',
+  /** Final release: staff must switch on two-factor sign-in before using the admin panel. */
+  MFA_SETUP_REQUIRED: 'MFA_SETUP_REQUIRED',
+  /** Final release: signed in, but this role may not do that. */
+  FORBIDDEN: 'FORBIDDEN',
+  /** Final release: the account was suspended by the platform (reversible). */
+  ACCOUNT_SUSPENDED: 'ACCOUNT_SUSPENDED',
+  /** Final release: maintenance mode — new orders, resets and registrations wait. */
+  MAINTENANCE: 'MAINTENANCE',
   EMAIL_TAKEN: 'EMAIL_TAKEN',
   WEAK_PASSWORD: 'WEAK_PASSWORD',
   UNKNOWN_SYMBOL: 'UNKNOWN_SYMBOL',

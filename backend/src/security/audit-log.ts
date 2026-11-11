@@ -38,7 +38,17 @@ export type AuditEvent =
   | 'auth.mfa_challenge'
   | 'auth.mfa_failed'
   | 'auth.mfa_locked'
-  | 'auth.mfa_recovery_used';
+  | 'auth.mfa_recovery_used'
+  | 'auth.login_suspended'
+  /** Final release: staff actions. */
+  | 'admin.access_denied'
+  | 'admin.role_changed'
+  | 'admin.user_suspended'
+  | 'admin.user_restored'
+  | 'admin.sessions_revoked'
+  | 'admin.flag_changed'
+  | 'admin.ticket_updated'
+  | 'admin.post_moderated';
 
 export interface AuditEntry {
   readonly seq: number;

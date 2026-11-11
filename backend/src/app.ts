@@ -48,6 +48,8 @@ import { NotificationsService } from './notifications/notifications-service.ts';
 import { ReconciliationService } from './accounting/reconciliation.ts';
 import { SystemLedger } from './accounting/system-ledger.ts';
 import { MfaService } from './accounts/mfa-service.ts';
+import { AdminService } from './admin/admin-service.ts';
+import { FeatureFlags } from './admin/feature-flags.ts';
 import { LiquidityAggregator } from './liquidity/aggregator.ts';
 import { VENUES } from './liquidity/venues.ts';
 import { loadIntelligence, pairIntelligence } from './market-data/intelligence.ts';
@@ -280,6 +282,9 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
     },
   });
   accounts.setMfa(mfa);
+  // Final release: staff roles and actions; feature flags and maintenance mode.
+  const flags = new FeatureFlags({ db, clock });
+  const admin = new AdminService({ db, clock, audit: (event, context) => audit.record(event, context), bootstrapAdmins: config.ops.adminEmails });
   accounts.setHooks({
     // Final release: every sign-in leaves a notice, so a stranger's sign-in does not go unnoticed.
     onSignedIn: (userId, client) =>
@@ -287,6 +292,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
     // Phase 12: a deleted account returns its DEMO funds to the system side, so the books still balance.
     onBeforeDelete: (userId) => ledger.burnFunds(userId),
     onUserCreated: (userId) => {
+      admin.bootstrap();
       ledger.ensureAccount(userId);
       notifications.create(userId, {
         kind: 'system',
@@ -434,7 +440,13 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
   };
 
   const httpLog = logger.child({ component: 'http-api' });
-  const api = createHttpHandler({ config, clock, logger: httpLog, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist, candles, marketStats, metrics, securityMonitor, gauges, dbPing, integrity: () => checkIntegrity(db, () => clock.now()), journal, liquidity, reconciliation });
+  const api = createHttpHandler({ config, clock, logger: httpLog, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist, candles, marketStats, metrics, securityMonitor, gauges, dbPing, integrity: () => checkIntegrity(db, () => clock.now()), journal, liquidity, reconciliation, admin, flags, adminStatus: () => ({
+    markets: hub.pairs.map((p) => ({ symbol: p.symbol, status: p.market.getState().status })),
+    liquidity: liquidity.enabled ? liquidity.views().map((v) => ({ symbol: v.symbol, quality: v.quality, sources: v.consensus.sources })) : [],
+    books: reconciliation.lastReport === null ? null : { ok: reconciliation.lastReport.ok, checkedAt: reconciliation.lastReport.checkedAt },
+    ai: { assistant: ai.status(null).assistant.available, support: ai.status(null).support.available },
+    flags: flags.list().map((f) => ({ key: f.key, enabled: f.enabled })),
+  }) });
   // Phase 6: the website is served by the same server (one origin for site, API and WebSocket).
   const site = config.api.webDistDir === '' ? null : new StaticSite(config.api.webDistDir, config.api.hstsMaxAgeSeconds);
   const server = createServer(
@@ -529,6 +541,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
       marketMoves.start();
       liquidity.start();
       accounting.ensureOpening();
+      admin.bootstrap();
       if (config.ops.reconcileIntervalMs > 0) reconciliation.start(config.ops.reconcileIntervalMs, config.ops.reconcileSampleUsers);
       support.start();
       ai.start();

@@ -174,6 +174,8 @@ export interface EmailConfig {
 export interface OpsConfig {
   readonly token: string | undefined;
   /** Phase 12: how often the books are reconciled (0 — only on request) and how many users are checked in detail each time. */
+  /** Final release: these accounts get the admin role (when they exist / register). Lower-case e-mails. */
+  readonly adminEmails: readonly string[];
   readonly reconcileIntervalMs: number;
   readonly reconcileSampleUsers: number;
   readonly readOnlyToken?: string | undefined;
@@ -705,7 +707,7 @@ export function loadConfig(env: Env): AppConfig {
   const opsReadOnlyToken = r.optionalStr('OPS_READONLY_TOKEN');
   if (opsReadOnlyToken !== undefined && !/^[A-Za-z0-9_-]{32,256}$/.test(opsReadOnlyToken)) r.problems.push('OPS_READONLY_TOKEN must be 32-256 characters: letters, digits, "-" or "_"');
   if (opsReadOnlyToken !== undefined && opsReadOnlyToken === opsToken) r.problems.push('OPS_READONLY_TOKEN must differ from OPS_TOKEN (otherwise it is not read-only)');
-  const ops: OpsConfig = { token: opsToken, readOnlyToken: opsReadOnlyToken, reconcileIntervalMs: r.int('RECONCILE_INTERVAL_MS', 600_000, 0, 86_400_000), reconcileSampleUsers: r.int('RECONCILE_SAMPLE_USERS', 200, 0, 100_000) };
+  const ops: OpsConfig = { token: opsToken, readOnlyToken: opsReadOnlyToken, adminEmails: r.list('ADMIN_EMAILS', '').map((e) => e.trim().toLowerCase()).filter((e) => e !== ''), reconcileIntervalMs: r.int('RECONCILE_INTERVAL_MS', 600_000, 0, 86_400_000), reconcileSampleUsers: r.int('RECONCILE_SAMPLE_USERS', 200, 0, 100_000) };
 
   const port = r.int('PORT', 8080, 0, 65_535);
   const host = r.str('HOST', '127.0.0.1', /^[A-Za-z0-9.:-]{1,253}$/);

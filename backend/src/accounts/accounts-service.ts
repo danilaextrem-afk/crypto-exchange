@@ -255,6 +255,12 @@ export class AccountsService {
   }
 
   private signIn(row: UserRow, client: string, ip: string | null): AuthResult {
+    // Final release: a suspended account (reversible, by an administrator) gets no session.
+    const suspended = this.db.get<{ suspended_at: number | null }>('SELECT suspended_at FROM users WHERE id = ?', row.id)?.suspended_at ?? null;
+    if (suspended !== null) {
+      this.audit('auth.login_suspended', { userId: row.id, ip });
+      throw new AppError(ErrorCodes.ACCOUNT_SUSPENDED, 'Аккаунт приостановлен. Напишите в поддержку.', 403);
+    }
     this.audit('auth.login', { userId: row.id, ip });
     const session = this.createSession(row.id, client);
     this.hooks.onSignedIn?.(row.id, client);

@@ -31,6 +31,10 @@ import type { CandleInterval } from '../contracts/api-types.ts';
 import type { NotificationsService } from '../notifications/notifications-service.ts';
 import type { PortfolioService } from '../portfolio/portfolio-service.ts';
 import type { ReconciliationService } from '../accounting/reconciliation.ts';
+import type { AdminService, Permission, Role } from '../admin/admin-service.ts';
+import { ROLES, TICKET_PRIORITY, TICKET_PROGRESS } from '../admin/admin-service.ts';
+import type { FeatureFlags, FlagKey } from '../admin/feature-flags.ts';
+import { FLAGS } from '../admin/feature-flags.ts';
 import type { LiquidityAggregator } from '../liquidity/aggregator.ts';
 import { loadIntelligence } from '../market-data/intelligence.ts';
 import { JournalService, parseJournalUpdate } from '../journal/journal-service.ts';
@@ -64,6 +68,11 @@ export interface HttpApiOptions {
   readonly liquidity?: LiquidityAggregator;
   /** Phase 12: reconciliation of the DEMO books (ops only). */
   readonly reconciliation?: ReconciliationService;
+  /** Final release: staff roles and actions; feature flags and maintenance. Optional for older tests. */
+  readonly admin?: AdminService;
+  readonly flags?: FeatureFlags;
+  /** Final release: what the admin overview shows about the other subsystems. */
+  readonly adminStatus?: () => Record<string, unknown>;
   /** Phase 10: request counters and latency histograms (GET /v1/ops/metrics). Optional for older tests. */
   readonly metrics?: Metrics;
   /** Phase 10: scanner / guessing detection. Optional for older tests. */
@@ -328,8 +337,36 @@ function symbolFilter(url: URL): string | null {
   const features = () => {
     const status = ai.status(null);
     const supportStatus = support.status(status.support.available);
-    return { aiAssistant: status.assistant.available, aiSupport: status.support.available, supportTickets: supportStatus.ticketsEnabled, supportEmail: supportStatus.email };
+    const flag = (key: FlagKey) => options.flags?.isOn(key) ?? true;
+    return {
+      aiAssistant: status.assistant.available && flag('ai'),
+      aiSupport: status.support.available && flag('ai'),
+      supportTickets: supportStatus.ticketsEnabled,
+      supportEmail: supportStatus.email,
+      maintenance: options.flags?.isOn('maintenance') ?? false,
+      registration: flag('registration'),
+      community: flag('community'),
+      futures: flag('futures'),
+    };
   };
+
+  /** Final release: maintenance mode refuses actions that create something new; reading and cancelling work. */
+  const notInMaintenance = (): void => {
+    if (options.flags?.isOn('maintenance') === true) throw new AppError(ErrorCodes.MAINTENANCE, 'Идут технические работы: новые заявки, сброс счёта и регистрация временно недоступны. Просмотр и отмена заявок работают.', 503);
+  };
+
+  /** Final release: the gate of every staff request (role + permission + two-factor sign-in). */
+  const staff = (userId: string, permission: Permission, ip: string | null) => {
+    const admin = options.admin;
+    if (admin === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
+    admin.require(userId, permission, ip, accounts.mfaService?.enabledFor(userId) ?? false);
+    return admin;
+  };
+  /** Critical staff actions: the password again (with the re-check lockout). */
+  const confirmStaff = async (userId: string, password: string, ip: string | null) => {
+    await accounts.confirmPassword(userId, password, ip);
+  };
+  const userParam = (params: readonly string[]) => idParam(params, 'usr');
 
   const requireMfa = () => {
     const mfa = accounts.mfaService;
@@ -485,6 +522,8 @@ function symbolFilter(url: URL): string | null {
       auth: false,
       handler: async ({ req, ip, body }) => {
         throttleAuth(ip);
+        notInMaintenance();
+        if (options.flags?.isOn('registration') === false) throw new AppError(ErrorCodes.FEATURE_DISABLED, 'Регистрация новых аккаунтов временно закрыта', 403);
         const reader = await body();
         const email = reader.string('email', EMAIL_FIELD);
         const password = reader.string('password', PASSWORD_FIELD);
@@ -552,7 +591,7 @@ function symbolFilter(url: URL): string | null {
         return ok(await accounts.resendVerification(auth.userId, ip));
       },
     },
-    { method: 'GET', pattern: /^\/v1\/me$/, auth: true, handler: ({ auth }) => ok({ user: accounts.getUser(auth.userId), settings: accounts.getSettings(auth.userId) }) },
+    { method: 'GET', pattern: /^\/v1\/me$/, auth: true, handler: ({ auth }) => ok({ user: accounts.getUser(auth.userId), settings: accounts.getSettings(auth.userId), roles: options.admin?.rolesOf(auth.userId) ?? [] }) },
     {
       method: 'PATCH',
       pattern: /^\/v1\/me$/,
@@ -667,6 +706,7 @@ function symbolFilter(url: URL): string | null {
       pattern: /^\/v1\/demo\/account\/reset$/,
       auth: true,
       handler: ({ auth, ip }) => {
+        notInMaintenance();
         const account = ledger.resetAccount(auth.userId);
         audit?.record('demo.account_reset', { userId: auth.userId, ip });
         return demoOk(account);
@@ -679,6 +719,7 @@ function symbolFilter(url: URL): string | null {
       handler: async ({ auth, req, ip }) => {
         const decision = orderLimiter.take(`user:${auth.userId}`);
         if (!decision.allowed) throw new AppError(ErrorCodes.RATE_LIMITED, 'Too many orders, slow down', 429, { retryAfterMs: decision.retryAfterMs });
+        notInMaintenance();
         const input = parsePlaceOrder(await readJson(req, config.api.bodyLimitBytes));
         priceCheck(input.symbol, auth.userId);
         const outcome = ledger.placeOrder(auth.userId, input);
@@ -700,6 +741,7 @@ function symbolFilter(url: URL): string | null {
       handler: async ({ auth, req }) => {
         const decision = orderLimiter.take(`user:${auth.userId}`);
         if (!decision.allowed) throw new AppError(ErrorCodes.RATE_LIMITED, 'Too many orders, slow down', 429, { retryAfterMs: decision.retryAfterMs });
+        notInMaintenance();
         const oco = parsePlaceOco(await readJson(req, config.api.bodyLimitBytes));
         priceCheck(oco.symbol, auth.userId);
         const outcome = ledger.placeOcoOrder(auth.userId, oco);
@@ -1027,6 +1069,159 @@ function symbolFilter(url: URL): string | null {
       },
     },
     // ---------------------------------------------------------------- operator monitoring
+    // ------------------------------------------------------------ Final release: admin panel
+    {
+      method: 'GET',
+      pattern: /^\/v1\/admin\/me$/,
+      auth: true,
+      handler: ({ auth, ip }) => {
+        const admin = staff(auth.userId, 'overview.read', ip);
+        return ok({ roles: admin.rolesOf(auth.userId), permissions: admin.permissionsOf(auth.userId) });
+      },
+    },
+    { method: 'GET', pattern: /^\/v1\/admin\/overview$/, auth: true, handler: ({ auth, ip }) => ok(staff(auth.userId, 'overview.read', ip).overview(options.adminStatus?.() ?? {})) },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/admin\/users$/,
+      auth: true,
+      handler: ({ auth, ip, url }) => {
+        const admin = staff(auth.userId, 'users.read', ip);
+        const q = url.searchParams.get('q') ?? '';
+        if (q.length > 254) throw badRequest('q is too long');
+        return ok({ items: admin.searchUsers(q, intParam(url, 'limit', 50, 1, 200), admin.permissionsOf(auth.userId).includes('users.email')) });
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/admin\/users\/([^/]+)$/,
+      auth: true,
+      handler: ({ auth, ip, params }) => {
+        const admin = staff(auth.userId, 'users.read', ip);
+        return ok(admin.user(userParam(params), admin.permissionsOf(auth.userId).includes('users.email')));
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/admin\/users\/([^/]+)\/suspend$/,
+      auth: true,
+      handler: async ({ auth, ip, params, body }) => {
+        const admin = staff(auth.userId, 'users.suspend', ip);
+        const reader = await body();
+        const password = reader.string('password', PASSWORD_FIELD);
+        const reason = reader.string('reason', { max: 200, hint: 'reason: up to 200 characters' });
+        reader.finish();
+        await confirmStaff(auth.userId, password, ip);
+        admin.suspend(auth.userId, userParam(params), reason, ip);
+        return ok(admin.user(userParam(params), true));
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/admin\/users\/([^/]+)\/restore$/,
+      auth: true,
+      handler: async ({ auth, ip, params, body }) => {
+        const admin = staff(auth.userId, 'users.suspend', ip);
+        const reader = await body();
+        const password = reader.string('password', PASSWORD_FIELD);
+        reader.finish();
+        await confirmStaff(auth.userId, password, ip);
+        admin.restore(auth.userId, userParam(params), ip);
+        return ok(admin.user(userParam(params), true));
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/admin\/users\/([^/]+)\/sessions\/revoke$/,
+      auth: true,
+      handler: async ({ auth, ip, params, body }) => {
+        const admin = staff(auth.userId, 'users.sessions', ip);
+        const reader = await body();
+        const password = reader.string('password', PASSWORD_FIELD);
+        reader.finish();
+        await confirmStaff(auth.userId, password, ip);
+        return ok({ ended: admin.endSessions(auth.userId, userParam(params), ip) });
+      },
+    },
+    {
+      method: 'PATCH',
+      pattern: /^\/v1\/admin\/users\/([^/]+)\/roles$/,
+      auth: true,
+      handler: async ({ auth, ip, params, body }) => {
+        const admin = staff(auth.userId, 'roles.manage', ip);
+        const reader = await body();
+        const roles = reader.optionalStringArray('roles', { max: 20, maxItems: 3, pattern: /^(support|moderator|admin)$/, hint: 'roles: support, moderator, admin' }) ?? [];
+        const password = reader.string('password', PASSWORD_FIELD);
+        reader.finish();
+        await confirmStaff(auth.userId, password, ip);
+        return ok({ roles: admin.setRoles(auth.userId, userParam(params), roles.filter((r): r is Role => (ROLES as readonly string[]).includes(r)), ip) });
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/admin\/flags$/,
+      auth: true,
+      handler: ({ auth, ip }) => {
+        staff(auth.userId, 'overview.read', ip);
+        return ok({ items: options.flags?.list() ?? [] });
+      },
+    },
+    {
+      method: 'PATCH',
+      pattern: /^\/v1\/admin\/flags\/([^/]+)$/,
+      auth: true,
+      handler: async ({ auth, ip, params, body }) => {
+        staff(auth.userId, 'flags.manage', ip);
+        const key = params[0] ?? '';
+        if (!(FLAGS as readonly string[]).includes(key) || options.flags === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
+        const reader = await body();
+        const enabled = reader.optionalBoolean('enabled');
+        const password = reader.string('password', PASSWORD_FIELD);
+        reader.finish();
+        if (enabled === undefined) throw badRequest('enabled must be true or false');
+        await confirmStaff(auth.userId, password, ip);
+        options.flags.set(key as FlagKey, enabled, auth.userId);
+        audit?.record('admin.flag_changed', { userId: auth.userId, ip, details: { flag: key, enabled } });
+        return ok({ items: options.flags.list() });
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/admin\/tickets$/,
+      auth: true,
+      handler: ({ auth, ip, url }) => {
+        const admin = staff(auth.userId, 'tickets.read', ip);
+        const progress = url.searchParams.get('progress');
+        if (progress !== null && !(TICKET_PROGRESS as readonly string[]).includes(progress)) throw badRequest('progress: open, in_progress or resolved');
+        return ok({ items: admin.tickets(progress as (typeof TICKET_PROGRESS)[number] | null, intParam(url, 'limit', 50, 1, 200), admin.permissionsOf(auth.userId).includes('users.email')) });
+      },
+    },
+    {
+      method: 'PATCH',
+      pattern: /^\/v1\/admin\/tickets\/([^/]+)$/,
+      auth: true,
+      handler: async ({ auth, ip, params, body }) => {
+        const admin = staff(auth.userId, 'tickets.update', ip);
+        const id = idParam(params, 'tkt');
+        const reader = await body();
+        const progress = reader.optionalString('progress', { max: 20, pattern: /^(open|in_progress|resolved)$/, hint: 'progress: open, in_progress or resolved' });
+        const priority = reader.optionalString('priority', { max: 20, pattern: /^(low|normal|high|urgent)$/, hint: 'priority: low, normal, high or urgent' });
+        reader.finish();
+        if (progress === undefined && priority === undefined) throw badRequest('nothing to change');
+        admin.updateTicket(auth.userId, id, { ...(progress !== undefined ? { progress: progress as (typeof TICKET_PROGRESS)[number] } : {}), ...(priority !== undefined ? { priority: priority as (typeof TICKET_PRIORITY)[number] } : {}) }, ip);
+        return ok({ updated: true });
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/admin\/security-events$/,
+      auth: true,
+      handler: ({ auth, ip, url }) => {
+        staff(auth.userId, 'security.read', ip);
+        const event = url.searchParams.get('event') ?? undefined;
+        if (event !== undefined && !/^[a-z_.]{3,40}$/.test(event)) throw badRequest('event must look like auth.login');
+        return ok({ items: audit === undefined ? [] : audit.recent({ limit: intParam(url, 'limit', 100, 1, 500), ...(event !== undefined ? { event } : {}) }) });
+      },
+    },
     {
       method: 'GET',
       pattern: /^\/v1\/ops\/ai$/,

@@ -75,6 +75,14 @@ export type ApiErrorCode =
   | 'MFA_REQUIRED'
   /** Final release: the one-time code was wrong, already used or the challenge expired (details.restart: sign in again). */
   | 'MFA_INVALID'
+  /** Final release: staff must switch on two-factor sign-in before using the admin panel (403). */
+  | 'MFA_SETUP_REQUIRED'
+  /** Final release: this staff role may not do that (403). */
+  | 'FORBIDDEN'
+  /** Final release: the account was suspended by the platform; sign-in is refused (403, reversible). */
+  | 'ACCOUNT_SUSPENDED'
+  /** Final release: maintenance mode; new orders, account resets and registrations wait (503). */
+  | 'MAINTENANCE'
   | 'INVALID_CREDENTIALS'
   | 'EMAIL_TAKEN'
   | 'WEAK_PASSWORD'
@@ -186,7 +194,12 @@ export interface LoginRequest {
 export interface MeView {
   user: UserView;
   settings: UserSettings;
+  /** Final release: staff roles of this account (empty for everybody else). */
+  roles?: StaffRole[];
 }
+
+/** Final release: staff roles. support — tickets; moderator — community; admin — everything. */
+export type StaffRole = 'support' | 'moderator' | 'admin';
 
 export interface ChangePasswordRequest {
   currentPassword: string;
@@ -304,7 +317,17 @@ export interface PublicConfig {
     maxSlippagePercentLimit: string;
     initialQuoteBalance: string;
   };
-  features: { aiAssistant: boolean; aiSupport: boolean; supportTickets: boolean; supportEmail: string | null };
+  features: {
+    aiAssistant: boolean;
+    aiSupport: boolean;
+    supportTickets: boolean;
+    supportEmail: string | null;
+    /** Final release: maintenance mode — new orders, account resets and registrations wait. Optional for older servers. */
+    maintenance?: boolean;
+    registration?: boolean;
+    community?: boolean;
+    futures?: boolean;
+  };
   /** CoinGecko gateway prefix: GET {prefix}/coins/markets?... returns CoinGecko's JSON unchanged. */
   marketDataPath: '/v1/cg';
   serverTime: number;
@@ -1099,4 +1122,76 @@ export interface DeviceSessionView {
   readonly expiresAt: number;
   /** The session this request came with. */
   readonly current: boolean;
+}
+
+// ---------------------------------------------------------------- Final release: admin panel
+
+export type StaffPermission = 'overview.read' | 'users.read' | 'users.email' | 'users.suspend' | 'users.sessions' | 'roles.manage' | 'tickets.read' | 'tickets.update' | 'community.moderate' | 'flags.manage' | 'security.read';
+
+export interface AdminMeView {
+  readonly roles: readonly StaffRole[];
+  readonly permissions: readonly StaffPermission[];
+}
+
+export interface AdminUserView {
+  readonly id: string;
+  /** Masked («an…@example.com») unless the role has users.email. */
+  readonly email: string;
+  readonly displayName: string;
+  readonly createdAt: number;
+  readonly emailVerified: boolean;
+  readonly mfaEnabled: boolean;
+  readonly suspendedAt: number | null;
+  readonly roles: readonly StaffRole[];
+  readonly sessions?: number;
+  readonly openOrders?: number;
+  readonly tickets?: number;
+}
+
+export type FeatureFlagKey = 'maintenance' | 'registration' | 'community' | 'futures' | 'ai';
+
+export interface FeatureFlagView {
+  readonly key: FeatureFlagKey;
+  readonly enabled: boolean;
+  readonly label: string;
+  readonly updatedAt: number | null;
+  readonly updatedBy: string | null;
+}
+
+export interface AdminTicketView {
+  readonly id: string;
+  readonly userId: string;
+  readonly email: string;
+  readonly category: string;
+  readonly subject: string;
+  readonly message: string;
+  /** Delivery to a helpdesk (forwarded / pending / failed). */
+  readonly delivery: string;
+  readonly progress: 'open' | 'in_progress' | 'resolved';
+  readonly priority: 'low' | 'normal' | 'high' | 'urgent';
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
+export interface AdminOverview {
+  readonly users: { total: number; new24h: number; suspended: number; withMfa: number };
+  readonly sessions: { active: number };
+  readonly trading: { openOrders: number; trades24h: number };
+  readonly tickets: { open: number; urgent: number };
+  readonly security: { failedLogins24h: number; deniedStaff24h: number };
+  readonly markets?: ReadonlyArray<{ symbol: string; status: string }>;
+  readonly liquidity?: ReadonlyArray<{ symbol: string; quality: string; sources: number }>;
+  readonly books?: { ok: boolean; checkedAt: number } | null;
+  readonly ai?: { assistant: boolean; support: boolean };
+  readonly flags?: ReadonlyArray<{ key: FeatureFlagKey; enabled: boolean }>;
+  readonly serverTime: number;
+}
+
+export interface SecurityEventView {
+  readonly seq: number;
+  readonly at: number;
+  readonly event: string;
+  readonly userId: string | null;
+  readonly ipHash: string | null;
+  readonly details: Record<string, unknown>;
 }
