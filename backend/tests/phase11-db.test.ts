@@ -25,7 +25,7 @@ describe('Phase 11 migrations', () => {
     db.run('UPDATE schema_migrations SET version = 10 WHERE version = 11');
     const result = migrate(db);
     assert.deepEqual(result.applied, [12], 'only the new index; the journal tables are not created again');
-    const rows = db.all<{ version: number; name: string }>('SELECT version, name FROM schema_migrations WHERE version >= 10 ORDER BY version');
+    const rows = db.all<{ version: number; name: string }>('SELECT version, name FROM schema_migrations WHERE version BETWEEN 10 AND 12 ORDER BY version');
     assert.deepEqual(rows.map((r) => [Number(r.version), r.name === PHASE11]), [[11, true], [12, false]]);
     // The journal still works after it.
     assert.equal(db.all('SELECT * FROM trade_journal').length, 0);
@@ -37,7 +37,7 @@ describe('Phase 11 migrations', () => {
     const db = openDatabase(':memory:');
     db.run("INSERT INTO schema_migrations (version, name, applied_at) VALUES (10, 'phase 10: persistent login lockouts, indexes for housekeeping and audit counters', 0)");
     assert.deepEqual(migrate(db).applied, [], 'Phase 10 row is not mistaken for Phase 11');
-    assert.deepEqual(db.all<{ version: number }>('SELECT version FROM schema_migrations WHERE version >= 10 ORDER BY version').map((r) => Number(r.version)), [10, 11, 12]);
+    assert.deepEqual(db.all<{ version: number }>('SELECT version FROM schema_migrations WHERE version BETWEEN 10 AND 12 ORDER BY version').map((r) => Number(r.version)), [10, 11, 12]);
     db.close();
   });
 });

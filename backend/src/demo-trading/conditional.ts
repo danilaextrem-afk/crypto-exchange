@@ -67,3 +67,23 @@ export const TYPE_LABEL: Record<OrderType, string> = {
   STOP_LIMIT: 'стоп-лимит',
   TAKE_PROFIT: 'тейк-профит',
 };
+
+/**
+ * Phase 12: what wakes an open order up — one price level and the side it is crossed from. The
+ * matching round asks the database for the orders whose level the current price has reached, instead
+ * of reading every open order.
+ *  - waiting for its trigger: the stop price, from the side the trigger says;
+ *  - resting as a limit (a plain limit order, or a conditional one that has triggered): a purchase
+ *    wakes when the ask comes DOWN to the limit, a sale when the bid comes UP to it.
+ * The number is a pre-filter only (a double); the decision is made on exact decimals afterwards.
+ */
+export function wakeOf(order: DemoOrder): { dir: Trigger; price: number } | null {
+  if (!order.open) return null;
+  if (waitingForTrigger(order)) {
+    const stop = Number(order.stopPrice);
+    return Number.isFinite(stop) ? { dir: order.trigger ?? 'UP', price: stop } : null;
+  }
+  const limit = Number(order.limitPrice);
+  if (!Number.isFinite(limit)) return null;
+  return { dir: order.side === 'BUY' ? 'DOWN' : 'UP', price: limit };
+}

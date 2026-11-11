@@ -20,7 +20,7 @@ import type { Database } from '../db/database.ts';
 import type { ExecutionContext, QuoteFailure } from '../spread-engine/quote-service.ts';
 import type { SpreadEngine } from '../spread-engine/spread-engine.ts';
 import { applyFillToPosition, planExecution } from './execution.ts';
-import { TYPE_LABEL, isConditional, slippageBound, triggerFor, triggerHit, waitingForTrigger, watchedPrice } from './conditional.ts';
+import { TYPE_LABEL, isConditional, slippageBound, triggerFor, triggerHit, waitingForTrigger, watchedPrice, wakeOf } from './conditional.ts';
 import type { Conditional, Trigger } from './conditional.ts';
 import type { PositionState } from './execution.ts';
 
@@ -131,6 +131,9 @@ const D = (text: string): Decimal => Decimal.parse(text);
  * Validation errors and unavailable market data abort before anything is written, so the same
  * clientOrderId can be retried.
  */
+/** Relative margin of the wake pre-filter (doubles); the exact comparison on decimals follows it. */
+const WAKE_MARGIN = 1e-9;
+
 export class DemoLedger {
   private readonly options: Options;
   private readonly newId: () => string;
@@ -314,6 +317,7 @@ export class DemoLedger {
       order.open ? 1 : 0,
       order.lockedAmount,
     );
+    this.indexWake(order);
     return order;
   }
 
@@ -770,6 +774,7 @@ export class DemoLedger {
         order.open ? 1 : 0,
         order.lockedAmount,
       );
+      this.indexWake(order);
       // The marketable part fills right away, like on an exchange.
       const final = order.open ? (this.fillOpenOrder(userId, order, pair, context, now) ?? order) : order;
       return { order: final, replayed: false, balances: this.balanceViews(userId) };
@@ -822,16 +827,31 @@ export class DemoLedger {
    */
   matchOpenOrders(): number {
     const { db, pairs, clock, logger } = this.options;
-    const symbols = db.all<{ symbol: string }>('SELECT DISTINCT symbol FROM demo_orders WHERE is_open = 1').map((r) => r.symbol);
+    // The configured pairs (an order of a pair that is no longer configured can not be priced anyway).
+    const symbols = pairs.symbols();
     let touched = 0;
     for (const symbol of symbols) {
       const pair = pairs.get(symbol);
       if (pair === undefined) continue;
       const context = pair.getExecutionContext();
       if (!context.ok) continue;
+      // Phase 12: only the orders whose wake level the price has reached (index demo_orders_wake), in
+      // the order they were placed. The margin covers the double rounding of the pre-filter; the exact
+      // decision is made below on decimals, as before.
+      const bid = Number(context.quote.bid.toString());
+      const ask = Number(context.quote.ask.toString());
+      const pick = (side: 'BUY' | 'SELL', dir: 'UP' | 'DOWN') =>
+        `SELECT seq, order_id, user_id, payload FROM demo_orders INDEXED BY demo_orders_wake WHERE is_open = 1 AND symbol = ? AND side = '${side}' AND wake_dir = '${dir}' AND wake_price ${dir === 'DOWN' ? '>=' : '<='} ?`;
       const candidates = db.all<{ order_id: string; user_id: string; payload: string }>(
-        'SELECT order_id, user_id, payload FROM demo_orders WHERE is_open = 1 AND symbol = ? ORDER BY seq ASC',
+        `${pick('BUY', 'DOWN')} UNION ALL ${pick('BUY', 'UP')} UNION ALL ${pick('SELL', 'UP')} UNION ALL ${pick('SELL', 'DOWN')} ORDER BY seq ASC`,
         symbol,
+        ask * (1 - WAKE_MARGIN),
+        symbol,
+        ask * (1 + WAKE_MARGIN),
+        symbol,
+        bid * (1 + WAKE_MARGIN),
+        symbol,
+        bid * (1 - WAKE_MARGIN),
       );
       for (const candidate of candidates) {
         const order = normalizeOrder(JSON.parse(candidate.payload) as DemoOrder);
@@ -1030,15 +1050,25 @@ export class DemoLedger {
   }
 
   private saveOrder(userId: string, order: DemoOrder): void {
+    const wake = wakeOf(order);
     this.options.db.run(
-      'UPDATE demo_orders SET status = ?, payload = ?, is_open = ?, locked = ? WHERE user_id = ? AND order_id = ?',
+      'UPDATE demo_orders SET status = ?, payload = ?, is_open = ?, locked = ?, wake_dir = ?, wake_price = ? WHERE user_id = ? AND order_id = ?',
       order.status,
       JSON.stringify(order),
       order.open ? 1 : 0,
       order.lockedAmount,
+      wake?.dir ?? null,
+      wake?.price ?? null,
       userId,
       order.orderId,
     );
+  }
+
+  /** Phase 12: the level that wakes a just-inserted open order (see wakeOf). */
+  private indexWake(order: DemoOrder): void {
+    const wake = wakeOf(order);
+    if (wake === null) return;
+    this.options.db.run('UPDATE demo_orders SET wake_dir = ?, wake_price = ? WHERE order_id = ?', wake.dir, wake.price, order.orderId);
   }
 
   private writePosition(userId: string, asset: string, next: PositionState, now: number): void {

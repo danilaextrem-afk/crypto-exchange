@@ -362,4 +362,23 @@ ALTER TABLE price_alerts ADD COLUMN base_price TEXT;
 CREATE INDEX demo_orders_user_open ON demo_orders(user_id, symbol) WHERE is_open = 1;
 `,
   },
+  {
+    version: 13,
+    name: 'Phase 12: wake index of open orders (the matching round no longer reads every open order)',
+    sql: `
+-- The price level that wakes an open order and the side it is crossed from (see conditional.ts, wakeOf).
+-- wake_price is a double used only to pre-select candidates; the decision is made on exact decimals.
+ALTER TABLE demo_orders ADD COLUMN wake_dir TEXT;
+ALTER TABLE demo_orders ADD COLUMN wake_price REAL;
+UPDATE demo_orders SET
+  wake_dir = CASE
+    WHEN json_extract(payload, '$.stopPrice') IS NOT NULL AND json_extract(payload, '$.triggered') = 0 THEN COALESCE(json_extract(payload, '$.trigger'), 'UP')
+    WHEN side = 'BUY' THEN 'DOWN' ELSE 'UP' END,
+  wake_price = CAST(CASE
+    WHEN json_extract(payload, '$.stopPrice') IS NOT NULL AND json_extract(payload, '$.triggered') = 0 THEN json_extract(payload, '$.stopPrice')
+    ELSE json_extract(payload, '$.limitPrice') END AS REAL)
+WHERE is_open = 1;
+CREATE INDEX demo_orders_wake ON demo_orders(symbol, side, wake_dir, wake_price) WHERE is_open = 1;
+`,
+  },
 ];
