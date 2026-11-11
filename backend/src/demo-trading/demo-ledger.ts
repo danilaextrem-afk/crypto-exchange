@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Clock } from '../common/clock.ts';
+import type { SystemLedger } from '../accounting/system-ledger.ts';
 import { Decimal } from '../common/decimal.ts';
 import { AppError, ErrorCodes } from '../common/errors.ts';
 import type { Logger } from '../common/logger.ts';
@@ -109,6 +110,8 @@ export interface PositionRow extends PositionState {
 }
 
 interface Options {
+  /** Phase 12: the system side of every posting (double entry). Optional for older tests. */
+  readonly accounting?: SystemLedger;
   readonly db: Database;
   readonly config: DemoConfig;
   readonly quoteAsset: string;
@@ -566,6 +569,7 @@ export class DemoLedger {
         this.ledgerEntry(userId, 'TRADE', baseAsset, baseDelta, nextBase, orderId, now);
         this.ledgerEntry(userId, 'TRADE', quoteAsset, tradeAmount, quoteAfterTrade, orderId, now);
         if (orderFee.isPositive()) this.ledgerEntry(userId, 'FEE', quoteAsset, orderFee.neg(), nextQuote, orderId, now);
+        this.options.accounting?.spread(quoteAsset, plan.spreadCost, orderId, now);
         const position = this.position(userId, baseAsset);
         const next = applyFillToPosition(position, { side: input.side, quantity: filled, notional, fee: orderFee }, precision);
         db.run(
@@ -640,6 +644,7 @@ export class DemoLedger {
     this.ensureAccount(userId);
     db.transaction(() => {
       const now = clock.now();
+      this.burnFunds(userId, now);
       for (const table of ['demo_trades', 'demo_orders', 'demo_ledger', 'demo_positions', 'demo_balances', 'demo_equity_snapshots']) {
         db.run(`DELETE FROM ${table} WHERE user_id = ?`, userId);
       }
@@ -647,6 +652,23 @@ export class DemoLedger {
       this.writeInitialBalance(userId, 'RESET', now);
     });
     return this.getAccount(userId);
+  }
+
+  /**
+   * Phase 12: the user's DEMO funds are about to be deleted (reset, account deletion): the system side
+   * takes them back, so the books still balance. Call inside the transaction that deletes the rows.
+   */
+  burnFunds(userId: string, now: number = this.options.clock.now()): void {
+    const { accounting, db } = this.options;
+    if (accounting === undefined) return;
+    const free = new Map<string, Decimal>();
+    for (const row of db.all<{ asset: string; amount: string }>('SELECT asset, amount FROM demo_balances WHERE user_id = ?', userId)) free.set(row.asset, Decimal.parse(row.amount));
+    const locked = new Map<string, Decimal>();
+    for (const row of db.all<{ payload: string; locked: string }>("SELECT payload, locked FROM demo_orders WHERE user_id = ? AND is_open = 1 AND locked != '0'", userId)) {
+      const asset = (JSON.parse(row.payload) as DemoOrder).lockedAsset;
+      if (asset !== null && asset !== undefined) locked.set(asset, (locked.get(asset) ?? Decimal.ZERO).add(Decimal.parse(row.locked)));
+    }
+    accounting.burn(free, locked, now);
   }
 
   // ================================================================ limit orders (Phase 5)
@@ -945,6 +967,7 @@ export class DemoLedger {
     this.ledgerEntry(userId, 'TRADE', baseAsset, baseDelta, base, order.orderId, now);
     this.ledgerEntry(userId, 'TRADE', quoteAsset, tradeQuote, quoteAfterTrade, order.orderId, now);
     if (fee.isPositive()) this.ledgerEntry(userId, 'FEE', quoteAsset, fee.neg(), quote, order.orderId, now);
+    this.options.accounting?.spread(quoteAsset, plan.spreadCost, order.orderId, now);
     const position = applyFillToPosition(this.position(userId, baseAsset), { side: order.side, quantity: plan.filledQuantity, notional: plan.notional, fee }, precision);
     this.writePosition(userId, baseAsset, position, now);
 
@@ -1154,6 +1177,8 @@ export class DemoLedger {
   }
 
   private ledgerEntry(userId: string, kind: DemoLedgerKind, asset: string, amount: Decimal, balanceAfter: Decimal, orderId: string | null, now: number): void {
+    // Phase 12: the equal and opposite posting on a system account, in the same transaction.
+    this.options.accounting?.mirror(kind, asset, amount, orderId, now);
     this.options.db.run(
       'INSERT INTO demo_ledger (entry_id, user_id, kind, asset, amount, balance_after, order_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       `demo_led_${this.newId()}`,

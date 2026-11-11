@@ -149,6 +149,9 @@ export interface EmailConfig {
 /** Operator access to monitoring (GET /v1/ops/ai). Without a token the endpoint does not exist. */
 export interface OpsConfig {
   readonly token: string | undefined;
+  /** Phase 12: how often the books are reconciled (0 — only on request) and how many users are checked in detail each time. */
+  readonly reconcileIntervalMs: number;
+  readonly reconcileSampleUsers: number;
 }
 
 export interface WsConfig {
@@ -636,7 +639,7 @@ export function loadConfig(env: Env): AppConfig {
 
   const opsToken = r.optionalStr('OPS_TOKEN');
   if (opsToken !== undefined && !/^[A-Za-z0-9_-]{32,256}$/.test(opsToken)) r.problems.push('OPS_TOKEN must be 32-256 characters: letters, digits, "-" or "_"');
-  const ops: OpsConfig = { token: opsToken };
+  const ops: OpsConfig = { token: opsToken, reconcileIntervalMs: r.int('RECONCILE_INTERVAL_MS', 600_000, 0, 86_400_000), reconcileSampleUsers: r.int('RECONCILE_SAMPLE_USERS', 200, 0, 100_000) };
 
   const port = r.int('PORT', 8080, 0, 65_535);
   const host = r.str('HOST', '127.0.0.1', /^[A-Za-z0-9.:-]{1,253}$/);

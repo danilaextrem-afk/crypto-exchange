@@ -35,6 +35,8 @@ export interface AccountHooks {
   onUserCreated?(userId: string): void;
   onPasswordChanged?(userId: string): void;
   onEmailVerified?(userId: string): void;
+  /** Phase 12: runs inside the deletion transaction, before the rows go (the books take the DEMO funds back). */
+  onBeforeDelete?(userId: string): void;
 }
 
 export type VerificationState = EmailVerificationView;
@@ -391,7 +393,10 @@ export class AccountsService {
   async deleteAccount(userId: string, password: string): Promise<void> {
     const row = this.requireRow(userId);
     if (!(await verifyPassword(password, row.password_hash))) throw this.invalidCredentials('Пароль указан неверно');
-    this.db.run('DELETE FROM users WHERE id = ?', userId);
+    this.db.transaction(() => {
+      this.hooks.onBeforeDelete?.(userId);
+      this.db.run('DELETE FROM users WHERE id = ?', userId);
+    });
     this.failures.delete(row.email);
     this.logger.info('Account deleted', { userId });
     this.audit('account.deleted', { userId });

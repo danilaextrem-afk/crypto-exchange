@@ -26,6 +26,7 @@ import type { MarketStatsService } from '../market-data/market-stats.ts';
 import type { CandleInterval } from '../contracts/api-types.ts';
 import type { NotificationsService } from '../notifications/notifications-service.ts';
 import type { PortfolioService } from '../portfolio/portfolio-service.ts';
+import type { ReconciliationService } from '../accounting/reconciliation.ts';
 import type { LiquidityAggregator } from '../liquidity/aggregator.ts';
 import { loadIntelligence } from '../market-data/intelligence.ts';
 import { JournalService, parseJournalUpdate } from '../journal/journal-service.ts';
@@ -57,6 +58,8 @@ export interface HttpApiOptions {
   readonly journal?: JournalService;
   /** Phase 12: reference price venues and the price check; optional for older tests. */
   readonly liquidity?: LiquidityAggregator;
+  /** Phase 12: reconciliation of the DEMO books (ops only). */
+  readonly reconciliation?: ReconciliationService;
 }
 
 /** Said with every comparison: other venues' prices are never VeltriX liquidity. */
@@ -905,6 +908,17 @@ function symbolFilter(url: URL): string | null {
       handler: async ({ req, ip }) => {
         requireOps(req, ip);
         return ok(await ai.probe());
+      },
+    },
+    {
+      // Phase 12: a full reconciliation of the DEMO books, on request. Totals only, no personal data.
+      method: 'GET',
+      pattern: /^\/v1\/ops\/reconciliation$/,
+      auth: false,
+      handler: ({ req, ip }) => {
+        requireOps(req, ip);
+        if (options.reconciliation === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
+        return ok(options.reconciliation.run({ users: 'all' }));
       },
     },
     {

@@ -381,4 +381,27 @@ WHERE is_open = 1;
 CREATE INDEX demo_orders_wake ON demo_orders(symbol, side, wake_dir, wake_price) WHERE is_open = 1;
 `,
   },
+  {
+    version: 14,
+    name: 'Phase 12: system accounts — the other side of every DEMO posting (double entry), for reconciliation',
+    sql: `
+-- No user ids here: the system side survives an account reset or deletion.
+CREATE TABLE system_ledger (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  account TEXT NOT NULL CHECK (account IN ('ISSUANCE', 'RESERVED', 'MARKET', 'SPREAD', 'FEES')),
+  asset TEXT NOT NULL,
+  amount TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  order_id TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX system_ledger_account ON system_ledger(account, asset, seq);
+CREATE TABLE system_balances (
+  account TEXT NOT NULL,
+  asset TEXT NOT NULL,
+  amount TEXT NOT NULL,
+  PRIMARY KEY (account, asset)
+) WITHOUT ROWID;
+`,
+  },
 ];
