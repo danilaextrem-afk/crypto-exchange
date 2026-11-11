@@ -123,7 +123,21 @@ export function reserveEstimate(kind: FormKind, side: OrderSide, quantity: numbe
 export type Built = { kind: 'order'; body: PlaceOrderRequest } | { kind: 'oco'; body: PlaceOcoRequest };
 
 /** The request for the server. */
-export function buildRequest(kind: FormKind, input: { clientOrderId: string; symbol: string; side: OrderSide; quantity: string; limitPrice: string | null; stopPrice: string | null }): Built {
+/** Final release: how long a LIMIT order stays in the book. */
+export type Expiry = 'gtc' | '1d' | '7d';
+export const EXPIRY_OPTIONS: readonly { value: Expiry; label: string }[] = [
+  { value: 'gtc', label: 'До отмены' },
+  { value: '1d', label: '1 день' },
+  { value: '7d', label: '7 дней' },
+];
+/** expiresAt for the server (ms), or null for good-till-cancelled. */
+export function expiryAt(choice: Expiry, now: number): number | null {
+  if (choice === '1d') return now + 86_400_000;
+  if (choice === '7d') return now + 7 * 86_400_000;
+  return null;
+}
+
+export function buildRequest(kind: FormKind, input: { clientOrderId: string; symbol: string; side: OrderSide; quantity: string; limitPrice: string | null; stopPrice: string | null; expiresAt?: number | null }): Built {
   const base = { clientOrderId: input.clientOrderId, symbol: input.symbol, side: input.side, quantity: input.quantity };
   if (kind === 'OCO') return { kind: 'oco', body: { ...base, limitPrice: input.limitPrice ?? '', stopPrice: input.stopPrice ?? '' } };
   const type: OrderType = kind;
@@ -134,6 +148,7 @@ export function buildRequest(kind: FormKind, input: { clientOrderId: string; sym
       type,
       ...(needsLimit(kind) && input.limitPrice !== null ? { limitPrice: input.limitPrice } : {}),
       ...(needsStop(kind) && input.stopPrice !== null ? { stopPrice: input.stopPrice } : {}),
+      ...(kind === 'LIMIT' && typeof input.expiresAt === 'number' ? { expiresAt: input.expiresAt } : {}),
     },
   };
 }

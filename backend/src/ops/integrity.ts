@@ -88,7 +88,7 @@ export function checkIntegrity(db: Database, now: () => number = Date.now): Inte
       continue;
     }
     if (Number(row.is_open) !== 1 && !l.isZero()) add('closed_order_reserves', row.user_id, row.asset, 'a closed order still holds a reservation');
-    if (Number(row.is_open) === 1 && ['FILLED', 'CANCELED', 'CANCELLED', 'REJECTED'].includes(row.status)) add('open_but_final', row.user_id, row.asset, `order is open but status is ${row.status}`);
+    if (Number(row.is_open) === 1 && ['FILLED', 'CANCELED', 'CANCELLED', 'REJECTED', 'EXPIRED'].includes(row.status)) add('open_but_final', row.user_id, row.asset, `order is open but status is ${row.status}`);
     const k = key(row.user_id, row.asset);
     reserved.set(k, (reserved.get(k) ?? Decimal.ZERO).add(l));
   }

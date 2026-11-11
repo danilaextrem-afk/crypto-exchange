@@ -89,7 +89,7 @@ export class JournalService {
 
   private executedOrders(userId: string): DemoOrder[] {
     return this.db
-      .all<{ payload: string }>("SELECT payload FROM demo_orders WHERE user_id = ? AND status IN ('FILLED', 'PARTIALLY_FILLED', 'CANCELLED') ORDER BY seq DESC LIMIT 5000", userId)
+      .all<{ payload: string }>("SELECT payload FROM demo_orders WHERE user_id = ? AND status IN ('FILLED', 'PARTIALLY_FILLED', 'CANCELLED', 'EXPIRED') ORDER BY seq DESC LIMIT 5000", userId)
       .map((r) => normalizeOrder(JSON.parse(r.payload) as DemoOrder))
       .filter((o) => Decimal.parse(o.filledQuantity).isPositive());
   }

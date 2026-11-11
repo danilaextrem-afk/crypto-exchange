@@ -180,7 +180,7 @@ Phase 11. Отдаёт `MarketIntelligence` по всем парам VeltriX. Ц
 Сброс: история, позиции и балансы удаляются, начальный баланс зачисляется заново (запись `RESET`). Возвращает `DemoAccount`.
 
 ### `POST /v1/demo/orders` 🔒
-`PlaceOrderRequest`: `{ clientOrderId (8–64 [A-Za-z0-9_-]), symbol?, side: "BUY" | "SELL", type?: "MARKET" | "LIMIT" | "STOP_MARKET" | "STOP_LIMIT" | "TAKE_PROFIT", quantity, maxSlippagePercent? (MARKET, STOP_MARKET, TAKE_PROFIT), limitPrice? (обязательно для LIMIT и STOP_LIMIT), stopPrice? (обязательно для условных) }`.
+`PlaceOrderRequest`: `{ clientOrderId (8–64 [A-Za-z0-9_-]), symbol?, side: "BUY" | "SELL", type?: "MARKET" | "LIMIT" | "STOP_MARKET" | "STOP_LIMIT" | "TAKE_PROFIT", quantity, maxSlippagePercent? (MARKET, STOP_MARKET, TAKE_PROFIT), limitPrice? (обязательно для LIMIT и STOP_LIMIT), stopPrice? (обязательно для условных), expiresAt? (только LIMIT) }`.
 
 Исполнение: рыночная заявка проходит уровни стакана биржи от лучшего, к каждому уровню применяется спред VeltriX; останавливается, когда количество набрано, видимый объём кончился или следующий уровень дальше `maxSlippagePercent` (по умолчанию `DEMO_DEFAULT_MAX_SLIPPAGE_PERCENT`) от лучшей цены — тогда `PARTIALLY_FILLED`, остаток отменяется. Сумма уровня: покупка — вверх, продажа — вниз до `QUOTE_PRECISION`. Комиссия `DEMO_FEE_PERCENT` в USDT, округление вверх.
 
@@ -197,6 +197,7 @@ Phase 11. Отдаёт `MarketIntelligence` по всем парам VeltriX. Ц
 - При выставлении средства **резервируются**: для покупки — `quantity × limitPrice` (округление вверх) плюс комиссия, для продажи — `quantity` базового актива. Запись `ORDER_LOCK`; в балансе это `locked`.
 - Исполняется только по ценам VeltriX не хуже лимита (покупка — ≤, продажа — ≥): сразу на доступный объём, остальное — когда цена дойдёт (проверка каждые `DEMO_LIMIT_CHECK_MS`, только при `live`-данных; без живых данных заявка ждёт). Каждое исполнение оплачивается из резерва (`ORDER_UNLOCK` → `TRADE` → `FEE`); неиспользованный остаток возвращается при полном исполнении или отмене.
 - Статусы: `NEW` → `PARTIALLY_FILLED` (`open: true`) → `FILLED`, или `CANCELLED`. Отклонение (`REJECTED`) — как у рыночной, без резерва.
+- **Срок действия (финальный выпуск).** `expiresAt` — время в миллисекундах, от 1 минуты до 90 дней вперёд, иначе `400 INVALID_REQUEST` (границы в `details`); без него заявка действует до отмены. Входит в ключ повтора: тот же `clientOrderId` с другим сроком — `409 IDEMPOTENCY_CONFLICT`. Когда срок наступил, заявка закрывается до очередного сопоставления (после срока не исполняется, даже если цена пришла): статус `EXPIRED`, резерв остатка возвращается (`ORDER_UNLOCK`), исполненная часть остаётся.
 - Не больше `DEMO_MAX_OPEN_ORDERS` (50) открытых заявок: иначе `409 LIMIT_REACHED`.
 - Демо-заявки **не попадают в стакан биржи** и не влияют на цены; объём уровня стакана для каждой заявки свой.
 

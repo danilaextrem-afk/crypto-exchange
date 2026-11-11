@@ -21,7 +21,8 @@ export type OrderSide = 'BUY' | 'SELL';
  * FILLED; or CANCELLED (by the user; `filledQuantity` keeps what was filled before). `open` says
  * whether the order still waits in the book.
  */
-export type OrderStatus = 'NEW' | 'FILLED' | 'PARTIALLY_FILLED' | 'CANCELLED' | 'REJECTED';
+/** EXPIRED (final release): a LIMIT order with expiresAt reached its time; the reserved rest was returned. */
+export type OrderStatus = 'NEW' | 'FILLED' | 'PARTIALLY_FILLED' | 'CANCELLED' | 'REJECTED' | 'EXPIRED';
 /**
  * Phase 11 adds conditional orders. They wait (status NEW, `triggered: false`) until the VeltriX price of
  * their side (SELL: bid, BUY: ask) reaches `stopPrice`, then execute:
@@ -392,6 +393,8 @@ export interface DemoOrder {
   triggeredAt?: number | null;
   /** Both legs of one OCO carry the same id. */
   ocoGroupId?: string | null;
+  /** LIMIT orders (final release): good till this time (ms); null = good till cancelled. */
+  expiresAt?: number | null;
   /** true while a limit order waits for its price. Market orders are never open. */
   open: boolean;
   /** Reserved by this order right now (quote for BUY incl. fee, base for SELL); "0" when closed. */

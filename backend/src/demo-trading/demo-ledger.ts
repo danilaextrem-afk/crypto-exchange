@@ -52,6 +52,8 @@ export interface PlaceOrderInput {
   readonly limitPrice?: Decimal | null;
   /** Required for STOP_MARKET, STOP_LIMIT and TAKE_PROFIT (Phase 11). */
   readonly stopPrice?: Decimal | null;
+  /** LIMIT only (final release): good till this time; null/omitted = good till cancelled. */
+  readonly expiresAt?: number | null;
 }
 
 /** OCO (Phase 11): a LIMIT leg and a stop leg sharing one reservation. */
@@ -136,6 +138,9 @@ const D = (text: string): Decimal => Decimal.parse(text);
  */
 /** Relative margin of the wake pre-filter (doubles); the exact comparison on decimals follows it. */
 const WAKE_MARGIN = 1e-9;
+/** Final release: limits of a LIMIT order's expiresAt (good-till-date). */
+const MIN_EXPIRY_MS = 60_000;
+const MAX_EXPIRY_MS = 90 * 86_400_000;
 
 /**
  * Phase 12: the open orders of one pair whose wake level the price has reached — four range searches on
@@ -706,7 +711,9 @@ export class DemoLedger {
     if (price === null) throw new AppError(ErrorCodes.INVALID_PRICE, 'limitPrice is required for LIMIT orders', 400);
     const symbol = pair.config.symbol;
     const baseAsset = pair.config.baseAsset;
-    const fingerprint = `${symbol}|${input.side}|${input.quantity.toString()}|LIMIT|${price.toString()}`;
+    const expiresAt = input.expiresAt ?? null;
+    // Without an expiry the fingerprint stays as before: replays of older requests still match.
+    const fingerprint = `${symbol}|${input.side}|${input.quantity.toString()}|LIMIT|${price.toString()}${expiresAt === null ? '' : `|exp:${expiresAt}`}`;
 
     return db.transaction(() => {
       const known = db.get<{ fingerprint: string; payload: string }>('SELECT fingerprint, payload FROM demo_orders WHERE user_id = ? AND client_order_id = ?', userId, input.clientOrderId);
@@ -733,6 +740,12 @@ export class DemoLedger {
           min: reference.sub(band).toString(),
           max: reference.add(band).toString(),
         });
+      }
+      if (expiresAt !== null) {
+        const nowMs = clock.now();
+        if (expiresAt < nowMs + MIN_EXPIRY_MS || expiresAt > nowMs + MAX_EXPIRY_MS) {
+          throw new AppError(ErrorCodes.INVALID_REQUEST, 'expiresAt must be from 1 minute to 90 days from now', 400, { min: nowMs + MIN_EXPIRY_MS, max: nowMs + MAX_EXPIRY_MS });
+        }
       }
       const openCount = db.get<{ n: number }>('SELECT COUNT(*) AS n FROM demo_orders WHERE user_id = ? AND is_open = 1', userId)?.n ?? 0;
       if (Number(openCount) >= config.maxOpenOrders) {
@@ -767,6 +780,7 @@ export class DemoLedger {
         triggered: true,
         triggeredAt: null,
         ocoGroupId: null,
+        expiresAt,
         open: reject === null,
         lockedAmount: reject === null ? reserve.toString() : '0',
         lockedAsset,
@@ -845,6 +859,38 @@ export class DemoLedger {
     });
   }
 
+  /**
+   * Final release: closes every open LIMIT order whose expiresAt has passed, as EXPIRED, and returns
+   * the reserved rest (what was filled stays filled). Each order is its own transaction that re-reads
+   * the row, like a cancel. Returns the number of orders that expired.
+   */
+  expireOrders(now: number = this.options.clock.now()): number {
+    const { db } = this.options;
+    const due = db.all<{ user_id: string; order_id: string }>('SELECT user_id, order_id FROM demo_orders INDEXED BY demo_orders_expire WHERE is_open = 1 AND expire_at IS NOT NULL AND expire_at <= ? ORDER BY expire_at ASC LIMIT 500', now);
+    let expired = 0;
+    for (const { user_id: userId, order_id: orderId } of due) {
+      const done = db.transaction(() => {
+        const row = db.get<{ payload: string; is_open: number }>('SELECT payload, is_open FROM demo_orders WHERE user_id = ? AND order_id = ?', userId, orderId);
+        if (row === undefined || Number(row.is_open) !== 1) return false;
+        const order = normalizeOrder(JSON.parse(row.payload) as DemoOrder);
+        if (typeof order.expiresAt !== 'number' || order.expiresAt > now) return false;
+        this.releaseLock(userId, order, now);
+        const partial = Decimal.parse(order.filledQuantity).isPositive();
+        this.saveOrder(userId, {
+          ...order,
+          status: 'EXPIRED',
+          open: false,
+          lockedAmount: '0',
+          updatedAt: now,
+          note: partial ? 'DEMO limit order expired after a partial fill; the reserved rest was returned.' : 'DEMO limit order expired; the reserved funds were returned.',
+        });
+        return true;
+      });
+      if (done) expired += 1;
+    }
+    return expired;
+  }
+
   /** Open limit orders of one account, oldest first. */
   openOrders(userId: string, symbol: string | null): DemoOrder[] {
     const rows = this.options.db.all<{ payload: string }>(
@@ -863,6 +909,8 @@ export class DemoLedger {
    */
   matchOpenOrders(): number {
     const { db, pairs, clock, logger } = this.options;
+    // Expired orders leave the book before matching: an order is never filled after its time.
+    this.expireOrders(clock.now());
     // The configured pairs (an order of a pair that is no longer configured can not be priced anyway).
     const symbols = pairs.symbols();
     let touched = 0;
@@ -1083,13 +1131,14 @@ export class DemoLedger {
   private saveOrder(userId: string, order: DemoOrder): void {
     const wake = wakeOf(order);
     this.options.db.run(
-      'UPDATE demo_orders SET status = ?, payload = ?, is_open = ?, locked = ?, wake_dir = ?, wake_price = ? WHERE user_id = ? AND order_id = ?',
+      'UPDATE demo_orders SET status = ?, payload = ?, is_open = ?, locked = ?, wake_dir = ?, wake_price = ?, expire_at = ? WHERE user_id = ? AND order_id = ?',
       order.status,
       JSON.stringify(order),
       order.open ? 1 : 0,
       order.lockedAmount,
       wake?.dir ?? null,
       wake?.price ?? null,
+      order.open ? (order.expiresAt ?? null) : null,
       userId,
       order.orderId,
     );
@@ -1097,6 +1146,7 @@ export class DemoLedger {
 
   /** Phase 12: the level that wakes a just-inserted open order (see wakeOf). */
   private indexWake(order: DemoOrder): void {
+    if (order.open && typeof order.expiresAt === 'number') this.options.db.run('UPDATE demo_orders SET expire_at = ? WHERE order_id = ?', order.expiresAt, order.orderId);
     const wake = wakeOf(order);
     if (wake === null) return;
     this.options.db.run('UPDATE demo_orders SET wake_dir = ?, wake_price = ? WHERE order_id = ?', wake.dir, wake.price, order.orderId);

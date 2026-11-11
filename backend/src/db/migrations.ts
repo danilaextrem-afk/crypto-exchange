@@ -480,4 +480,13 @@ ALTER TABLE support_tickets ADD COLUMN priority TEXT NOT NULL DEFAULT 'normal' C
 CREATE INDEX support_tickets_progress ON support_tickets(progress, priority);
 `,
   },
+  {
+    version: 17,
+    name: 'Final release: good-till-date LIMIT orders (EXPIRED status)',
+    sql: `
+-- When an open LIMIT order expires (ms); NULL = good till cancelled, and always NULL once closed.
+ALTER TABLE demo_orders ADD COLUMN expire_at INTEGER;
+CREATE INDEX demo_orders_expire ON demo_orders(expire_at) WHERE is_open = 1 AND expire_at IS NOT NULL;
+`,
+  },
 ];

@@ -3,8 +3,8 @@ import { KeyboardAvoidingView, Modal, Platform, Pressable, RefreshControl, Scrol
 
 import { ApiError, describeError, newClientOrderId } from '../api/client';
 import type { DemoAccount, DemoOrder, OrderSide, TradingPairView } from '../api/contracts';
-import { KIND_HINT, KIND_LABEL, STOP_KINDS, buildRequest, orderTypeLabel, stopRuleHint, checkOcoLimit, checkStop, isStopKind, needsLimit, needsStop, reserveEstimate, slippageBound, triggerText } from './conditionalForm';
-import type { FormKind } from './conditionalForm';
+import { KIND_HINT, KIND_LABEL, STOP_KINDS, buildRequest, EXPIRY_OPTIONS, expiryAt, orderTypeLabel, stopRuleHint, checkOcoLimit, checkStop, isStopKind, needsLimit, needsStop, reserveEstimate, slippageBound, triggerText } from './conditionalForm';
+import type { Expiry, FormKind } from './conditionalForm';
 import { api } from '../api/runtime';
 import { useAuth, useSettings } from '../auth/AuthProvider';
 import { Button, DemoBadge, ErrorState, LoadingState } from '../components';
@@ -127,6 +127,8 @@ interface PendingOrder {
   readonly kind: FormKind;
   readonly limitPrice: string | null;
   readonly stopPrice: string | null;
+  /** LIMIT only: good till this time (ms); null = till cancelled. Fixed when the order is confirmed. */
+  readonly expiresAt: number | null;
 }
 
 export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplainError, onOpenCoin }: Props) {
@@ -182,6 +184,7 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
   /** Why the last «Купить»/«Продать» press did not send (a stop on the wrong side, an OCO target…). */
   const [formError, setFormError] = useState<string | null>(null);
   const [limitText, setLimitText] = useState('');
+  const [expiry, setExpiry] = useState<Expiry>('gtc');
   const openOrders = useRemote(() => (symbol === null ? Promise.resolve({ items: [], nextCursor: null }) : api.openOrders(symbol)), [symbol]);
   // Limit orders fill on the server when the price comes: refresh the list while the screen is open.
   const reloadOpen = openOrders.reload;
@@ -286,7 +289,7 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
       const sidePrice = quoteState.quote === null ? null : orderSide === 'BUY' ? quoteState.quote.ask : quoteState.quote.bid;
       const at = limitPrice ?? stopPrice ?? sidePrice;
       const sideEstimate = at === null ? null : estimateNotional(check.quantity, at);
-      const order: PendingOrder = { clientOrderId: newClientOrderId(), quantity: check.quantity, side: orderSide, symbol: pair.symbol, kind: orderType, limitPrice, stopPrice };
+      const order: PendingOrder = { clientOrderId: newClientOrderId(), quantity: check.quantity, side: orderSide, symbol: pair.symbol, kind: orderType, limitPrice, stopPrice, expiresAt: orderType === 'LIMIT' ? expiryAt(expiry, Date.now()) : null };
       if (!settings.confirmOrders) {
         void submit(order);
         return;
@@ -299,14 +302,14 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
           : stopPrice !== null
             ? `${KIND_LABEL[orderType]}. ${triggerText(orderType, orderSide, formatDecimal(stopPrice, 2), sideCurrent)} ${orderType === 'STOP_LIMIT' ? `Затем лимит ${formatDecimal(limitPrice, 2)} ${pair.quoteAsset}.` : `Исполнится не хуже ${formatDecimal(String(bound), 2)} ${pair.quoteAsset} (граница проскальзывания).`} Резерв ставится сейчас и вернётся при отмене.`
             : limitPrice !== null
-              ? `Лимит ${formatDecimal(limitPrice, 2)} ${pair.quoteAsset}: исполнится по этой цене или лучше. Резерв вернётся при отмене.`
+              ? `Лимит ${formatDecimal(limitPrice, 2)} ${pair.quoteAsset}: исполнится по этой цене или лучше. ${expiry === 'gtc' ? 'Действует до отмены.' : `Действует ${expiry === '1d' ? '1 день' : '7 дней'}, затем закроется со статусом «Истекла».`} Резерв вернётся при отмене или по истечении срока.`
               : 'По рынку.';
       showAlert(`DEMO: ${orderSide === 'BUY' ? 'купить' : 'продать'} ${formatDecimal(check.quantity)} ${pair.baseAsset}?`, `${how} Виртуальные средства.${total}`, [
         { text: 'Отмена', style: 'cancel' },
         { text: orderSide === 'BUY' ? 'Купить' : 'Продать', onPress: () => void submit(order) },
       ]);
     },
-    [pair, check, live, side, settings.confirmOrders, fee, submit, limit, priceCheck, orderType, quoteState.quote, stopped, stopInput, slippagePercent],
+    [pair, check, live, side, settings.confirmOrders, fee, submit, limit, priceCheck, orderType, quoteState.quote, stopped, stopInput, slippagePercent, expiry],
   );
   const onPress = useCallback(() => placeSide(side), [placeSide, side]);
 
@@ -635,6 +638,11 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
               <Text style={[typography.label, { color: colors.accent }]}>Сейчас</Text>
             </Pressable>
           ) : null}
+        </View>
+      ) : null}
+      {orderType === 'LIMIT' ? (
+        <View style={styles.typeRow}>
+          <Segmented options={EXPIRY_OPTIONS.map((o) => ({ value: o.value, label: o.label }))} value={expiry} onChange={(next) => { setExpiry(next as Expiry); setResult(null); }} accessibilityLabel="Срок действия заявки" />
         </View>
       ) : null}
       <View style={styles.formTop}>

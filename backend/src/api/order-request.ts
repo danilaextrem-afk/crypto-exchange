@@ -8,7 +8,7 @@ import type { PlaceOcoInput, PlaceOrderInput } from '../demo-trading/demo-ledger
 
 const CLIENT_ORDER_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 const SYMBOL_RE = /^[A-Z0-9]{4,20}$/;
-const ORDER_FIELDS = new Set(['clientOrderId', 'symbol', 'side', 'type', 'quantity', 'maxSlippagePercent', 'limitPrice', 'stopPrice']);
+const ORDER_FIELDS = new Set(['clientOrderId', 'symbol', 'side', 'type', 'quantity', 'maxSlippagePercent', 'limitPrice', 'stopPrice', 'expiresAt']);
 const OCO_FIELDS = new Set(['clientOrderId', 'symbol', 'side', 'quantity', 'maxSlippagePercent', 'limitPrice', 'stopPrice', 'stopLimitPrice']);
 const TYPES = new Set(['MARKET', 'LIMIT', 'STOP_MARKET', 'STOP_LIMIT', 'TAKE_PROFIT']);
 
@@ -70,6 +70,11 @@ export function parsePlaceOrder(body: unknown): PlaceOrderInput {
   const needsStop = orderType === 'STOP_MARKET' || orderType === 'STOP_LIMIT' || orderType === 'TAKE_PROFIT';
   if (!needsLimit && limitPrice !== undefined) throw badRequest(`limitPrice is not used by ${orderType} orders`);
   if (!needsStop && stopPrice !== undefined) throw badRequest(`stopPrice is only used by STOP_MARKET, STOP_LIMIT and TAKE_PROFIT orders`);
+  const { expiresAt } = record;
+  if (expiresAt !== undefined && expiresAt !== null) {
+    if (orderType !== 'LIMIT') throw badRequest('expiresAt is only used by LIMIT orders');
+    if (typeof expiresAt !== 'number' || !Number.isSafeInteger(expiresAt) || expiresAt <= 0) throw badRequest('expiresAt must be a time in milliseconds since 1970 (integer)');
+  }
   return {
     clientOrderId: c.clientOrderId,
     symbol: c.symbol,
@@ -79,5 +84,6 @@ export function parsePlaceOrder(body: unknown): PlaceOrderInput {
     type: orderType,
     limitPrice: needsLimit ? price(limitPrice, 'limitPrice') : null,
     stopPrice: needsStop ? price(stopPrice, 'stopPrice') : null,
+    expiresAt: typeof expiresAt === 'number' ? expiresAt : null,
   };
 }

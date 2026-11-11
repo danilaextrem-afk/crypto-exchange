@@ -1,4 +1,4 @@
-import { buildRequest, checkOcoLimit, checkStop, orderTypeLabel, reserveEstimate, slippageBound, stopWhere, triggerText } from '../conditionalForm';
+import { buildRequest, checkOcoLimit, checkStop, orderTypeLabel, reserveEstimate, slippageBound, stopWhere, triggerText, EXPIRY_OPTIONS, expiryAt } from '../conditionalForm';
 
 describe('Phase 11 order form (mirrors the server rules)', () => {
   it('where the stop must be', () => {
@@ -39,5 +39,19 @@ describe('Phase 11 order form (mirrors the server rules)', () => {
     expect(orderTypeLabel({ type: 'LIMIT', side: 'BUY' })).toBe('Лимит');
     expect(triggerText('STOP_MARKET', 'SELL', '59000', 59940)).toBe('Сработает, когда цена продажи упадёт до 59000.');
     expect(triggerText('STOP_LIMIT', 'BUY', '61000', 60060)).toBe('Сработает, когда цена покупки вырастет до 61000.');
+  });
+});
+
+describe('LIMIT expiry (final release)', () => {
+  it('turns the choice into expiresAt and sends it only with LIMIT', () => {
+    const now = 1_800_000_000_000;
+    expect(expiryAt('gtc', now)).toBeNull();
+    expect(expiryAt('1d', now)).toBe(now + 86_400_000);
+    expect(expiryAt('7d', now)).toBe(now + 7 * 86_400_000);
+    const input = { clientOrderId: 'c-123456789', symbol: 'BTCUSDT', side: 'BUY' as const, quantity: '0.01', limitPrice: '59000', stopPrice: '58000', expiresAt: now + 86_400_000 };
+    expect(buildRequest('LIMIT', input)).toEqual({ kind: 'order', body: { clientOrderId: 'c-123456789', symbol: 'BTCUSDT', side: 'BUY', quantity: '0.01', type: 'LIMIT', limitPrice: '59000', expiresAt: now + 86_400_000 } });
+    expect('expiresAt' in buildRequest('STOP_LIMIT', input).body).toBe(false);
+    expect('expiresAt' in buildRequest('LIMIT', { ...input, expiresAt: null }).body).toBe(false);
+    expect(EXPIRY_OPTIONS.map((o) => o.value)).toEqual(['gtc', '1d', '7d']);
   });
 });
