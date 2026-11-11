@@ -37,3 +37,5 @@ backend/tests-live/*-report.md
 backend/tests-live/last-run.md
 docs/design/wip/
 tools/android-e2e/sim-*.png
+tools/web-preview/screens/failed-step-*.png
+tools/web-site/screens/failed-step-*.png
