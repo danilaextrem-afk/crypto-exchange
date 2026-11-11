@@ -133,7 +133,7 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
   const { desktop, width } = useLayout();
   const [ordersTab, setOrdersTab] = useState<'open' | 'recent'>('open');
   const [pad, setPad] = useState<'price' | 'qty' | null>(null);
-  const phoneScroll = useRef<{ scrollTo(options: { y: number; animated?: boolean }): void } | null>(null);
+  const phoneScroll = useRef<ScrollView | null>(null);
   const stackY = useRef(0);
   // The outcome of a press scrolls into view ONCE, when it appears. Later layout changes above it (a
   // line that wraps differently, figures that re-measure) must never pull the user back to it.

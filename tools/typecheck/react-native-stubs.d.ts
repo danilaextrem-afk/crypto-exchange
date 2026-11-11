@@ -75,6 +75,7 @@ declare module 'react-native' {
   export const Text: (props: Props) => any;
   type StyleValue = object | readonly unknown[] | null | false | undefined;
   export const Pressable: (props: Handlers & { style?: StyleValue | ((state: { pressed: boolean }) => StyleValue); children?: unknown; [prop: string]: any }) => any;
+  export interface ScrollView { scrollTo(options: { x?: number; y?: number; animated?: boolean }): void; scrollToEnd(options?: { animated?: boolean }): void }
   export const ScrollView: Loose;
   export const TextInput: (props: Props) => any;
   export const RefreshControl: Loose;
