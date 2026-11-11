@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from 'node:crypto';
 import type { Database } from '../db/database.ts';
 
 /**
@@ -47,5 +47,34 @@ export class ServerSecrets {
 
   ipHash(ip: string): string {
     return this.hash('ip', ip).slice(0, 32);
+  }
+
+  /**
+   * Final release: reversible encryption for the few secrets the server must read back (the TOTP
+   * seed). AES-256-GCM, a key derived per purpose, a random 96-bit nonce; the purpose is bound as
+   * associated data. With SERVER_SECRET set, a stolen database or backup does not reveal the seeds.
+   */
+  seal(purpose: string, plaintext: string): string {
+    const key = createHmac('sha256', this.key).update(`seal\u0000${purpose}`, 'utf8').digest();
+    const iv = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', key, iv);
+    cipher.setAAD(Buffer.from(purpose, 'utf8'));
+    const body = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+    return `v1.${iv.toString('base64url')}.${body.toString('base64url')}.${cipher.getAuthTag().toString('base64url')}`;
+  }
+
+  /** The plaintext, or null when the value was not sealed with this key and purpose (or was altered). */
+  open(purpose: string, sealed: string): string | null {
+    const parts = sealed.split('.');
+    if (parts.length !== 4 || parts[0] !== 'v1') return null;
+    try {
+      const key = createHmac('sha256', this.key).update(`seal\u0000${purpose}`, 'utf8').digest();
+      const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(parts[1] as string, 'base64url'));
+      decipher.setAAD(Buffer.from(purpose, 'utf8'));
+      decipher.setAuthTag(Buffer.from(parts[3] as string, 'base64url'));
+      return Buffer.concat([decipher.update(Buffer.from(parts[2] as string, 'base64url')), decipher.final()]).toString('utf8');
+    } catch {
+      return null;
+    }
   }
 }

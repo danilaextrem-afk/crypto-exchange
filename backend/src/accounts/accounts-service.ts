@@ -8,6 +8,7 @@ import type { AuthResult, EmailVerificationView, UserSettings, UserView } from '
 import type { Database } from '../db/database.ts';
 import type { AuditLog } from '../security/audit-log.ts';
 import { FailureStore } from '../security/failure-store.ts';
+import type { MfaService } from './mfa-service.ts';
 import type { ServerSecrets } from '../security/server-secrets.ts';
 import { verificationEmail } from './email-sender.ts';
 import type { EmailSender } from './email-sender.ts';
@@ -40,6 +41,8 @@ export interface AccountHooks {
   onEmailVerified?(userId: string): void;
   /** Phase 12: runs inside the deletion transaction, before the rows go (the books take the DEMO funds back). */
   onBeforeDelete?(userId: string): void;
+  /** Final release: a new session was created by a sign-in (not by registration): «new sign-in» notice. */
+  onSignedIn?(userId: string, client: string): void;
 }
 
 export type VerificationState = EmailVerificationView;
@@ -107,6 +110,7 @@ export class AccountsService {
   private readonly sessionMaxAgeMs: number;
   private readonly maxFailuresPerEmail: number;
   private readonly security: AccountsSecurity | null;
+  private mfa: MfaService | null = null;
 
   constructor(options: { db: Database; config: AuthConfig; clock: Clock; logger: Logger; idFactory?: () => string; hooks?: AccountHooks; security?: AccountsSecurity }) {
     this.db = options.db;
@@ -219,8 +223,42 @@ export class AccountsService {
       const upgraded = await hashPassword(input.password, this.config.scryptCost);
       this.db.run('UPDATE users SET password_hash = ? WHERE id = ?', upgraded, row.id);
     }
+    // Final release: with two-factor sign-in on, a correct password only opens the second step.
+    if (this.mfa !== null && this.mfa.enabledFor(row.id)) {
+      const challenge = this.mfa.challenge(row.id, client, ip);
+      throw new AppError(ErrorCodes.MFA_REQUIRED, 'Введите код из приложения-аутентификатора', 401, { challenge: challenge.challenge, expiresAt: challenge.expiresAt });
+    }
+    return this.signIn(row, client, ip);
+  }
+
+  /** Final release: the second step of a sign-in with two-factor protection. */
+  completeMfaLogin(challenge: string, code: string, ip: string | null): AuthResult {
+    if (this.mfa === null) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
+    const { userId, client } = this.mfa.complete(challenge, code, ip);
+    return this.signIn(this.requireRow(userId), client, ip);
+  }
+
+  /** Final release: the password check of a sensitive action (two-factor on/off), with the re-check lockout. */
+  async confirmPassword(userId: string, password: string, ip: string | null): Promise<{ email: string }> {
+    const row = this.requireRow(userId);
+    await this.recheckPassword(row, password, 'Пароль указан неверно', ip);
+    return { email: row.email };
+  }
+
+  /** Two-factor sign-in, when this server has it (always in the app; absent in some older tests). */
+  get mfaService(): MfaService | null {
+    return this.mfa;
+  }
+
+  setMfa(mfa: MfaService): void {
+    this.mfa = mfa;
+  }
+
+  private signIn(row: UserRow, client: string, ip: string | null): AuthResult {
     this.audit('auth.login', { userId: row.id, ip });
-    return { user: this.toUserView(row), session: this.createSession(row.id, client) };
+    const session = this.createSession(row.id, client);
+    this.hooks.onSignedIn?.(row.id, client);
+    return { user: this.toUserView(row), session };
   }
 
   /** Resolves a bearer token. Returns null for unknown, expired or revoked tokens. */

@@ -181,12 +181,15 @@ const SIDE_POINTS = [
 ] as const;
 
 export function LoginScreen({ onBack, onRegister }: { onBack: () => void; onRegister: () => void }) {
-  const { signIn } = useAuth();
+  const { signIn, completeMfa } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [touched, setTouched] = useState(false);
+  // Final release: after a correct password an account with two-factor sign-in asks for a code.
+  const [challenge, setChallenge] = useState<string | null>(null);
+  const [code, setCode] = useState('');
   const emailError = touched && !EMAIL_RE.test(email.trim()) ? 'Введите адрес почты' : null;
 
   const submit = async () => {
@@ -197,11 +200,39 @@ export function LoginScreen({ onBack, onRegister }: { onBack: () => void; onRegi
     try {
       await signIn(email.trim(), password);
     } catch (e) {
+      const next = e instanceof ApiError && e.code === 'MFA_REQUIRED' && typeof e.details?.challenge === 'string' ? e.details.challenge : null;
+      if (next !== null) {
+        setChallenge(next);
+        setCode('');
+      } else setError(describeError(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submitCode = async () => {
+    if (challenge === null || code.trim() === '') return;
+    setBusy(true);
+    setError(null);
+    try {
+      await completeMfa(challenge, code.trim());
+    } catch (e) {
+      if (e instanceof ApiError && e.details?.restart === true) setChallenge(null);
       setError(describeError(e));
     } finally {
       setBusy(false);
     }
   };
+
+  if (challenge !== null) {
+    return (
+      <Form title="Код входа" subtitle="Откройте приложение-аутентификатор и введите 6 цифр для VeltriX. Потеряли телефон — введите код восстановления." onBack={() => setChallenge(null)}>
+        {error !== null ? <View style={styles.gap}><Banner tone="error" title={error} /></View> : null}
+        <TextField label="Код из приложения" value={code} onChangeText={setCode} autoCapitalize="none" autoComplete="one-time-code" textContentType="oneTimeCode" keyboardType="number-pad" maxLength={16} hint="6 цифр или код восстановления вида abcd-efgh" onSubmitEditing={() => void submitCode()} />
+        <Button label="Войти" onPress={() => void submitCode()} loading={busy} disabled={code.trim().length < 6} />
+      </Form>
+    );
+  }
 
   return (
     <Form title="Вход" subtitle="С возвращением. Демо-счёт и история ждут вас." onBack={onBack}>

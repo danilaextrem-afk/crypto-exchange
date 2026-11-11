@@ -18,6 +18,8 @@ interface AuthContextValue {
   readonly configError: ApiError | null;
   readonly configured: boolean;
   signIn(email: string, password: string): Promise<void>;
+  /** Final release: the second step after MFA_REQUIRED. */
+  completeMfa(challenge: string, code: string): Promise<void>;
   signUp(email: string, password: string, displayName?: string): Promise<void>;
   signOut(): Promise<void>;
   signOutEverywhere(): Promise<void>;
@@ -88,6 +90,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       configured: api.configured,
       async signIn(email, password) {
         const { user } = await api.login(email, password);
+        const me = await api.me();
+        signedIn(user, me.settings);
+      },
+      async completeMfa(challenge, code) {
+        const { user } = await api.loginMfa(challenge, code);
         const me = await api.me();
         signedIn(user, me.settings);
       },

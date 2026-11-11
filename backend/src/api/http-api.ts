@@ -80,6 +80,9 @@ export interface HttpApiOptions {
 export const LIQUIDITY_DISCLOSURE =
   'DEMO-заявки VeltriX исполняет только по стакану Bybit со спредом VeltriX. Цены других бирж показаны для сравнения и контроля качества данных: VeltriX на них не торгует и их ликвидностью не располагает.';
 
+/** A 6-digit code from the authenticator app, or a recovery code «abcd-efgh». */
+const MFA_CODE_FIELD = { max: 16, pattern: /^(\s*\d{3}\s*\d{3}\s*|\s*[A-Za-z0-9]{4}-[A-Za-z0-9]{4}\s*)$/, hint: 'code must be 6 digits from the authenticator app or a recovery code like abcd-efgh' };
+
 interface Ctx {
   readonly req: IncomingMessage;
   readonly url: URL;
@@ -328,6 +331,12 @@ function symbolFilter(url: URL): string | null {
     return { aiAssistant: status.assistant.available, aiSupport: status.support.available, supportTickets: supportStatus.ticketsEnabled, supportEmail: supportStatus.email };
   };
 
+  const requireMfa = () => {
+    const mfa = accounts.mfaService;
+    if (mfa === null) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
+    return mfa;
+  };
+
   /** Phase 12: with LIQUIDITY_GUARD=block a new order waits while the execution price disagrees with the other venues. */
   const priceCheck = (symbol: string | null, userId: string): void => {
     const pair = symbol ?? hub.defaultPair.symbol;
@@ -498,6 +507,20 @@ function symbolFilter(url: URL): string | null {
       },
     },
     {
+      // Final release: the second step of a sign-in with two-factor protection.
+      method: 'POST',
+      pattern: /^\/v1\/auth\/mfa$/,
+      auth: false,
+      handler: async ({ req, ip, body }) => {
+        throttleAuth(ip);
+        const reader = await body();
+        const challenge = reader.string('challenge', { max: 80, pattern: /^vxm_[A-Za-z0-9_-]{20,60}$/, hint: 'challenge from the MFA_REQUIRED answer' });
+        const code = reader.string('code', MFA_CODE_FIELD);
+        reader.finish();
+        return sessionResult(req, accounts.completeMfaLogin(challenge, code, ip));
+      },
+    },
+    {
       method: 'POST',
       pattern: /^\/v1\/auth\/logout$/,
       auth: true,
@@ -555,6 +578,46 @@ function symbolFilter(url: URL): string | null {
         reader.finish();
         if (Object.keys(patch).length === 0) throw badRequest(`Send at least one of: ${SETTING_NAMES.join(', ')}`);
         return ok({ settings: accounts.updateSettings(auth.userId, patch) });
+      },
+    },
+    { method: 'GET', pattern: /^\/v1\/me\/mfa$/, auth: true, handler: ({ auth }) => ok(requireMfa().status(auth.userId)) },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/me\/mfa\/setup$/,
+      auth: true,
+      handler: async ({ auth, ip, body }) => {
+        const reader = await body();
+        const password = reader.string('password', PASSWORD_FIELD);
+        reader.finish();
+        const mfa = requireMfa();
+        const { email } = await accounts.confirmPassword(auth.userId, password, ip);
+        return ok(mfa.setup(auth.userId, email));
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/me\/mfa\/enable$/,
+      auth: true,
+      handler: async ({ auth, ip, body }) => {
+        const reader = await body();
+        const code = reader.string('code', MFA_CODE_FIELD);
+        reader.finish();
+        return ok(requireMfa().enable(auth.userId, code, ip));
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/me\/mfa\/disable$/,
+      auth: true,
+      handler: async ({ auth, ip, body }) => {
+        const reader = await body();
+        const password = reader.string('password', PASSWORD_FIELD);
+        const code = reader.string('code', MFA_CODE_FIELD);
+        reader.finish();
+        const mfa = requireMfa();
+        await accounts.confirmPassword(auth.userId, password, ip);
+        mfa.disable(auth.userId, code, ip);
+        return ok(mfa.status(auth.userId));
       },
     },
     { method: 'GET', pattern: /^\/v1\/me\/sessions$/, auth: true, handler: ({ auth }) => ok({ sessions: accounts.listSessions(auth) }) },

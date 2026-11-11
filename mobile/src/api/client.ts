@@ -9,15 +9,7 @@
  * `onSessionExpired`, so the app returns to the sign-in screen instead of failing silently.
  */
 import type {
-  LiquidityOverview,
   AiConversation,
-  JournalEntry,
-  JournalStats,
-  JournalUpdateRequest,
-  MarketIntelligence,
-  PlaceOcoRequest,
-  PlaceOcoResponse,
-  TradingPerformance,
   AiConversationDetail,
   AiFeedback,
   AiProduct,
@@ -26,6 +18,7 @@ import type {
   ApiErrorBody,
   ApiErrorCode,
   AuthResult,
+  CandleInterval,
   CreateAlertRequest,
   DemoAccount,
   DemoBalance,
@@ -33,32 +26,43 @@ import type {
   DemoOrder,
   DemoPortfolio,
   DemoTrade,
+  DeviceSessionView,
   EmailVerificationView,
   HelpArticle,
   HelpArticleSummary,
-  MeView,
-  NotificationList,
-  OrderBookView,
-  CandleInterval,
+  JournalEntry,
+  JournalStats,
+  JournalUpdateRequest,
+  LiquidityOverview,
   MarketCandles,
+  MarketIntelligence,
   MarketTicker24h,
   MarketTrades,
+  MeView,
+  MfaEnabledView,
+  MfaSetupView,
+  MfaStatusView,
+  NotificationList,
+  OrderBookView,
   Page,
+  PlaceOcoRequest,
+  PlaceOcoResponse,
   PlaceOrderRequest,
   PlaceOrderResponse,
   PortfolioHistory,
   PriceAlertView,
   PublicConfig,
-  SupportStatus,
   SupportClassification,
+  SupportStatus,
   SupportTicket,
   TicketCategory,
+  TradingPerformance,
   UpdateAlertRequest,
   UserSettings,
-  WatchlistImportResult,
-  WatchlistView,
   UserView,
   VeltrixQuote,
+  WatchlistImportResult,
+  WatchlistView,
 } from './contracts';
 
 export type ClientErrorCode = ApiErrorCode | 'NETWORK' | 'TIMEOUT' | 'BAD_RESPONSE' | 'NOT_CONFIGURED';
@@ -211,6 +215,40 @@ export class VeltrixApi {
     const result = await this.call<AuthResult>('POST', '/v1/auth/login', { auth: false, body: { email, password } });
     await this.storeToken(result.session.token);
     return result;
+  }
+
+  /** Final release: the second step of a sign-in with two-factor protection. */
+  async loginMfa(challenge: string, code: string): Promise<AuthResult> {
+    const result = await this.call<AuthResult>('POST', '/v1/auth/mfa', { auth: false, body: { challenge, code } });
+    await this.storeToken(result.session.token);
+    return result;
+  }
+
+  mfaStatus(): Promise<MfaStatusView> {
+    return this.call<MfaStatusView>('GET', '/v1/me/mfa');
+  }
+
+  mfaSetup(password: string): Promise<MfaSetupView> {
+    return this.call<MfaSetupView>('POST', '/v1/me/mfa/setup', { body: { password } });
+  }
+
+  mfaEnable(code: string): Promise<MfaEnabledView> {
+    return this.call<MfaEnabledView>('POST', '/v1/me/mfa/enable', { body: { code } });
+  }
+
+  mfaDisable(password: string, code: string): Promise<MfaStatusView> {
+    return this.call<MfaStatusView>('POST', '/v1/me/mfa/disable', { body: { password, code } });
+  }
+
+  async sessions(): Promise<DeviceSessionView[]> {
+    return (await this.call<{ sessions: DeviceSessionView[] }>('GET', '/v1/me/sessions')).sessions;
+  }
+
+  /** Ends a session; ending the current one signs this device out. */
+  async revokeSession(id: string): Promise<{ current: boolean }> {
+    const result = await this.call<{ revoked: boolean; current: boolean }>('DELETE', `/v1/me/sessions/${encodeURIComponent(id)}`);
+    if (result.current) await this.storeToken(null);
+    return { current: result.current };
   }
 
   /** Always forgets the local session, even if the server can not be reached. */

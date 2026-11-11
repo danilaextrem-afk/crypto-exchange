@@ -3,7 +3,7 @@ import type { Database } from '../db/database.ts';
 import type { ServerSecrets } from './server-secrets.ts';
 
 /** Kinds of counters. Each has its own namespace, so a failed login never counts as a failed password check. */
-export type FailureScope = 'login-pair' | 'login-email' | 'reauth';
+export type FailureScope = 'login-pair' | 'login-email' | 'reauth' | 'mfa';
 
 /** Upper bound on remembered counters (memory and disk safety); the oldest are dropped first. */
 const MAX_RECORDS = 100_000;

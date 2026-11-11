@@ -71,6 +71,10 @@ export type ApiErrorCode =
   | 'INVALID_PRICE'
   | 'ORDER_NOT_OPEN'
   | 'UNAUTHORIZED'
+  /** Final release: the password was right; send a code from the authenticator app to POST /v1/auth/mfa (details: challenge, expiresAt). */
+  | 'MFA_REQUIRED'
+  /** Final release: the one-time code was wrong, already used or the challenge expired (details.restart: sign in again). */
+  | 'MFA_INVALID'
   | 'INVALID_CREDENTIALS'
   | 'EMAIL_TAKEN'
   | 'WEAK_PASSWORD'
@@ -1055,4 +1059,44 @@ export interface LiquidityOverview {
   /** Always the same statement: where orders are filled and what the other prices are for. */
   readonly disclosure: string;
   readonly serverTime: number;
+}
+
+// ---------------------------------------------------------------- Final release: two-factor sign-in
+
+/** GET /v1/me/mfa. */
+export interface MfaStatusView {
+  readonly enabled: boolean;
+  readonly enabledAt: number | null;
+  readonly recoveryCodesLeft: number;
+}
+
+/** POST /v1/me/mfa/setup {password}: the seed, shown once. Put it into an authenticator app. */
+export interface MfaSetupView {
+  /** Base32, for typing by hand. */
+  readonly secret: string;
+  /** otpauth:// link: opens the authenticator app directly. */
+  readonly otpauthUri: string;
+}
+
+/** POST /v1/me/mfa/enable {code}: one-time recovery codes, shown once. */
+export interface MfaEnabledView {
+  readonly recoveryCodes: readonly string[];
+}
+
+/** details of the MFA_REQUIRED error. */
+export interface MfaChallengeView {
+  readonly challenge: string;
+  readonly expiresAt: number;
+}
+
+/** GET /v1/me/sessions: one signed-in device. The token itself is never returned. */
+export interface DeviceSessionView {
+  readonly id: string;
+  /** What the device said it is (User-Agent or the app's name), cut to 80 characters. */
+  readonly client: string;
+  readonly createdAt: number;
+  readonly lastUsedAt: number;
+  readonly expiresAt: number;
+  /** The session this request came with. */
+  readonly current: boolean;
 }

@@ -47,6 +47,7 @@ import { MarketHub } from './market-data/market-hub.ts';
 import { NotificationsService } from './notifications/notifications-service.ts';
 import { ReconciliationService } from './accounting/reconciliation.ts';
 import { SystemLedger } from './accounting/system-ledger.ts';
+import { MfaService } from './accounts/mfa-service.ts';
 import { LiquidityAggregator } from './liquidity/aggregator.ts';
 import { VENUES } from './liquidity/venues.ts';
 import { loadIntelligence, pairIntelligence } from './market-data/intelligence.ts';
@@ -262,7 +263,27 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
   });
   const support = new SupportService({ db, config: config.support, http, clock, logger: logger.child({ component: 'support' }), ...ids });
 
+  // Final release: two-factor sign-in (TOTP), seeds sealed with the server secret.
+  const mfa = new MfaService({
+    db,
+    clock,
+    secrets,
+    maxFailures: config.auth.maxLoginFailures,
+    lockoutMs: config.auth.lockoutMs,
+    audit: (event, context) => {
+      audit.record(event, context);
+      const userId = context.userId;
+      if (userId === undefined) return;
+      if (event === 'auth.mfa_enabled') notifications.create(userId, { kind: 'security', title: 'Двухфакторный вход включён', body: 'Теперь при входе нужен код из приложения-аутентификатора. Сохраните коды восстановления в надёжном месте.' });
+      if (event === 'auth.mfa_disabled') notifications.create(userId, { kind: 'security', title: 'Двухфакторный вход выключен', body: 'Если это были не вы — смените пароль и завершите все сеансы в разделе «Безопасность».' });
+      if (event === 'auth.mfa_recovery_used') notifications.create(userId, { kind: 'security', title: 'Использован код восстановления', body: 'Вход выполнен по одноразовому коду восстановления. Если это были не вы — смените пароль.' });
+    },
+  });
+  accounts.setMfa(mfa);
   accounts.setHooks({
+    // Final release: every sign-in leaves a notice, so a stranger's sign-in does not go unnoticed.
+    onSignedIn: (userId, client) =>
+      notifications.create(userId, { kind: 'security', title: 'Новый вход в аккаунт', body: `Вход выполнен: ${client.slice(0, 60)}, ${new Date(clock.now()).toISOString().slice(0, 16).replace('T', ' ')} UTC. Если это были не вы — смените пароль и завершите все сеансы.` }),
     // Phase 12: a deleted account returns its DEMO funds to the system side, so the books still balance.
     onBeforeDelete: (userId) => ledger.burnFunds(userId),
     onUserCreated: (userId) => {

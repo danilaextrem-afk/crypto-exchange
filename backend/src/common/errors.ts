@@ -8,6 +8,10 @@ export const ErrorCodes = {
   ORDER_NOT_OPEN: 'ORDER_NOT_OPEN',
   UNAUTHORIZED: 'UNAUTHORIZED',
   INVALID_CREDENTIALS: 'INVALID_CREDENTIALS',
+  /** Final release: the password was right, the second factor is needed (details: challenge, expiresAt). */
+  MFA_REQUIRED: 'MFA_REQUIRED',
+  /** Final release: the one-time code was wrong, used or expired. */
+  MFA_INVALID: 'MFA_INVALID',
   EMAIL_TAKEN: 'EMAIL_TAKEN',
   WEAK_PASSWORD: 'WEAK_PASSWORD',
   UNKNOWN_SYMBOL: 'UNKNOWN_SYMBOL',

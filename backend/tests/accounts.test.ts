@@ -126,8 +126,11 @@ describe('Accounts over HTTP', () => {
     assert.equal((await http(stack, '/v1/me', { headers: { authorization: `Bearer ${other}` } })).status, 401);
     assert.equal((await http(stack, '/v1/auth/login', jsonPost({ email: user.email, password: user.password }))).status, 401);
     assert.equal((await http(stack, '/v1/auth/login', jsonPost({ email: user.email, password: 'brand-new-2' }))).status, 200);
-    const kinds = (await http(stack, '/v1/notifications', { headers: user.auth })).body.data.items.map((n: { kind: string }) => n.kind);
-    assert.deepEqual(kinds, ['security', 'system']);
+    const items = (await http(stack, '/v1/notifications', { headers: user.auth })).body.data.items as Array<{ kind: string; title: string }>;
+    // Newest first: the password change, two «new sign-in» notices (final release), the welcome message.
+    assert.deepEqual(items.map((n) => n.kind), ['security', 'security', 'security', 'system']);
+    assert.equal(items.filter((n) => n.title === 'Новый вход в аккаунт').length, 2);
+    assert.equal(items.filter((n) => n.title === 'Пароль изменён').length, 1);
   });
 
   it('deletes the account with every row that belongs to it', async () => {

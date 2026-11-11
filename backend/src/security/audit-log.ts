@@ -31,7 +31,14 @@ export type AuditEvent =
   /** Phase 12: an order was refused because of that (LIQUIDITY_GUARD=block). */
   | 'liquidity.order_blocked'
   /** Phase 12: the reconciliation found that the books do not balance. */
-  | 'accounting.mismatch';
+  | 'accounting.mismatch'
+  /** Final release: two-factor sign-in. */
+  | 'auth.mfa_enabled'
+  | 'auth.mfa_disabled'
+  | 'auth.mfa_challenge'
+  | 'auth.mfa_failed'
+  | 'auth.mfa_locked'
+  | 'auth.mfa_recovery_used';
 
 export interface AuditEntry {
   readonly seq: number;

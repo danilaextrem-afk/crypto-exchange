@@ -6,6 +6,7 @@ import { describeError } from '../api/client';
 import { backend } from '../api/config';
 import { useAuth } from '../auth/AuthProvider';
 import { passwordHint } from '../auth/AuthScreens';
+import { SecuritySection } from './SecuritySection';
 import { EmailVerificationCard } from '../auth/EmailVerification';
 import { Button, DemoBadge } from '../components';
 import { useNotificationsBadge } from '../notifications/NotificationsProvider';
@@ -223,6 +224,8 @@ export function SettingsScreen({ onOpenAbout }: { onOpenAbout?: () => void } = {
             }}
           />
         </Card>
+
+        <SecuritySection />
 
         <SectionLabel>О приложении</SectionLabel>
         <Card style={styles.list}>

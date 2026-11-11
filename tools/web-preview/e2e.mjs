@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
+import { createHmac } from 'node:crypto';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
@@ -668,6 +669,62 @@ try {
     await button('AI Assistant').click();
     await page.getByLabel('Сообщение').waitFor({ timeout: 10_000 });
     await text('Что показывает стакан заявок?').waitFor({ timeout: 10_000 });
+  });
+  await step('final release: two-factor sign-in — switched on in Settings with a code from the authenticator, then sign-in asks for the code; devices list', async () => {
+    // What an authenticator app does: HMAC-SHA1 of the 30-second step (RFC 6238), computed here from the key on the screen.
+    const totp = (base32, offset = 0) => {
+      const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+      let bits = 0, value = 0;
+      const bytes = [];
+      for (const ch of base32.replace(/\s/g, '')) {
+        value = (value << 5) | alphabet.indexOf(ch);
+        bits += 5;
+        if (bits >= 8) { bytes.push((value >>> (bits - 8)) & 255); bits -= 8; }
+      }
+      const msg = Buffer.alloc(8);
+      msg.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30_000) + offset));
+      const mac = createHmac('sha1', Buffer.from(bytes)).update(msg).digest();
+      const o = mac[mac.length - 1] & 15;
+      return String((((mac[o] & 127) << 24) | (mac[o + 1] << 16) | (mac[o + 2] << 8) | mac[o + 3]) % 1_000_000).padStart(6, '0');
+    };
+    const back = page.getByRole('button', { name: 'Назад' }).first();
+    if (await back.isVisible()) await back.click();
+    await page.locator('.tab', { hasText: 'Профиль' }).click();
+    await button('Настройки').click();
+    await text('Двухфакторный вход').waitFor({ timeout: 10_000 });
+    await text('Устройства и сеансы').waitFor();
+    await text('это устройство').waitFor({ timeout: 10_000 });
+    await page.getByRole('button', { name: 'Подключить', exact: true }).click();
+    await page.getByLabel('Пароль от аккаунта').fill(password);
+    await page.getByRole('button', { name: 'Дальше', exact: true }).click();
+    const keyLabel = await page.getByLabel(/^Ключ: /).first().getAttribute('aria-label', { timeout: 10_000 });
+    const secret = (keyLabel ?? '').replace('Ключ: ', '').replace(/\s/g, '');
+    if (!/^[A-Z2-7]{32}$/.test(secret)) throw new Error(`no key on the screen: ${keyLabel}`);
+    await page.getByLabel('Код', { exact: true }).fill(totp(secret));
+    await shot('47-mfa-setup');
+    await page.getByRole('button', { name: 'Включить', exact: true }).click();
+    await text('Сохраните коды восстановления').waitFor({ timeout: 10_000 });
+    const codes = await page.getByLabel(/^Коды восстановления: /).first().getAttribute('aria-label');
+    if ((codes?.match(/[a-z2-9]{4}-[a-z2-9]{4}/g) ?? []).length !== 8) throw new Error(`expected 8 recovery codes: ${codes}`);
+    await shot('48-mfa-recovery-codes');
+    await page.getByRole('button', { name: 'Я сохранил коды', exact: true }).click();
+    await text('ВКЛ').waitFor({ timeout: 10_000 });
+    await page.getByRole('button', { name: 'Назад' }).click();
+    await page.getByRole('button', { name: 'Выйти', exact: true }).click();
+    await button('У меня есть аккаунт').click();
+    await page.getByLabel('Почта').fill(email);
+    await page.getByLabel('Пароль', { exact: true }).fill(password);
+    await page.getByRole('button', { name: 'Войти' }).click();
+    // The password alone is not enough now.
+    await text('Код входа').waitFor({ timeout: 10_000 });
+    await page.getByLabel('Код из приложения').fill(totp(secret));
+    await page.getByRole('button', { name: 'Войти' }).click();
+    // The code used to switch it on is spent (same 30 s step): refused. The next one is accepted.
+    await text('уже использован').waitFor({ timeout: 10_000 });
+    await shot('49-mfa-code-step');
+    await page.getByLabel('Код из приложения').fill(totp(secret, 1));
+    await page.getByRole('button', { name: 'Войти' }).click();
+    await page.locator('.tab', { hasText: 'Главная' }).waitFor({ timeout: 15_000 });
   });
 } catch {
   // reported below

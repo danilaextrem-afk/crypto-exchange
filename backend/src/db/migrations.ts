@@ -425,4 +425,32 @@ CREATE TABLE system_balances (
 ) WITHOUT ROWID;
 `,
   },
+  {
+    version: 15,
+    name: 'Final release: two-factor sign-in (TOTP), recovery codes, sign-in challenges',
+    sql: `
+-- The TOTP seed is stored sealed (AES-256-GCM with a key derived from the server secret), never in clear.
+ALTER TABLE users ADD COLUMN totp_secret TEXT;
+ALTER TABLE users ADD COLUMN totp_pending TEXT;
+ALTER TABLE users ADD COLUMN totp_enabled_at INTEGER;
+-- The last accepted 30-second step: a code is accepted once (no replay within its validity).
+ALTER TABLE users ADD COLUMN totp_last_step INTEGER NOT NULL DEFAULT 0;
+-- One-time recovery codes: only keyed hashes are stored.
+CREATE TABLE mfa_recovery_codes (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  code_hash TEXT NOT NULL,
+  used_at INTEGER,
+  PRIMARY KEY (user_id, code_hash)
+) WITHOUT ROWID;
+-- After a correct password the second step is bound to a short-lived challenge (only its hash is stored).
+CREATE TABLE mfa_challenges (
+  challenge_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  client TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
+CREATE INDEX mfa_challenges_expires ON mfa_challenges(expires_at);
+`,
+  },
 ];
