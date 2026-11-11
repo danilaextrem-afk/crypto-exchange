@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import type { AdminMeView, AdminOverview, AdminTicketView, AdminUserView, FeatureFlagView, SecurityEventView, StaffRole } from '../api/contracts';
@@ -16,15 +16,17 @@ import type { AdminTab } from './adminModel';
  * Final release — the admin panel. What a staff member sees depends on their role; every action is
  * checked again on the server. Critical actions ask for the password in place.
  */
-function useLoad<T>(load: () => Promise<T>, deps: readonly unknown[]) {
+/** Loads once per `key` (a string of what the request depends on); `reload` asks again. */
+function useLoad<T>(load: () => Promise<T>, key: string) {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const latest = useRef(load);
+  latest.current = load;
   const reload = useCallback(() => {
     setError(null);
-    load().then(setData, (e: unknown) => setError(describeError(e)));
-  }, deps);
-  useEffect(reload, [reload]);
+    latest.current().then(setData, (e: unknown) => setError(describeError(e)));
+  }, []);
+  useEffect(() => reload(), [reload, key]);
   return { data, error, reload, setData };
 }
 
@@ -38,7 +40,7 @@ function Stat({ label, value, tone }: { label: string; value: string | number; t
 }
 
 function Overview() {
-  const { data, error } = useLoad(() => api.adminOverview(), []);
+  const { data, error } = useLoad(() => api.adminOverview(), 'overview');
   if (data === null) return <Text style={[typography.caption, styles.muted]}>{error ?? 'Загружаем…'}</Text>;
   const o: AdminOverview = data;
   return (
@@ -122,7 +124,7 @@ function Confirm({ label, danger, onConfirm, needsReason = false }: { label: str
 }
 
 function UserCard({ id, me, onChanged }: { id: string; me: AdminMeView; onChanged: () => void }) {
-  const { data, error, setData } = useLoad(() => api.adminUser(id), [id]);
+  const { data, error, setData } = useLoad(() => api.adminUser(id), id);
   const [roles, setRoles] = useState<StaffRole[] | null>(null);
   const can = (p: string) => (me.permissions as readonly string[]).includes(p);
   if (data === null) return <Text style={[typography.caption, styles.muted]}>{error ?? 'Загружаем…'}</Text>;
@@ -177,7 +179,7 @@ function UserCard({ id, me, onChanged }: { id: string; me: AdminMeView; onChange
 function Users({ me }: { me: AdminMeView }) {
   const [q, setQ] = useState('');
   const [selected, setSelected] = useState<string | null>(null);
-  const { data, error, reload } = useLoad(() => api.adminUsers(q), [q]);
+  const { data, error, reload } = useLoad(() => api.adminUsers(q), q);
   return (
     <View style={styles.gap}>
       <TextField label="Поиск: начало почты или id" value={q} onChangeText={setQ} autoCapitalize="none" />
@@ -201,7 +203,7 @@ function Users({ me }: { me: AdminMeView }) {
 
 function Tickets({ me }: { me: AdminMeView }) {
   const [progress, setProgress] = useState<AdminTicketView['progress'] | null>('open');
-  const { data, error, reload } = useLoad(() => api.adminTickets(progress), [progress]);
+  const { data, error, reload } = useLoad(() => api.adminTickets(progress), String(progress));
   const canUpdate = me.permissions.includes('tickets.update');
   const update = (id: string, change: Parameters<typeof api.adminUpdateTicket>[1]) => void api.adminUpdateTicket(id, change).then(reload);
   return (
@@ -233,7 +235,7 @@ function Tickets({ me }: { me: AdminMeView }) {
 }
 
 function Flags({ me }: { me: AdminMeView }) {
-  const { data, error, setData } = useLoad(() => api.adminFlags(), []);
+  const { data, error, setData } = useLoad(() => api.adminFlags(), 'flags');
   const canManage = me.permissions.includes('flags.manage');
   return (
     <View style={styles.gap}>
@@ -254,7 +256,7 @@ function Flags({ me }: { me: AdminMeView }) {
 
 function Security() {
   const [filter, setFilter] = useState<string | null>(null);
-  const { data, error } = useLoad(() => api.adminSecurityEvents(filter), [filter]);
+  const { data, error } = useLoad(() => api.adminSecurityEvents(filter), String(filter));
   return (
     <View style={styles.gap}>
       <View style={styles.wrap}>
@@ -280,7 +282,7 @@ function Security() {
 }
 
 export function AdminScreen() {
-  const { data: me, error } = useLoad(() => api.adminMe(), []);
+  const { data: me, error } = useLoad(() => api.adminMe(), 'me');
   const [tab, setTab] = useState<AdminTab>('overview');
   if (me === null) {
     return (

@@ -932,7 +932,7 @@ export interface TradingPerformance {
   totals: PerformanceSummary & { unrealizedPnl: string | null; totalPnl: string | null };
   pairs: PairPerformance[];
   /** Fees per UTC day for the last `days` days (days without fees are omitted). */
-  feesByDay: Array<{ day: string; amount: string }>;
+  feesByDay: { day: string; amount: string }[];
   funding: FundingEntry[];
   payoutsSupported: false;
   /** The latest 50 fills, newest first. */
@@ -1179,11 +1179,11 @@ export interface AdminOverview {
   readonly trading: { openOrders: number; trades24h: number };
   readonly tickets: { open: number; urgent: number };
   readonly security: { failedLogins24h: number; deniedStaff24h: number };
-  readonly markets?: ReadonlyArray<{ symbol: string; status: string }>;
-  readonly liquidity?: ReadonlyArray<{ symbol: string; quality: string; sources: number }>;
+  readonly markets?: readonly { symbol: string; status: string }[];
+  readonly liquidity?: readonly { symbol: string; quality: string; sources: number }[];
   readonly books?: { ok: boolean; checkedAt: number } | null;
   readonly ai?: { assistant: boolean; support: boolean };
-  readonly flags?: ReadonlyArray<{ key: FeatureFlagKey; enabled: boolean }>;
+  readonly flags?: readonly { key: FeatureFlagKey; enabled: boolean }[];
   readonly serverTime: number;
 }
 
