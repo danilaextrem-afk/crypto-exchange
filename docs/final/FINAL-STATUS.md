@@ -28,7 +28,7 @@
 | Платформа | Статус | Основание |
 |---|---|---|
 | Web (сайт) | **VERIFIED** | E2E сайта 16/16 (телефон, планшет, компьютер); E2E приложения в браузере 33/33; сборка из чистой выгрузки |
-| Android | см. раздел CI ниже | APK/AAB в GitHub Actions, smoke и Maestro E2E на эмуляторе |
+| Android | **VERIFIED** на эмуляторе | APK 19,99 МБ и AAB 28,16 МБ собраны; smoke: запуск без падения 30 с; Maestro E2E по всем экранам пройден (16 мин 9 с). На реальном устройстве — не проверялось |
 | iOS / iPadOS | **BLOCKED** (сборка), **IMPLEMENTED, NOT VERIFIED** (конфигурация) | Privacy Manifest и Info.plist проверены генерацией проекта; сборки нет: нужна macOS (×10 минут) и платный Apple Developer |
 
 ## 9–13. Компоненты
@@ -55,3 +55,14 @@
 
 ## 19. Что не проверено и почему
 iOS (оборудование и платный аккаунт), реальные устройства, внешний пентест, нагрузка вне песочницы, живая сверка цен с OKX/Kraken/Coinbase из песочницы (нет доступа к сети бирж).
+
+## GitHub Actions (финальные запуски)
+
+| Запуск | Коммит | Результат |
+|---|---|---|
+| [43040763457](https://github.com/danilaextrem-afk/crypto-exchange/actions/runs/43040763457) — тесты, сборки, smoke | `14e50ae` | verify ✅, docker ✅, website ✅, android ✅, ai-live ✅ (живой Groq 3/3), web-archive ✅, smoke ✅ |
+| [43038442015](https://github.com/danilaextrem-afk/crypto-exchange/actions/runs/43038442015) — Android E2E (Maestro) | `43910a2` (код идентичен `14e50ae`, отличаются только документы) | e2e ✅, 1/1 flow passed |
+
+Артефакты запуска 43040763457 (хранятся в GitHub Actions 14 дней, нужен вход в GitHub с доступом к репозиторию): `VeltriX-apk` (19 990 031 байт), `VeltriX-aab` (28 160 351), `VeltriX-web` (723 597), `screens-website`, `smoke-emulator`. Из этой среды артефакты скачать нельзя, поэтому их SHA-256 здесь не приводится. **IPA не создавался.**
+
+Предыдущий запуск на `43910a2` упал в задании verify: README ссылался на этот файл и `TEST-REPORT.md`, ещё не добавленные в коммит; исправлено в `14e50ae`.
