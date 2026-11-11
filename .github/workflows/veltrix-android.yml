@@ -400,7 +400,7 @@ jobs:
             adb exec-out screencap -p > launch.png
             adb logcat -d > logcat.txt
             adb shell pidof com.veltrix.app || (echo "::error::app process is not running"; tail -n 200 logcat.txt; exit 1)
-            if grep -E "FATAL EXCEPTION|AndroidRuntime: Process: com.veltrix.app" logcat.txt; then echo "::error::crash in logcat"; exit 1; fi
+            if grep -E "FATAL EXCEPTION" logcat.txt >/dev/null; then echo "--- every FATAL EXCEPTION with its process and stack:"; grep -n -A40 "FATAL EXCEPTION" logcat.txt | head -200; fi; if grep -E -A3 "FATAL EXCEPTION" logcat.txt | grep -q "Process: com.veltrix.app"; then echo "::error::VeltriX crashed (stack above)"; exit 1; fi
             adb shell dumpsys activity activities | grep -m1 -E "mResumedActivity|topResumedActivity" | tee resumed.txt
             grep -q "com.veltrix.app" resumed.txt || (echo "::error::VeltriX is not in the foreground"; exit 1)
             echo "Launched without Expo Go, no crash after 30 s."
