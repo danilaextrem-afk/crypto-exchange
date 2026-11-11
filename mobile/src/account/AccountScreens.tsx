@@ -7,6 +7,7 @@ import { backend } from '../api/config';
 import { useAuth } from '../auth/AuthProvider';
 import { passwordHint } from '../auth/AuthScreens';
 import { SecuritySection } from './SecuritySection';
+import { useAppLock } from '../security/AppLock';
 import { EmailVerificationCard } from '../auth/EmailVerification';
 import { Button, DemoBadge } from '../components';
 import { useNotificationsBadge } from '../notifications/NotificationsProvider';
@@ -163,6 +164,7 @@ export function ProfileScreen({ nav }: { nav: ProfileNavigation }) {
 /** Settings: every switch changes real behaviour (see backend docs/API.md). */
 export function SettingsScreen({ onOpenAbout }: { onOpenAbout?: () => void } = {}) {
   const { state, updateSettings, changePassword, config } = useAuth();
+  const appLock = useAppLock();
   const [error, setError] = useState<string | null>(null);
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
@@ -187,6 +189,22 @@ export function SettingsScreen({ onOpenAbout }: { onOpenAbout?: () => void } = {
           <Divider />
           <ToggleRow title="Подтверждать заявки" subtitle="Спрашивать перед отправкой демо-заявки" value={settings.confirmOrders} onChange={toggle('confirmOrders')} />
         </Card>
+        {appLock.available ? (
+          <>
+            <SectionLabel>Блокировка приложения</SectionLabel>
+            <Card style={styles.list}>
+              <ToggleRow
+                title="Открывать только мне"
+                subtitle={`При запуске и после 30 секунд в фоне: ${appLock.method}`}
+                value={appLock.enabled}
+                onChange={(next) => {
+                  setError(null);
+                  appLock.setEnabled(next).catch((e: unknown) => setError(describeError(e)));
+                }}
+              />
+            </Card>
+          </>
+        ) : null}
         <SectionLabel>Уведомления</SectionLabel>
         <Card style={styles.list}>
           <ToggleRow title="Об исполнении заявок" subtitle="Сервер добавит уведомление о каждой сделке" value={settings.notifyOrderFills} onChange={toggle('notifyOrderFills')} />

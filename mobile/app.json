@@ -56,6 +56,12 @@
           "resizeMode": "contain",
           "backgroundColor": "#080A0A"
         }
+      ],
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "VeltriX использует Face ID, чтобы открыть приложение только вам. Снимок лица не покидает устройство."
+        }
       ]
     ],
     "icon": "./assets/icon.png"

@@ -4,6 +4,7 @@ import { useEffect } from 'react';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 
 import { AuthProvider, useAuth } from '../src/auth/AuthProvider';
+import { AppLockProvider } from '../src/security/AppLock';
 import { Button } from '../src/components';
 import { NotificationsProvider } from '../src/notifications/NotificationsProvider';
 import { FavoritesProvider } from '../src/providers/FavoritesProvider';
@@ -51,6 +52,7 @@ function AuthGate() {
  */
 export default function RootLayout() {
   return (
+    <AppLockProvider>
     <AuthProvider>
       <NotificationsProvider>
         <FavoritesProvider>
@@ -82,6 +84,7 @@ export default function RootLayout() {
         </FavoritesProvider>
       </NotificationsProvider>
     </AuthProvider>
+    </AppLockProvider>
   );
 }
 

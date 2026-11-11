@@ -208,3 +208,11 @@ declare module 'expo-notifications' {
   export function addNotificationResponseReceivedListener(fn: (r: any) => void): { remove(): void };
 }
 declare const process: { env: Record<string, string | undefined> };
+declare module 'expo-local-authentication' {
+  export enum SecurityLevel { NONE = 0, SECRET = 1, BIOMETRIC_WEAK = 2, BIOMETRIC_STRONG = 3 }
+  export function hasHardwareAsync(): Promise<boolean>;
+  export function isEnrolledAsync(): Promise<boolean>;
+  export function supportedAuthenticationTypesAsync(): Promise<number[]>;
+  export function getEnrolledLevelAsync(): Promise<SecurityLevel>;
+  export function authenticateAsync(options?: { promptMessage?: string; cancelLabel?: string; disableDeviceFallback?: boolean }): Promise<{ success: boolean; error?: string }>;
+}
