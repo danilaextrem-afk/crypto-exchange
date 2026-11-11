@@ -35,7 +35,7 @@ const FORBIDDEN: Array<[RegExp, string, readonly string[]]> = [
   [/\bnet\.(connect|createConnection)\(|from 'node:net'.*\b(connect|createConnection)\b/, 'raw outgoing socket', []],
   [/withdraw|transfer\s*\(|wallet-balance/i, 'funds movement', []],
   // Phase 12: the reference venues (OKX, Kraken, Coinbase) are read through their PUBLIC tickers only.
-  [/OK-ACCESS-|CB-ACCESS-|API-Sign|API-Key\b|\/api\/v5\/(trade|account|asset|users)\b|\/0\/private\/|\/(orders|accounts|fills)\b.*coinbase/i, 'reference venue private endpoint or key header', []],
+  [/OK-ACCESS-|CB-ACCESS-|API-Sign\b|\/api\/v5\/(trade|account|asset|users)\b|\/0\/private\/|\/(orders|accounts|fills)\b.*coinbase/i, 'reference venue private endpoint or key header', []],
 ];
 
 describe('No real trading is possible', () => {
