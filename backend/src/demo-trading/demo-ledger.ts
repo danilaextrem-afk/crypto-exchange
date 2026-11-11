@@ -807,7 +807,8 @@ export class DemoLedger {
   /** Open limit orders of one account, oldest first. */
   openOrders(userId: string, symbol: string | null): DemoOrder[] {
     const rows = this.options.db.all<{ payload: string }>(
-      `SELECT payload FROM demo_orders WHERE user_id = ? AND is_open = 1 ${symbol === null ? '' : 'AND symbol = ?'} ORDER BY seq ASC`,
+      // INDEXED BY: without it SQLite may walk the open orders of every user of the pair (demo_orders_open).
+      `SELECT payload FROM demo_orders INDEXED BY demo_orders_user_open WHERE user_id = ? AND is_open = 1 ${symbol === null ? '' : 'AND symbol = ?'} ORDER BY seq ASC`,
       ...(symbol === null ? [userId] : [userId, symbol]),
     );
     return rows.map((r) => normalizeOrder(JSON.parse(r.payload) as DemoOrder));

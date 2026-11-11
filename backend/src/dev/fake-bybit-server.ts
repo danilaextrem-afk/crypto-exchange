@@ -166,6 +166,26 @@ export class FakeBybitServer {
     this.paused = false;
   }
 
+  /**
+   * Moves the market: the book is rebuilt around the new price and sent as a fresh snapshot (Bybit does
+   * the same after a big change; the client must replace its local book). Tickers follow.
+   */
+  movePrice(symbol: string, price: number): void {
+    const spec = this.specs.get(symbol);
+    const book = this.books.get(`orderbook.${this.depth}.${symbol}`);
+    if (spec === undefined || book === undefined) throw new Error(`fake Bybit has no ${symbol}`);
+    this.specs.set(symbol, { ...spec, price });
+    book.bids.length = 0;
+    book.asks.length = 0;
+    for (let i = 0; i < this.depth; i++) {
+      book.bids.push([(price - i * spec.step).toFixed(spec.decimals), '1']);
+      book.asks.push([(price + spec.step + i * spec.step).toFixed(spec.decimals), '1']);
+    }
+    this.updateId += 1;
+    const text = this.message(book, 'snapshot', book.bids, book.asks);
+    for (const peer of this.peers) if (peer.topics.has(book.topic)) peer.conn.send(text);
+  }
+
   /** Stops answering anything, pings included: the engine must detect a dead connection. */
   setSilent(silent: boolean): void {
     this.silent = silent;

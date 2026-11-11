@@ -330,7 +330,10 @@ CREATE INDEX demo_orders_open ON demo_orders(is_open, symbol) WHERE is_open = 1;
 `,
   },
   {
-    version: 10,
+    // Version 10 belongs to Phase 10 (branch phase-10-security-infrastructure: persistent login
+    // lockouts). Phase 11 was first published as 10 too; it is 11 so that both phases merge.
+    // database.ts renumbers the row of a database created by that earlier Phase 11 build.
+    version: 11,
     name: 'Phase 11: trading journal; percent price alerts',
     sql: `
 CREATE TABLE trade_journal (
@@ -347,6 +350,16 @@ CREATE TABLE trade_journal (
 -- target_price is what the checker compares).
 ALTER TABLE price_alerts ADD COLUMN change_percent TEXT;
 ALTER TABLE price_alerts ADD COLUMN base_price TEXT;
+`,
+  },
+  {
+    version: 12,
+    name: 'Phase 11: open orders of one user without scanning everybody (placing an order, the open list)',
+    sql: `
+-- «How many open orders does this user have» and «the open orders of this user» used the index of ALL
+-- open orders (demo_orders_open), so placing an order became slower with every waiting order of other
+-- users (measured: 0.28 ms with 2 000 waiting orders, 1.6 ms with 10 000).
+CREATE INDEX demo_orders_user_open ON demo_orders(user_id, symbol) WHERE is_open = 1;
 `,
   },
 ];
