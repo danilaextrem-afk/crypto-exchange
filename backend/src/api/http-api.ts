@@ -1053,6 +1053,8 @@ function symbolFilter(url: URL): string | null {
         const symbol = reader.optionalOneOf('symbol', hub.pairs.map((p) => p.symbol));
         const interval = reader.optionalOneOf('interval', ['1m', '5m', '15m', '1h', '4h', '1d', '1w'] as const);
         reader.finish();
+        // The «ai» flag stops the provider calls on the server, not just the button in the app.
+        if (options.flags?.isOn('ai') === false) throw new AppError(ErrorCodes.FEATURE_DISABLED, 'AI временно отключён администратором', 403);
         return ok(await ai.sendMessage(auth.userId, id, text, clientMessageId, language, { symbol, interval }), 201);
       },
     },

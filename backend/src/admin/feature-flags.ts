@@ -5,8 +5,8 @@
  *   maintenance   — new DEMO orders, account resets and registrations are refused with 503; reading,
  *                   cancelling orders and signing in keep working (nobody is locked out of their data).
  *   registration  — new accounts can be created.
- *   community     — community posts and comments can be written.
- *   futures       — the futures SIMULATOR accepts new positions.
+ *   community     — RESERVED: the community section is not implemented in this release.
+ *   futures       — RESERVED: the futures simulator is not implemented in this release.
  *   ai            — the AI chats answer (the provider settings stay as they are).
  */
 import type { Clock } from '../common/clock.ts';
@@ -20,8 +20,8 @@ export const FLAG_DEFAULTS: Record<FlagKey, boolean> = { maintenance: false, reg
 export const FLAG_LABEL: Record<FlagKey, string> = {
   maintenance: 'Режим обслуживания: новые заявки, сброс счёта и регистрация закрыты',
   registration: 'Регистрация новых аккаунтов',
-  community: 'Публикации и комментарии в сообществе',
-  futures: 'Новые позиции в симуляторе фьючерсов',
+  community: 'Сообщество (раздел ещё не реализован — флаг ни на что не влияет)',
+  futures: 'Симулятор фьючерсов (раздел ещё не реализован — флаг ни на что не влияет)',
   ai: 'Ответы AI Assistant и AI Support',
 };
 

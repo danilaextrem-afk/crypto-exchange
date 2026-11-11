@@ -157,6 +157,14 @@ describe('Admin panel: roles and least privilege', () => {
     await req('PATCH', '/v1/admin/flags/registration', admin, { enabled: false, password: admin.password });
     assert.equal((await http(stack, '/v1/auth/register', jsonPost({ email: `r${Date.now()}@example.com`, password: 'test-pass-1' }))).body.error.code, 'FEATURE_DISABLED');
     await req('PATCH', '/v1/admin/flags/registration', admin, { enabled: true, password: admin.password });
+    // AI off: the server refuses to call the provider (not just a hidden button).
+    const conv = await http(stack, '/v1/ai/conversations', jsonPost({ product: 'assistant' }, trader.auth));
+    assert.equal(conv.status, 201);
+    await req('PATCH', '/v1/admin/flags/ai', admin, { enabled: false, password: admin.password });
+    const sent = await http(stack, `/v1/ai/conversations/${conv.body.data.conversation.id}/messages`, jsonPost({ text: 'Что такое спред?' }, trader.auth));
+    assert.deepEqual([sent.status, sent.body.error.code], [403, 'FEATURE_DISABLED']);
+    assert.equal((await http(stack, '/v1/config')).body.data.features.aiAssistant, false);
+    await req('PATCH', '/v1/admin/flags/ai', admin, { enabled: true, password: admin.password });
     assert.equal((await req('PATCH', '/v1/admin/flags/unknown', admin, { enabled: true, password: admin.password })).status, 404);
   });
 
