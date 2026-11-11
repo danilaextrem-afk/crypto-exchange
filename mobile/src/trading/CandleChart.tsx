@@ -1,6 +1,6 @@
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { PanResponder, Pressable, StyleSheet, Text, View } from 'react-native';
+import { PanResponder, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import type { GestureResponderEvent } from 'react-native';
 
 import type { CandleInterval, MarketCandles } from '../api/contracts';
@@ -109,18 +109,37 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, te
       const next = boxAtX(current, x);
       setActive((prev) => (prev?.index === next?.index ? prev : next));
     };
-    return PanResponder.create({
-      onStartShouldSetPanResponder: () => true,
-      onMoveShouldSetPanResponder: () => true,
+    const startHold = (x: number) => {
+      const timer = setTimeout(() => {
+        if (gesture.current.kind !== 'pending') return;
+        gesture.current = { kind: 'crosshair' };
+        tapHaptic(); // the moment the crosshair appears, not on release
+        showAt(x);
+      }, HOLD_MS);
+      gesture.current = { kind: 'pending', x, timer };
+    };
+    // The chart lives inside a vertically scrolling screen. On a phone it does NOT take the touch at
+    // once: a hold (crosshair), a horizontal drag (history) and a pinch (zoom) are the chart's, a
+    // vertical drag belongs to the screen. (Before, every touch was the chart's and a swipe that began
+    // on the chart did not scroll the page on Android.) On the web the pointer is a mouse: the chart
+    // takes it on press, as before.
+    const native = Platform.OS !== 'web';
+    const pan = PanResponder.create({
+      onStartShouldSetPanResponder: () => !native,
+      onMoveShouldSetPanResponder: (event, state) => {
+        if (!native) return true;
+        if (gesture.current.kind === 'crosshair' || touchDistance(event) !== null) return true;
+        return Math.abs(state.dx) > MOVE_SLOP && Math.abs(state.dx) > Math.abs(state.dy);
+      },
       onPanResponderGrant: (event) => {
-        const x = event.nativeEvent.locationX;
-        const timer = setTimeout(() => {
-          if (gesture.current.kind !== 'pending') return;
-          gesture.current = { kind: 'crosshair' };
-          tapHaptic(); // the moment the crosshair appears, not on release
-          showAt(x);
-        }, HOLD_MS);
-        gesture.current = { kind: 'pending', x, timer };
+        const g = gesture.current;
+        if (!native) {
+          startHold(event.nativeEvent.locationX);
+        } else if (g.kind === 'pending') {
+          // Granted by a horizontal drag: it is a pan from here on.
+          clearTimeout(g.timer);
+          gesture.current = { kind: 'pan', start: live.current.view };
+        }
       },
       onPanResponderMove: (event, state) => {
         const g = gesture.current;
@@ -148,6 +167,21 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, te
       // A vertical scroll of the screen wins over the chart, unless the user is already panning or zooming.
       onPanResponderTerminationRequest: () => gesture.current.kind === 'idle' || gesture.current.kind === 'pending',
     });
+    // Phone: the hold is timed from the first touch without owning it, so the page can still scroll.
+    const touch = native
+      ? {
+          onTouchStart: (event: GestureResponderEvent) => {
+            if (event.nativeEvent.touches.length === 1 && gesture.current.kind === 'idle') startHold(event.nativeEvent.locationX);
+            else if (event.nativeEvent.touches.length > 1 && gesture.current.kind === 'pending') end();
+          },
+          onTouchEnd: (event: GestureResponderEvent) => {
+            if (event.nativeEvent.touches.length === 0) end();
+          },
+          // The screen took the gesture (a vertical scroll): no crosshair after it.
+          onTouchCancel: end,
+        }
+      : {};
+    return { panHandlers: { ...pan.panHandlers, ...touch } };
   }, []);
   useEffect(() => {
     setActive(null);

@@ -98,8 +98,8 @@ declare module 'react-native' {
   export const Dimensions: any;
   export const PanResponder: {
     create(config: {
-      onStartShouldSetPanResponder?: () => boolean;
-      onMoveShouldSetPanResponder?: () => boolean;
+      onStartShouldSetPanResponder?: (event: GestureResponderEvent, state: PanResponderGestureState) => boolean;
+      onMoveShouldSetPanResponder?: (event: GestureResponderEvent, state: PanResponderGestureState) => boolean;
       onPanResponderGrant?: (event: GestureResponderEvent) => void;
       onPanResponderMove?: (event: GestureResponderEvent, state: PanResponderGestureState) => void;
       onPanResponderRelease?: () => void;

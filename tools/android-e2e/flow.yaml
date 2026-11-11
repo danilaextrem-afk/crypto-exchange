@@ -51,6 +51,16 @@ appId: com.veltrix.app
     timeout: 30000
 - takeScreenshot: shots/04-trade
 - tapOn: "По рынку"
+# A vertical swipe that starts ON THE CHART scrolls the page: the chart takes a horizontal drag, a hold
+# and a pinch, not the whole touch (before, the page did not move when the finger began on the chart).
+- swipe:
+    start: "50%,45%"
+    end: "50%,20%"
+    duration: 500
+- waitForAnimationToEnd:
+    timeout: 5000
+- assertVisible: "Купить BTC"
+- takeScreenshot: shots/04a-scrolled-from-chart
 - tapOn: "Количество, BTC"
 - extendedWaitUntil:
     visible: "Цифра 7"
@@ -82,10 +92,20 @@ appId: com.veltrix.app
     timeout: 20000
 - takeScreenshot: shots/07-filled
 
-# Limit order: the price is typed on the numpad too
+# Limit order: the price is typed on the numpad too. The result stays where the user leaves it: the page
+# scrolls back up to the form (the result card must not pull the page back to itself).
+- swipe:
+    start: "50%,40%"
+    end: "50%,85%"
+    duration: 600
+- waitForAnimationToEnd:
+    timeout: 5000
+- takeScreenshot: shots/07b-back-to-form
 - scrollUntilVisible:
     element: "Лимит"
     direction: UP
+    timeout: 120000
+    centerElement: true
 - tapOn: "Лимит"
 - tapOn: "Цена, USDT"
 - repeat:

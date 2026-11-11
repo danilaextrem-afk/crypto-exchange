@@ -135,6 +135,10 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
   const [pad, setPad] = useState<'price' | 'qty' | null>(null);
   const phoneScroll = useRef<{ scrollTo(options: { y: number; animated?: boolean }): void } | null>(null);
   const stackY = useRef(0);
+  // The outcome of a press scrolls into view ONCE, when it appears. Later layout changes above it (a
+  // line that wraps differently, figures that re-measure) must never pull the user back to it.
+  const outcomeY = useRef<number | null>(null);
+  const revealed = useRef<string | null>(null);
   const [orderType, setOrderType] = useState<OrderType>('MARKET');
   const [limitText, setLimitText] = useState('');
   const openOrders = useRemote(() => (symbol === null ? Promise.resolve({ items: [], nextCursor: null }) : api.openOrders(symbol)), [symbol]);
@@ -607,6 +611,16 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
     setPad(which);
     phoneScroll.current?.scrollTo({ y: Math.max(0, stackY.current - spacing.sm), animated: true });
   };
+  const outcomeKey = sendError !== null ? `error:${sendError}` : result !== null ? `${result.orderId}:${result.status}` : null;
+  const revealOutcome = () => {
+    if (outcomeKey === null || outcomeY.current === null || revealed.current === outcomeKey) return;
+    revealed.current = outcomeKey;
+    phoneScroll.current?.scrollTo({ y: Math.max(0, outcomeY.current - spacing.md), animated: true });
+  };
+  if (outcomeKey === null) {
+    outcomeY.current = null;
+    revealed.current = null;
+  }
   const sideLabel = (s2: OrderSide) => (limit ? `Выставить: ${s2 === 'BUY' ? 'покупка' : 'продажа'} ${baseAsset}` : `${s2 === 'BUY' ? 'Купить' : 'Продать'} ${baseAsset}`);
   const phoneOrder = (
     <BlackSheet style={styles.orderSheet}>
@@ -721,11 +735,13 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
           {phoneOrder}
           {priceSheet}
         </View>
-        {/* The outcome of a press (the result or the error) scrolls into view the moment it appears. */}
-        {sendError !== null || result !== null ? (
+        {/* The outcome of a press (the result or the error) scrolls into view the moment it appears — once. */}
+        {outcomeKey !== null ? (
           <View
+            key={outcomeKey}
             onLayout={(e) => {
-              phoneScroll.current?.scrollTo({ y: Math.max(0, e.nativeEvent.layout.y - spacing.md), animated: true });
+              outcomeY.current = e.nativeEvent.layout.y;
+              revealOutcome();
             }}
           >
           {sendError !== null ? (
