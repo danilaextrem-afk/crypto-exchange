@@ -9,3 +9,6 @@ web-build/
 *.key
 *.mobileprovision
 expo-env.d.ts
+
+# Vendored fixed dependencies ship their built files (see vendor/README.md).
+!vendor/*/dist/
