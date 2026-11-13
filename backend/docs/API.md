@@ -296,6 +296,32 @@ Phase 11. Отдаёт `MarketIntelligence` по всем парам VeltriX. Ц
 ### `GET /v1/journal/export` 🔒
 `text/csv` (UTF-8 с BOM) со всеми записями. Ячейки, которые начинаются с `= + - @`, экранируются против формул в таблицах; числа остаются числами.
 
+## Симулятор фьючерсов (DEMO)
+Виртуальные средства демо-счёта, подробности — `docs/final/FUTURES-SIMULATOR.md`. Флаг `futures` выключен — каждый запрос раздела отвечает `403 FEATURE_DISABLED`. Чужая позиция — `404`.
+
+### `GET /v1/futures/limits` 🔒
+Пределы: плечо, комиссия, поддерживающая маржа, минимальный и максимальный объём, число позиций.
+
+### `GET /v1/futures/preview` 🔒
+`?symbol=&side=LONG|SHORT&leverage=1..20&margin=` → расчёт того же открытия без записи: цена входа, размер, маржа, комиссия, цена ликвидации, хватает ли средств.
+
+### `GET /v1/futures/positions` 🔒
+Открытые позиции с живой ценой закрытия, нереализованным результатом и индикатором риска (`null` без живой цены).
+
+### `POST /v1/futures/positions` 🔒
+`FuturesOpenRequest`: `{ clientRequestId, symbol, side, leverage, margin }` → `201 { position, fee, available, replayed }`.
+- Повтор с тем же `clientRequestId` — `200` с первым результатом и `replayed: true`; другие параметры — `409 IDEMPOTENCY_CONFLICT`.
+- Не хватает свободных средств — `409 INSUFFICIENT_FUNDS`; устаревшая котировка — `503 MARKET_DATA_UNAVAILABLE`; больше 20 позиций — `409 LIMIT_REACHED`.
+
+### `GET /v1/futures/positions/{id}` 🔒
+`{ position }`.
+
+### `POST /v1/futures/positions/{id}/close` 🔒
+`FuturesCloseRequest`: `{ clientRequestId, quantity? }` (без `quantity` — вся позиция) → `201 FuturesCloseResponse`. Цена за ценой ликвидации даёт ликвидацию (`liquidated: true`). Повтор ключа — `200` с первым результатом.
+
+### `GET /v1/futures/history` 🔒
+`?limit=1..200&cursor=` → страница закрытых и ликвидированных позиций, новые первыми.
+
 ## Уведомления и ценовые оповещения 🔒
 
 ### `GET /v1/notifications` 🔒

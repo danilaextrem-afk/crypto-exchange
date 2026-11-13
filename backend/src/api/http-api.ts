@@ -39,6 +39,8 @@ import type { LiquidityAggregator } from '../liquidity/aggregator.ts';
 import { loadIntelligence } from '../market-data/intelligence.ts';
 import { JournalService, parseJournalUpdate } from '../journal/journal-service.ts';
 import { parsePlaceOco, parsePlaceOrder } from './order-request.ts';
+import type { FuturesService } from '../futures/futures-service.ts';
+import { parseFuturesClose, parseFuturesOpen, parseFuturesPreview } from '../futures/futures-request.ts';
 import { toBookView, toPublicConfig, toQuoteView, toStatusView } from './presenters.ts';
 
 export interface HttpApiOptions {
@@ -71,6 +73,8 @@ export interface HttpApiOptions {
   /** Final release: staff roles and actions; feature flags and maintenance. Optional for older tests. */
   readonly admin?: AdminService;
   readonly flags?: FeatureFlags;
+  /** Futures simulator (DEMO); optional for older tests. */
+  readonly futures?: FuturesService;
   /** Final release: what the admin overview shows about the other subsystems. */
   readonly adminStatus?: () => Record<string, unknown>;
   /** Phase 10: request counters and latency histograms (GET /v1/ops/metrics). Optional for older tests. */
@@ -119,6 +123,7 @@ interface Route {
   readonly handler: (ctx: Ctx) => Promise<Result> | Result;
 }
 
+const FUTURES_ID_RE = /^fut_pos_[A-Za-z0-9-]{1,64}$/;
 const ORDER_ID_RE = /^demo_ord_[A-Za-z0-9-]{1,64}$/;
 const ID_RE = /^[a-z]{3}_[A-Za-z0-9-]{8,64}$/;
 const COIN_ID_RE = /^[a-z0-9][a-z0-9-]{0,99}$/;
@@ -203,6 +208,12 @@ async function withPercentTarget(input: AlertInput, gateway: CoinGeckoGateway): 
 export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessage, res: ServerResponse) => void {
   const { config, clock, logger, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist } = options;
   const requireJournal = () => requireJournalOf(options.journal);
+  /** The futures simulator behind its admin flag: off answers 403 FEATURE_DISABLED (same shape as the AI flag). */
+  const requireFutures = (): FuturesService => {
+    if (options.futures === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
+    if (options.flags?.isOn('futures') === false) throw new AppError(ErrorCodes.FEATURE_DISABLED, 'Симулятор фьючерсов временно отключён администратором', 403);
+    return options.futures;
+  };
   const now = () => clock.now();
   const ipLimiter = new RateLimiter({ ...config.api.rateLimit, maxKeys: 50_000, now });
   const orderLimiter = new RateLimiter({ ...config.api.orderRateLimit, maxKeys: 50_000, now });
@@ -815,6 +826,79 @@ function symbolFilter(url: URL): string | null {
         const days = intParam(url, 'days', 30, 2, 90);
         if (![7, 30, 90].includes(days)) throw badRequest('days must be 7, 30 or 90');
         return demoOk(portfolio.history(auth.userId, days));
+      },
+    },
+
+    // ---------------------------------------------------------------- futures simulator (DEMO, virtual funds)
+    {
+      method: 'GET',
+      pattern: /^\/v1\/futures\/limits$/,
+      auth: true,
+      handler: () => demoOk(requireFutures().limits()),
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/futures\/preview$/,
+      auth: true,
+      handler: ({ auth, url }) => {
+        const futures = requireFutures();
+        return demoOk(futures.preview(auth.userId, parseFuturesPreview(url)));
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/futures\/positions$/,
+      auth: true,
+      handler: ({ auth }) => demoOk({ items: requireFutures().openPositions(auth.userId) }),
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/futures\/history$/,
+      auth: true,
+      handler: ({ auth, url }) => demoOk(requireFutures().history(auth.userId, { limit: intParam(url, 'limit', 50, 1, 200), before: cursorParam(url) })),
+    },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/futures\/positions$/,
+      auth: true,
+      handler: async ({ auth, req, ip }) => {
+        const futures = requireFutures();
+        const decision = orderLimiter.take(`user:${auth.userId}`);
+        if (!decision.allowed) throw new AppError(ErrorCodes.RATE_LIMITED, 'Too many orders, slow down', 429, { retryAfterMs: decision.retryAfterMs });
+        notInMaintenance();
+        const input = parseFuturesOpen(await readJson(req, config.api.bodyLimitBytes));
+        priceCheck(input.symbol, auth.userId);
+        const outcome = futures.open(auth.userId, input);
+        if (!outcome.replayed) audit?.record('futures.opened', { userId: auth.userId, ip, details: { positionId: outcome.position.positionId, symbol: outcome.position.symbol, side: outcome.position.side, leverage: outcome.position.leverage } });
+        return demoOk(outcome, outcome.replayed ? 200 : 201);
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/futures\/positions\/([^/]+)\/close$/,
+      auth: true,
+      handler: async ({ auth, req, params, ip }) => {
+        const futures = requireFutures();
+        const decision = orderLimiter.take(`user:${auth.userId}`);
+        if (!decision.allowed) throw new AppError(ErrorCodes.RATE_LIMITED, 'Too many orders, slow down', 429, { retryAfterMs: decision.retryAfterMs });
+        const positionId = params[0] ?? '';
+        if (!FUTURES_ID_RE.test(positionId)) throw new AppError(ErrorCodes.NOT_FOUND, 'Позиция не найдена', 404);
+        const input = parseFuturesClose(await readJson(req, config.api.bodyLimitBytes), positionId);
+        const outcome = futures.close(auth.userId, input);
+        if (!outcome.replayed) audit?.record('futures.closed', { userId: auth.userId, ip, details: { positionId, liquidated: outcome.liquidated, closedQuantity: outcome.closedQuantity } });
+        return demoOk(outcome, outcome.replayed ? 200 : 201);
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/futures\/positions\/([^/]+)$/,
+      auth: true,
+      handler: ({ auth, params }) => {
+        const futures = requireFutures();
+        const id = params[0] ?? '';
+        const position = FUTURES_ID_RE.test(id) ? futures.get(auth.userId, id) : null;
+        if (position === null) throw new AppError(ErrorCodes.NOT_FOUND, 'Позиция не найдена', 404);
+        return demoOk({ position });
       },
     },
 

@@ -89,6 +89,7 @@ export type ApiErrorCode =
   | 'WEAK_PASSWORD'
   | 'UNKNOWN_SYMBOL'
   | 'LIMIT_REACHED'
+  | 'INSUFFICIENT_FUNDS'
   | 'UPSTREAM_UNAVAILABLE'
   | 'AI_UNAVAILABLE'
   | 'AI_LIMIT_REACHED'
@@ -474,7 +475,7 @@ export interface PlaceOrderResponse {
 }
 
 /** ORDER_LOCK / ORDER_UNLOCK move funds between free and reserved for a limit order (Phase 5). */
-export type DemoLedgerKind = 'INITIAL_DEPOSIT' | 'RESET' | 'TRADE' | 'FEE' | 'ORDER_LOCK' | 'ORDER_UNLOCK';
+export type DemoLedgerKind = 'INITIAL_DEPOSIT' | 'RESET' | 'TRADE' | 'FEE' | 'ORDER_LOCK' | 'ORDER_UNLOCK' | 'FUTURES_MARGIN' | 'FUTURES_PNL';
 
 /** One balance movement. The sum of `amount` per asset equals the balance. */
 export interface DemoLedgerEntry {
@@ -1197,4 +1198,107 @@ export interface SecurityEventView {
   readonly userId: string | null;
   readonly ipHash: string | null;
   readonly details: Record<string, unknown>;
+}
+
+// ---------------------------------------------------------------- futures simulator (DEMO, virtual funds)
+
+export type FuturesSide = 'LONG' | 'SHORT';
+export type FuturesStatus = 'OPEN' | 'CLOSED' | 'LIQUIDATED';
+export type FuturesRisk = 'LOW' | 'MEDIUM' | 'HIGH';
+
+export interface FuturesPosition {
+  readonly positionId: string;
+  readonly mode: 'DEMO';
+  readonly symbol: string;
+  readonly side: FuturesSide;
+  readonly leverage: number;
+  readonly status: FuturesStatus;
+  /** Remaining quantity of the base asset. */
+  readonly quantity: string;
+  readonly initialQuantity: string;
+  readonly entryPrice: string;
+  /** Entry price × remaining quantity. */
+  readonly notional: string;
+  /** Isolated margin still held by the position. */
+  readonly margin: string;
+  readonly initialMargin: string;
+  readonly maintenanceMargin: string;
+  readonly liquidationPrice: string;
+  /** The price the position would close at now (bid for LONG, ask for SHORT); null while market data is not live. */
+  readonly markPrice: string | null;
+  readonly unrealizedPnl: string | null;
+  /** maintenance / equity in %, 100 = liquidation; null without a live price. */
+  readonly marginRatioPercent: string | null;
+  readonly risk: FuturesRisk | null;
+  readonly realizedPnl: string;
+  /** Open and close fees paid so far. */
+  readonly fees: string;
+  readonly closePrice: string | null;
+  readonly closeReason: 'USER' | 'LIQUIDATION' | null;
+  readonly openedAt: number;
+  readonly closedAt: number | null;
+}
+
+export interface FuturesLimits {
+  readonly minLeverage: number;
+  readonly maxLeverage: number;
+  readonly maintenanceMarginPercent: string;
+  readonly feePercent: string;
+  readonly minNotional: string;
+  readonly maxNotional: string;
+  readonly maxOpenPositions: number;
+  readonly quoteAsset: string;
+}
+
+export interface FuturesPreview {
+  readonly symbol: string;
+  readonly side: FuturesSide;
+  readonly leverage: number;
+  readonly entryPrice: string;
+  readonly quantity: string;
+  readonly notional: string;
+  readonly initialMargin: string;
+  readonly maintenanceMargin: string;
+  readonly fee: string;
+  readonly liquidationPrice: string;
+  /** Margin plus the open fee. */
+  readonly required: string;
+  readonly available: string;
+  readonly enoughFunds: boolean;
+}
+
+export interface FuturesOpenRequest {
+  readonly clientRequestId: string;
+  readonly symbol: string;
+  readonly side: FuturesSide;
+  readonly leverage: number;
+  /** Margin to commit, in the quote asset (decimal string). */
+  readonly margin: string;
+}
+
+export interface FuturesCloseRequest {
+  readonly clientRequestId: string;
+  /** Omit to close the whole position. */
+  readonly quantity?: string;
+}
+
+export interface FuturesOpenResponse {
+  readonly position: FuturesPosition;
+  readonly fee: string;
+  readonly available: string;
+  readonly replayed: boolean;
+}
+
+export interface FuturesCloseResponse {
+  readonly position: FuturesPosition;
+  readonly closedQuantity: string;
+  readonly closePrice: string;
+  /** PnL of this close (after the cap at the margin). */
+  readonly pnl: string;
+  readonly fee: string;
+  /** Credited to the free balance by this close. */
+  readonly net: string;
+  readonly liquidated: boolean;
+  readonly available: string;
+  readonly replayed: boolean;
 }

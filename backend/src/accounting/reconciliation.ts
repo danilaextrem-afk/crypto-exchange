@@ -112,6 +112,8 @@ export class ReconciliationService {
         const asset = (JSON.parse(row.payload) as { lockedAsset?: string | null }).lockedAsset;
         if (typeof asset === 'string') add(ordersReserved, asset, Decimal.parse(row.locked));
       }
+      // Futures simulator: the isolated margin of open positions is reserved too (quote asset).
+      for (const row of db.all<{ quote_asset: string; margin: string }>("SELECT quote_asset, margin FROM futures_positions WHERE status = 'OPEN'")) add(ordersReserved, row.quote_asset, Decimal.parse(row.margin));
       const balances = system.balances();
       const assets = new Set<string>([...usersFree.keys(), ...ordersReserved.keys()]);
       for (const byAsset of balances.values()) for (const asset of byAsset.keys()) assets.add(asset);

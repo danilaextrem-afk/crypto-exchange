@@ -50,6 +50,7 @@ import { SystemLedger } from './accounting/system-ledger.ts';
 import { MfaService } from './accounts/mfa-service.ts';
 import { AdminService } from './admin/admin-service.ts';
 import { FeatureFlags } from './admin/feature-flags.ts';
+import { FuturesService } from './futures/futures-service.ts';
 import { LiquidityAggregator } from './liquidity/aggregator.ts';
 import { VENUES } from './liquidity/venues.ts';
 import { loadIntelligence, pairIntelligence } from './market-data/intelligence.ts';
@@ -77,6 +78,8 @@ export interface App {
   readonly hub: MarketHub;
   readonly accounts: AccountsService;
   readonly ledger: DemoLedger;
+  readonly futures: FuturesService;
+  readonly flags: FeatureFlags;
   readonly portfolio: PortfolioService;
   readonly notifications: NotificationsService;
   readonly alerts: AlertsService;
@@ -224,6 +227,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
     },
     coinIdFor: (asset: string) => hub.pairs.find((p) => p.config.baseAsset === asset)?.config.coinId ?? null,
   };
+  const futures = new FuturesService({ db, config: config.demo, quoteAsset: config.markets.quoteAsset, pairs: hub, ledger, clock, logger: logger.child({ component: 'futures' }), accounting, ...ids });
   const portfolio = new PortfolioService({ ledger, marks, config: config.demo, quoteAsset: config.markets.quoteAsset, db, clock });
   const journal = new JournalService({ db, clock, events: (userId) => portfolio.events(userId), precision: config.demo.quotePrecision });
   const gateway = new CoinGeckoGateway({ config: config.coingecko, http, clock, logger: logger.child({ component: 'coingecko' }) });
@@ -440,7 +444,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
   };
 
   const httpLog = logger.child({ component: 'http-api' });
-  const api = createHttpHandler({ config, clock, logger: httpLog, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist, candles, marketStats, metrics, securityMonitor, gauges, dbPing, integrity: () => checkIntegrity(db, () => clock.now()), journal, liquidity, reconciliation, admin, flags, adminStatus: () => ({
+  const api = createHttpHandler({ config, clock, logger: httpLog, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist, candles, marketStats, metrics, securityMonitor, gauges, dbPing, integrity: () => checkIntegrity(db, () => clock.now()), journal, liquidity, reconciliation, admin, flags, futures, adminStatus: () => ({
     markets: hub.pairs.map((p) => ({ symbol: p.symbol, status: p.market.getState().status })),
     liquidity: liquidity.enabled ? liquidity.views().map((v) => ({ symbol: v.symbol, quality: v.quality, sources: v.consensus.sources })) : [],
     books: reconciliation.lastReport === null ? null : { ok: reconciliation.lastReport.ok, checkedAt: reconciliation.lastReport.checkedAt },
@@ -516,6 +520,8 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
     hub,
     accounts,
     ledger,
+    futures,
+    flags,
     portfolio,
     notifications,
     alerts,
@@ -599,6 +605,11 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
           ledger.matchOpenOrders();
         } catch (error) {
           logger.warn('Limit order matching failed', { error });
+        }
+        try {
+          futures.checkLiquidations();
+        } catch (error) {
+          logger.warn('Futures liquidation check failed', { error });
         }
       }, config.demo.limitCheckMs);
       await new Promise<void>((resolve, reject) => {

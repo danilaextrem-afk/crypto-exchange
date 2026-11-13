@@ -36,6 +36,9 @@ const COUNTERPART: Record<DemoLedgerKind, SystemAccount> = {
   ORDER_UNLOCK: 'RESERVED',
   TRADE: 'MARKET',
   FEE: 'FEES',
+  // Futures simulator: isolated margin is held on RESERVED; PnL is the simulated counterparty's.
+  FUTURES_MARGIN: 'RESERVED',
+  FUTURES_PNL: 'MARKET',
 };
 
 export type SystemEntryKind = DemoLedgerKind | 'SPREAD' | 'BURN' | 'OPENING';

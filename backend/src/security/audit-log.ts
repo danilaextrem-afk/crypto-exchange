@@ -21,6 +21,8 @@ export type AuditEvent =
   | 'account.deleted'
   | 'trade.order_placed'
   | 'trade.order_cancelled'
+  | 'futures.opened'
+  | 'futures.closed'
   | 'demo.account_reset'
   | 'security.suspicious'
   | 'ai.blocked_unverified'
