@@ -4,6 +4,7 @@ import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, View } fr
 
 import { describeError } from '../api/client';
 import { backend } from '../api/config';
+import { useFuturesEntry } from '../futures/useFuturesEntry';
 import { useAuth } from '../auth/AuthProvider';
 import { passwordHint } from '../auth/AuthScreens';
 import { SecuritySection } from './SecuritySection';
@@ -35,7 +36,8 @@ export interface ProfileNavigation {
 
 /** Profile tab: who you are, where things are, and how to leave. */
 export function ProfileScreen({ nav }: { nav: ProfileNavigation }) {
-  const { state, updateProfile, signOut, signOutEverywhere, deleteAccount, config } = useAuth();
+  const { state, updateProfile, signOut, signOutEverywhere, deleteAccount } = useAuth();
+  const futuresEntry = useFuturesEntry();
   const { unreadCount } = useNotificationsBadge();
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState('');
@@ -116,7 +118,7 @@ export function ProfileScreen({ nav }: { nav: ProfileNavigation }) {
           <Divider />
           <ListRow icon="edit-note" title="Журнал сделок" subtitle="Заметки, теги, причины, экспорт CSV" onPress={nav.openJournal} />
           <Divider />
-          {nav.openFutures !== undefined && config?.features.futures !== false ? (
+          {nav.openFutures !== undefined && futuresEntry ? (
             <>
               <ListRow icon="swap-vert" title="Фьючерсы (демо)" subtitle="Симулятор на виртуальные средства" onPress={nav.openFutures} />
               <Divider />

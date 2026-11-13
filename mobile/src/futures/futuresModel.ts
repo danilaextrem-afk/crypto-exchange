@@ -114,3 +114,8 @@ export function closeSummary(r: { liquidated: boolean; closedQuantity: string; p
   if (r.liquidated) return `Позиция ликвидирована: маржа списана (демо). Закрыто ${r.closedQuantity} ${base}.`;
   return `Закрыто ${r.closedQuantity} ${base}. Результат: ${r.pnl.startsWith('-') ? '−' + r.pnl.slice(1) : r.pnl} USDT (демо).`;
 }
+
+/** The entry (profile menu, side navigation): shown while the flag is on, or while closing positions is still needed. */
+export function futuresEntryVisible(flagOn: boolean, openPositions: number): boolean {
+  return flagOn || openPositions > 0;
+}

@@ -4,6 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { PortfolioService } from '../src/portfolio/portfolio-service.ts';
 import { silentLogger } from '../src/common/logger.ts';
 import { FuturesService, MAX_OPEN_POSITIONS } from '../src/futures/futures-service.ts';
 import type { CloseInput, OpenInput } from '../src/futures/futures-service.ts';
@@ -11,11 +12,12 @@ import type { PairDirectory } from '../src/demo-trading/demo-ledger.ts';
 import { D } from './helpers.ts';
 import { demoConfig, expectAppError, moveTo, setup } from './ledger-harness.ts';
 
-function rig(overrides: Parameters<typeof setup>[0] = {}) {
+function rig(overrides: Parameters<typeof setup>[0] = {}, extra: Record<string, unknown> = {}) {
   const base = setup(overrides);
   const directory: PairDirectory = { get: (s) => (s === 'BTCUSDT' ? base.source : undefined), defaultPair: base.source, symbols: () => ['BTCUSDT'] };
   let n = 0;
-  const futures = new FuturesService({ db: base.db, config: demoConfig(overrides), quoteAsset: 'USDT', pairs: directory, ledger: base.ledger, clock: base.clock, logger: silentLogger, idFactory: () => `f${++n}`, ...(base.accounting === undefined ? {} : { accounting: base.accounting }) });
+  const futures = new FuturesService({ db: base.db, config: demoConfig(overrides), quoteAsset: 'USDT', pairs: directory, ledger: base.ledger, clock: base.clock, logger: silentLogger, idFactory: () => `f${++n}`, ...(base.accounting === undefined ? {} : { accounting: base.accounting }), ...extra });
+  const portfolio = new PortfolioService({ ledger: base.ledger, marks: { quoteFor: () => undefined }, config: demoConfig(overrides), quoteAsset: 'USDT', db: base.db, clock: base.clock, futures } as never);
   const free = (user = 'acc-1') => D(base.ledger.getAccount(user).balances.find((b) => b.asset === 'USDT')?.free ?? '0');
   const books = () => {
     const report = base.reconciliation?.run({ users: 'all' });
@@ -23,7 +25,7 @@ function rig(overrides: Parameters<typeof setup>[0] = {}) {
     assert.equal(report.ok, true, JSON.stringify({ assets: report.assets.filter((a) => !a.ok), system: report.systemMismatches, examples: report.examples }));
     return report;
   };
-  return { ...base, futures, free, books };
+  return { ...base, futures, free, books, portfolio };
 }
 
 let keys = 0;
@@ -334,5 +336,70 @@ describe('futures service: access, history, accounting', () => {
     assert.equal(db.get<{ n: number }>("SELECT COUNT(*) AS n FROM futures_positions WHERE user_id = 'acc-1'")?.n, 0);
     assert.equal(free().toString(), '50000');
     books();
+  });
+});
+
+describe('futures service: review follow-ups', () => {
+  it('portfolio equity includes the margin held by open futures positions (and the live PnL)', () => {
+    const { futures, portfolio, source, db } = rig();
+    const p = futures.open('acc-1', open('LONG', '2000', 5)).position;
+    const view = portfolio.get('acc-1');
+    const fut = (view as unknown as { futures?: { margin: string; unrealizedPnl: string | null; pricesLive: boolean } }).futures;
+    assert.equal(fut?.margin, p.margin);
+    assert.equal(fut?.pricesLive, true);
+    // 10000 − fee − spread loss: nowhere near the 7990 that ignoring the margin would show.
+    const equity = D(view.totals.equity ?? '0');
+    assert.ok(equity.gt(D('9900')) && equity.lt(D('10000')), `equity ${equity.toString()}`);
+    assert.equal(equity.toString(), D(view.cash).add(D(p.margin)).add(D(fut?.unrealizedPnl ?? '0')).toString());
+    assert.ok(D(view.totals.totalPnl ?? '0').gt(D('-100')));
+    assert.equal(portfolio.snapshot('acc-1'), true);
+    // Stale quote: margin only, not presented as live, and no snapshot is written from it.
+    source.failure = { ok: false, reason: 'STALE', message: 'stale' };
+    const stale = portfolio.get('acc-1');
+    const sf = (stale as unknown as { futures?: { unrealizedPnl: string | null; pricesLive: boolean } }).futures;
+    assert.deepEqual([sf?.pricesLive, sf?.unrealizedPnl], [false, null]);
+    assert.equal(stale.totals.equity, D(stale.cash).add(D(p.margin)).toString());
+    db.run('DELETE FROM demo_equity_snapshots');
+    assert.equal(portfolio.snapshot('acc-1'), false);
+    source.failure = null;
+  });
+
+  it('futures PnL in the equity is floored at the margin of each position', () => {
+    const { futures, portfolio, source } = rig();
+    const p = futures.open('acc-1', open('LONG', '1000', 10)).position;
+    moveTo(source, '50000.00', '50000.50');
+    const fut = (portfolio.get('acc-1') as unknown as { futures?: { unrealizedPnl: string | null } }).futures;
+    assert.equal(fut?.unrealizedPnl, `-${p.margin}`);
+  });
+
+  it('the liquidation checker waits while the liquidity guard refuses the price', () => {
+    let blocked: string | null = 'price deviates';
+    const { futures, source } = rig({}, { priceGuard: () => blocked });
+    const p = futures.open('acc-1', open('LONG', '1000')).position;
+    moveTo(source, '54000.00', '54000.50');
+    assert.equal(futures.checkLiquidations(), 0);
+    assert.equal(futures.get('acc-1', p.positionId)?.status, 'OPEN');
+    blocked = null;
+    assert.equal(futures.checkLiquidations(), 1);
+  });
+
+  it('a liquidation tells the outside world (audit and notification hooks), once', () => {
+    const seen: string[] = [];
+    const { futures, source } = rig({}, { onLiquidated: (userId: string, position: { positionId: string }) => seen.push(`${userId}:${position.positionId}`) });
+    const p = futures.open('acc-1', open('LONG', '1000')).position;
+    moveTo(source, '54000.00', '54000.50');
+    futures.checkLiquidations();
+    futures.checkLiquidations();
+    assert.deepEqual(seen, [`acc-1:${p.positionId}`]);
+  });
+
+  it('old idempotency rows are pruned, recent ones kept', () => {
+    const { futures, db, clock } = rig();
+    futures.open('acc-1', open('LONG', '300', 3));
+    clock.advance(3 * 86_400_000);
+    futures.open('acc-1', open('LONG', '300', 3));
+    assert.equal(db.get<{ n: number }>('SELECT COUNT(*) AS n FROM futures_requests')?.n, 2);
+    assert.equal(futures.pruneRequests(), 1);
+    assert.equal(db.get<{ n: number }>('SELECT COUNT(*) AS n FROM futures_requests')?.n, 1);
   });
 });

@@ -227,8 +227,12 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
     },
     coinIdFor: (asset: string) => hub.pairs.find((p) => p.config.baseAsset === asset)?.config.coinId ?? null,
   };
-  const futures = new FuturesService({ db, config: config.demo, quoteAsset: config.markets.quoteAsset, pairs: hub, ledger, clock, logger: logger.child({ component: 'futures' }), accounting, ...ids });
-  const portfolio = new PortfolioService({ ledger, marks, config: config.demo, quoteAsset: config.markets.quoteAsset, db, clock });
+  const futures = new FuturesService({ db, config: config.demo, quoteAsset: config.markets.quoteAsset, pairs: hub, ledger, clock, logger: logger.child({ component: 'futures' }), accounting, priceGuard: (symbol) => liquidity.blockReason(symbol),
+    onLiquidated: (userId, position) => {
+      audit.record('futures.liquidated', { userId, details: { positionId: position.positionId, symbol: position.symbol, side: position.side, leverage: position.leverage } });
+      notifications.create(userId, { kind: 'system', title: `Демо-позиция ликвидирована: ${position.symbol}`, body: `${position.side === 'LONG' ? 'Лонг' : 'Шорт'} ${position.leverage}x достиг цены ликвидации, вся маржа позиции списана. Средства виртуальные (DEMO).`, data: { symbol: position.symbol } });
+    }, ...ids });
+  const portfolio = new PortfolioService({ futures, ledger, marks, config: config.demo, quoteAsset: config.markets.quoteAsset, db, clock });
   const journal = new JournalService({ db, clock, events: (userId) => portfolio.events(userId), precision: config.demo.quotePrecision });
   const gateway = new CoinGeckoGateway({ config: config.coingecko, http, clock, logger: logger.child({ component: 'coingecko' }) });
   const alerts = new AlertsService({ db, config: config.alerts, clock, notifications, ...ids });
@@ -558,6 +562,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
           audit.purge();
           accounts.purgeSessions();
           accounts.purgeFailures();
+          futures.pruneRequests();
           db.exec('PRAGMA optimize');
           const report = checkIntegrity(db, () => clock.now());
           if (!report.ok) void incidents.notify({ kind: 'integrity', severity: 'critical', message: `Accounting integrity check FAILED: ${report.violations.length}${report.truncated ? '+' : ''} violation(s), first: ${report.violations[0]?.check ?? 'unknown'}. GET /v1/ops/integrity for details.` });

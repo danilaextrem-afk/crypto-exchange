@@ -96,7 +96,14 @@ interface Options {
   readonly logger: Logger;
   readonly accounting?: SystemLedger;
   readonly idFactory?: () => string;
+  /** Liquidity guard: a reason string while the execution price deviates from the reference venues, else null. */
+  readonly priceGuard?: (symbol: string) => string | null;
+  /** Called after a position was liquidated (the transaction has committed); must not throw into the caller. */
+  readonly onLiquidated?: (userId: string, position: FuturesPosition) => void;
 }
+
+/** Idempotency rows older than this are removed (a client retries within minutes, never after days). */
+export const REQUEST_TTL_MS = 2 * 86_400_000;
 
 type Live = { quote: InternalQuote };
 
@@ -124,6 +131,35 @@ export class FuturesService {
   }
 
   // ------------------------------------------------------------------ reads
+
+  /**
+   * What the open positions are worth to the account's equity: the isolated margin they hold, plus the
+   * unrealized PnL (floored at −margin per position) when EVERY position has a live price; otherwise
+   * `unrealizedPnl` is null and `pricesLive` false (margin only, never presented as live).
+   */
+  valuation(userId: string): { margin: Decimal; unrealizedPnl: Decimal | null; pricesLive: boolean; open: number } {
+    const rows = this.o.db.all<Row>("SELECT * FROM futures_positions WHERE user_id = ? AND status = 'OPEN'", userId);
+    let margin = Decimal.ZERO;
+    let pnl: Decimal | null = Decimal.ZERO;
+    for (const row of rows) {
+      const m = D(row.margin);
+      margin = margin.add(m);
+      const live = this.liveOrNull(row.symbol);
+      if (live === null) {
+        pnl = null;
+        continue;
+      }
+      const mark = row.side === 'LONG' ? live.quote.bid : live.quote.ask;
+      const raw = pnlOf(row.side, D(row.entry_price), mark, D(row.quantity), this.o.config.quotePrecision);
+      if (pnl !== null) pnl = pnl.add(raw.lt(m.neg()) ? m.neg() : raw);
+    }
+    return { margin, unrealizedPnl: pnl, pricesLive: pnl !== null, open: rows.length };
+  }
+
+  /** Removes idempotency rows past their TTL; returns how many. */
+  pruneRequests(now: number = this.o.clock.now()): number {
+    return this.o.db.run('DELETE FROM futures_requests WHERE created_at < ?', now - REQUEST_TTL_MS).changes;
+  }
 
   preview(userId: string, input: { symbol: string | null; side: FuturesSide; leverage: number; margin: Decimal }): FuturesPreview {
     this.o.ledger.ensureAccount(userId);
@@ -224,7 +260,7 @@ export class FuturesService {
     const { db, clock } = this.o;
     this.o.ledger.ensureAccount(userId);
     const fingerprint = `close|${input.positionId}|${input.quantity === null ? 'ALL' : input.quantity.toString()}`;
-    return db.transaction(() => {
+    const result = db.transaction(() => {
       const replay = this.replay<FuturesCloseResponse>(userId, input.clientRequestId, fingerprint);
       if (replay !== null) return { ...replay, replayed: true };
 
@@ -244,12 +280,15 @@ export class FuturesService {
       }
       const now = clock.now();
       const closePrice = found.side === 'LONG' ? live.quote.bid : live.quote.ask;
-      const liquidated = isLiquidated(found.side, closePrice, D(found.liq_price));
+      // While the liquidity guard distrusts the price, a close is an ordinary (loss-capped) close, never a liquidation.
+      const liquidated = this.o.priceGuard?.(found.symbol) == null && isLiquidated(found.side, closePrice, D(found.liq_price));
       if (liquidated) part = total; // a price beyond the liquidation price never gets a normal close
       const response = this.settle(found, part, closePrice, liquidated, now);
       this.remember(userId, input.clientRequestId, fingerprint, response, now);
       return response;
     });
+    if (!result.replayed && result.liquidated) this.announce(userId, result.position);
+    return result;
   }
 
   // ------------------------------------------------------------------ liquidation
@@ -267,6 +306,8 @@ export class FuturesService {
       if (pair === undefined) continue;
       const context = pair.getExecutionContext();
       if (!context.ok) continue;
+      // The liquidity guard distrusts this price (it would refuse new opens): do not liquidate on it, look again next tick.
+      if (this.o.priceGuard?.(symbol) != null) continue;
       const bid = Number(context.quote.bid.toString());
       const ask = Number(context.quote.ask.toString());
       const candidates = db.all<{ position_id: string; user_id: string }>(
@@ -277,15 +318,19 @@ export class FuturesService {
       );
       for (const candidate of candidates) {
         try {
+          let liquidatedView: FuturesPosition | null = null;
           const done = db.transaction(() => {
             const row = db.get<Row>('SELECT * FROM futures_positions WHERE position_id = ?', candidate.position_id);
             if (row === undefined || row.status !== 'OPEN') return false;
             const price = row.side === 'LONG' ? context.quote.bid : context.quote.ask;
             if (!isLiquidated(row.side, price, D(row.liq_price))) return false;
-            this.settle(row, D(row.quantity), price, true, clock.now());
+            liquidatedView = this.settle(row, D(row.quantity), price, true, clock.now()).position;
             return true;
           });
-          if (done) count += 1;
+          if (done) {
+            count += 1;
+            if (liquidatedView !== null) this.announce(candidate.user_id, liquidatedView);
+          }
         } catch (error) {
           logger.error('Futures liquidation failed; the position stays open', { positionId: candidate.position_id, error: error instanceof Error ? error.message : 'unknown' });
         }
@@ -295,6 +340,14 @@ export class FuturesService {
   }
 
   // ------------------------------------------------------------------ internals
+
+  private announce(userId: string, position: FuturesPosition): void {
+    try {
+      this.o.onLiquidated?.(userId, position);
+    } catch (error) {
+      this.o.logger.warn('Futures liquidation notice failed', { error: error instanceof Error ? error.message : 'unknown' });
+    }
+  }
 
   /** Must run inside a transaction. Closes `part` of the position and books everything. */
   private settle(row: Row, part: Decimal, closePrice: Decimal, liquidated: boolean, now: number): FuturesCloseResponse {

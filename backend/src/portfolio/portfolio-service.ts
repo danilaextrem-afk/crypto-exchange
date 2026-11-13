@@ -3,6 +3,7 @@ import { Decimal } from '../common/decimal.ts';
 import type { DemoConfig } from '../config/config.ts';
 import type { DemoPortfolio, PortfolioHistory, PortfolioPosition, TradingPerformance, TradeEvent } from '../contracts/api-types.ts';
 import type { Database } from '../db/database.ts';
+import type { FuturesService } from '../futures/futures-service.ts';
 import type { DemoLedger } from '../demo-trading/demo-ledger.ts';
 import type { QuoteService } from '../spread-engine/quote-service.ts';
 import { portfolioAnalytics } from './analytics.ts';
@@ -31,8 +32,10 @@ export class PortfolioService {
   private readonly quoteAsset: string;
   private readonly db: Database;
   private readonly clock: Clock;
+  private readonly futures: FuturesService | undefined;
 
-  constructor(options: { ledger: DemoLedger; marks: MarkSource; config: DemoConfig; quoteAsset: string; db: Database; clock: Clock }) {
+  constructor(options: { ledger: DemoLedger; marks: MarkSource; config: DemoConfig; quoteAsset: string; db: Database; clock: Clock; futures?: FuturesService }) {
+    this.futures = options.futures;
     this.ledger = options.ledger;
     this.marks = options.marks;
     this.config = options.config;
@@ -84,7 +87,10 @@ export class PortfolioService {
     }
 
     const initial = Decimal.parse(account.initialBalance);
-    const equity = positionsValue === null ? null : cash.add(positionsValue);
+    // Futures simulator: the isolated margin of open positions still belongs to the account; their PnL joins only on live prices.
+    const fut = this.futures?.valuation(userId) ?? null;
+    const futuresValue = fut === null ? Decimal.ZERO : fut.margin.add(fut.unrealizedPnl ?? Decimal.ZERO);
+    const equity = positionsValue === null ? null : cash.add(positionsValue).add(futuresValue);
     const totalPnl = equity === null ? null : equity.sub(initial);
     const snapshot = {
       mode: 'DEMO' as const,
@@ -104,6 +110,7 @@ export class PortfolioService {
         feesPaid: this.feesPaid(userId).toString(),
       },
       pricesComplete: positionsValue !== null,
+      futures: { margin: (fut?.margin ?? Decimal.ZERO).toString(), unrealizedPnl: fut === null ? '0' : (fut.unrealizedPnl?.toString() ?? null), pricesLive: fut === null || fut.pricesLive },
       valuation: 'VELTRIX_BID' as const,
       asOf: this.clock.now(),
     };
@@ -120,6 +127,8 @@ export class PortfolioService {
   snapshot(userId: string): boolean {
     const view = this.get(userId);
     if (!view.pricesComplete || view.totals.equity === null || view.totals.positionsValue === null) return false;
+    // An account whose futures positions have no live price is not written down from a margin-only figure.
+    if (view.futures?.pricesLive === false) return false;
     const now = this.clock.now();
     this.db.run(
       'INSERT INTO demo_equity_snapshots (user_id, day, equity, cash, positions_value, taken_at) VALUES (?, ?, ?, ?, ?, ?) ' +

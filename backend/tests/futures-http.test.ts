@@ -130,25 +130,27 @@ describe('futures API', () => {
     assert.equal(report.ok, true, JSON.stringify(report.assets.filter((a) => !a.ok)));
   });
 
-  it('flag off: every futures call answers 403 FEATURE_DISABLED, /v1/config hides it; on again: works', async () => {
+  it('flag off blocks only opening: own positions, history and closing (reduce-only) keep working', async () => {
     const user = await register(stack);
     const opened = await openPos(user);
+    const id = opened.body.data.position.positionId as string;
     stack.app.flags.set('futures', false, 'test');
     try {
-      const calls = [
-        http(stack, '/v1/futures/limits', { headers: user.auth }),
-        http(stack, '/v1/futures/positions', { headers: user.auth }),
-        http(stack, '/v1/futures/history', { headers: user.auth }),
+      const blocked = [
         http(stack, '/v1/futures/preview?side=LONG&leverage=2&margin=100', { headers: user.auth }),
         openPos(user),
-        http(stack, `/v1/futures/positions/${opened.body.data.position.positionId}/close`, jsonPost({ clientRequestId: key('fc') }, user.auth)),
       ];
-      for (const r of await Promise.all(calls)) assert.deepEqual([r.status, r.body.error.code], [403, 'FEATURE_DISABLED']);
+      for (const r of await Promise.all(blocked)) assert.deepEqual([r.status, r.body.error.code], [403, 'FEATURE_DISABLED']);
       assert.equal((await http(stack, '/v1/config')).body.data.features.futures, false);
+      assert.equal((await http(stack, '/v1/futures/positions', { headers: user.auth })).body.data.items.length, 1);
+      assert.equal((await http(stack, '/v1/futures/history', { headers: user.auth })).status, 200);
+      assert.equal((await http(stack, '/v1/futures/limits', { headers: user.auth })).status, 200);
+      const closed = await http(stack, `/v1/futures/positions/${id}/close`, jsonPost({ clientRequestId: key('fc') }, user.auth));
+      assert.deepEqual([closed.status, closed.body.data.position.status], [201, 'CLOSED']);
     } finally {
       stack.app.flags.set('futures', true, 'test');
     }
-    assert.equal((await http(stack, '/v1/futures/positions', { headers: user.auth })).status, 200);
     assert.equal((await http(stack, '/v1/config')).body.data.features.futures, true);
+    assert.equal((await openPos(user)).status, 201);
   });
 });

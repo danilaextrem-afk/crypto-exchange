@@ -23,6 +23,7 @@ export type AuditEvent =
   | 'trade.order_cancelled'
   | 'futures.opened'
   | 'futures.closed'
+  | 'futures.liquidated'
   | 'demo.account_reset'
   | 'security.suspicious'
   | 'ai.blocked_unverified'
