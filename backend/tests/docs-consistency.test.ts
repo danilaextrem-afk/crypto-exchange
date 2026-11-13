@@ -12,7 +12,8 @@ import { REARM_MARGIN } from '../src/alerts/alerts-service.ts';
 import { DEFAULT_SETTINGS } from '../src/accounts/accounts-service.ts';
 
 const doc = readFileSync(new URL('../docs/API.md', import.meta.url), 'utf8');
-const httpSource = readFileSync(new URL('../src/api/http-api.ts', import.meta.url), 'utf8');
+// Routes live in http-api.ts and in the passkey route module it mounts.
+const httpSource = ['../src/api/http-api.ts', '../src/api/passkey-routes.ts'].map((file) => readFileSync(new URL(file, import.meta.url), 'utf8')).join('\n');
 const contracts = readFileSync(new URL('../src/contracts/api-types.ts', import.meta.url), 'utf8');
 
 function sorted(values: Iterable<string>): string[] {

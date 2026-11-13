@@ -67,4 +67,4 @@ All settings are in `backend/.env.example`.
   - the off switch and the configuration errors
 - `mobile/src/security/__tests__/passkeys.test.ts` covers the browser bridge (base64url, option conversion, feature detection and error texts) with a fake `navigator.credentials`.
 - **No ceremony has been run in a real browser.** The client code is checked by type checks and by unit tests with a fake `navigator.credentials`. Run it once in Chrome and Safari before relying on it.
-- The passkey routes are defined in `backend/src/api/passkey-routes.ts` and are documented here. They are not in `backend/docs/API.md`, because its consistency test reads routes only from `http-api.ts`.
+- The passkey routes are defined in `backend/src/api/passkey-routes.ts` and are documented here and in `backend/docs/API.md`; its consistency test reads routes from both `http-api.ts` and `passkey-routes.ts`.
