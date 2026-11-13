@@ -10,6 +10,13 @@ import { colors, numeric, radius, spacing, typography } from '../theme';
 import { Chip, Pill, Segmented } from '../ui/kit';
 import { tapHaptic } from '../ui/motion';
 import { setMarketFocus } from '../ai/marketFocus';
+import { ChartDrawingLayer, DrawingToolbar } from './ChartDrawingLayer';
+import type { DrawMode } from './ChartDrawingLayer';
+import { anchorBounds, MAX_DRAWINGS_PER_PAIR, makeProjection, recolorDrawing, removeDrawing } from './chartDrawings';
+import type { Drawing, DrawingColorToken } from './chartDrawings';
+import { DEFAULT_INDICATORS, DEFAULT_PARAMS, defaultSettings, setPairDrawings, wheelToView } from './chartSettings';
+import type { ChartSettings } from './chartSettings';
+import { loadChartSettings, saveChartSettings } from './chartSettingsStorage';
 import type { CandleBox, ChartView } from './candleModel';
 import { bollingerBands, rsiSegments, rsiSeries, boxAtX, candleChangePercent, candleTime, clampView, DEFAULT_VIEW, INDICATORS, indicatorSegments, intervalLabel, layoutCandles, movingAverage, panView, PRICE_SHARE, priceDigits, rangeChangePercent, zoomView } from './candleModel';
 import { formatAge, formatDecimal } from './format';
@@ -70,12 +77,45 @@ const BB_COLOR = 'rgba(210, 245, 160, 0.55)';
 
 export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, terminal = false, toolColumn = false, onFullscreen, onClose }: { symbol: string; orderLines?: readonly OrderLine[]; height?: number; /** Desktop terminal: intervals and indicators in a toolbar above the chart. */ terminal?: boolean; /** Phone (design v3): round tools in a column over the left edge of the chart. */ toolColumn?: boolean; /** Phase 11: opens the chart full screen. */ onFullscreen?: () => void; /** Phase 11: this chart IS the full-screen one — a close button instead. */ onClose?: () => void }) {
   const [interval, setPeriod] = useState<CandleInterval>('1h');
-  const [indicatorsOn, setIndicatorsOn] = useState<Record<string, boolean>>({ ma7: true, ma25: true, ema20: false, bb: false, rsi: false });
+  const [indicatorsOn, setIndicatorsOn] = useState<Record<string, boolean>>({ ...DEFAULT_INDICATORS });
+  const [params, setParams] = useState(DEFAULT_PARAMS);
+  // Per-device settings (timeframe, indicators, drawings per pair): loaded once, saved after changes.
+  const [allDrawings, setAllDrawings] = useState<ChartSettings['drawings']>({});
+  const [settingsReady, setSettingsReady] = useState(false);
+  const [drawOpen, setDrawOpen] = useState(false);
+  const [drawMode, setDrawMode] = useState<DrawMode>('off');
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [drawNote, setDrawNote] = useState<string | null>(null);
+  const drawings: readonly Drawing[] = allDrawings[symbol] ?? [];
   const remote = useRemote<MarketCandles>(() => api.candles(symbol, interval), [symbol, interval]);
   const now = useNow();
   const [width, setWidth] = useState(0);
   const [active, setActive] = useState<CandleBox | null>(null);
   const [view, setView] = useState<ChartView>(DEFAULT_VIEW);
+
+  useEffect(() => {
+    let cancelled = false;
+    void loadChartSettings().then((saved) => {
+      if (cancelled) return;
+      setPeriod(saved.interval);
+      setIndicatorsOn({ ...saved.indicators });
+      setParams(saved.params);
+      setAllDrawings(saved.drawings);
+      setSettingsReady(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  useEffect(() => {
+    if (!settingsReady) return;
+    const timer = setTimeout(() => {
+      const base = defaultSettings();
+      void saveChartSettings({ ...base, interval, indicators: { ...base.indicators, ...indicatorsOn }, params, drawings: allDrawings });
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [settingsReady, interval, indicatorsOn, params, allDrawings]);
+  const setDrawings = (list: Drawing[]) => setAllDrawings((all) => setPairDrawings({ ...defaultSettings(), drawings: all }, symbol, list).drawings);
 
   // Refresh while the screen is open: the last candle is still forming.
   const reload = remote.reload;
@@ -88,26 +128,30 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, te
   const plotWidth = Math.max(0, width - AXIS_WIDTH);
   const total = data?.candles.length ?? 0;
   const layout = useMemo(() => (data === null ? null : layoutCandles(data.candles, plotWidth, height, view)), [data, plotWidth, view, height]);
+  // Drawings are projected from data coordinates onto the current layout; no candles = no projection = nothing drawn.
+  const proj = useMemo(() => makeProjection(layout, interval, plotWidth, height), [layout, interval, plotWidth, height]);
+  const bounds = useMemo(() => (data === null ? null : anchorBounds(data.candles, interval)), [data, interval]);
   // Indicators are computed on the whole series (history before the visible window counts), drawn on the visible part.
-  const indicatorValues = useMemo(() => (data === null ? {} : Object.fromEntries(INDICATORS.map((i) => [i.id, movingAverage(data.candles, i.period, i.kind)]))), [data]);
+  const specs = useMemo(() => INDICATORS.map((i) => { const period = params[i.id as 'ma7' | 'ma25' | 'ema20'] ?? i.period; return { ...i, period, label: `${i.kind === 'EMA' ? 'EMA' : 'MA'} ${period}` }; }), [params]);
+  const indicatorValues = useMemo(() => (data === null ? {} : Object.fromEntries(specs.map((i) => [i.id, movingAverage(data.candles, i.period, i.kind)]))), [data, specs]);
   // Phase 11: Bollinger bands on the price, RSI in its own pane under the chart.
-  const bands = useMemo(() => (data === null ? null : bollingerBands(data.candles)), [data]);
-  const rsiValues = useMemo(() => (data === null ? [] : rsiSeries(data.candles)), [data]);
+  const bands = useMemo(() => (data === null ? null : bollingerBands(data.candles, params.bbPeriod, params.bbWidth)), [data, params.bbPeriod, params.bbWidth]);
+  const rsiValues = useMemo(() => (data === null ? [] : rsiSeries(data.candles, params.rsiPeriod)), [data, params.rsiPeriod]);
   const indicatorLines = useMemo(() => {
     if (layout === null) return [];
-    const lines = INDICATORS.filter((i) => indicatorsOn[i.id]).map((i) => ({ id: i.id, color: INDICATOR_COLOR[i.id] ?? colors.textSecondary, segments: indicatorSegments(layout, indicatorValues[i.id] ?? [], height * PRICE_SHARE) }));
+    const lines = specs.filter((i) => indicatorsOn[i.id]).map((i) => ({ id: i.id, color: INDICATOR_COLOR[i.id] ?? colors.textSecondary, segments: indicatorSegments(layout, indicatorValues[i.id] ?? [], height * PRICE_SHARE) }));
     if (indicatorsOn.bb === true && bands !== null) {
       lines.push({ id: 'bb-up', color: BB_COLOR, segments: indicatorSegments(layout, bands.upper, height * PRICE_SHARE) });
       lines.push({ id: 'bb-down', color: BB_COLOR, segments: indicatorSegments(layout, bands.lower, height * PRICE_SHARE) });
     }
     return lines;
-  }, [layout, indicatorValues, indicatorsOn, height, bands]);
+  }, [layout, indicatorValues, indicatorsOn, height, bands, specs]);
   const rsiLine = useMemo(() => (layout === null || indicatorsOn.rsi !== true ? [] : rsiSegments(layout, rsiValues, RSI_HEIGHT)), [layout, rsiValues, indicatorsOn.rsi]);
 
   // Gestures, Bybit-style but interruptible: drag = scroll history, pinch = zoom, hold = crosshair.
   // Handlers read the latest values through a ref, so the responder is created once.
-  const live = useRef({ layout, view, total, plotWidth });
-  live.current = { layout, view, total, plotWidth };
+  const live = useRef({ layout, view, total, plotWidth, drawing: false });
+  live.current = { layout, view, total, plotWidth, drawing: drawMode !== 'off' };
   const gesture = useRef<Gesture>({ kind: 'idle' });
   const responder = useMemo(() => {
     const end = () => {
@@ -137,8 +181,9 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, te
     // takes it on press, as before.
     const native = Platform.OS !== 'web';
     const pan = PanResponder.create({
-      onStartShouldSetPanResponder: () => !native,
+      onStartShouldSetPanResponder: () => !native && !live.current.drawing,
       onMoveShouldSetPanResponder: (event, state) => {
+        if (live.current.drawing) return false;
         if (!native) return true;
         if (gesture.current.kind === 'crosshair' || touchDistance(event) !== null) return true;
         return Math.abs(state.dx) > MOVE_SLOP && Math.abs(state.dx) > Math.abs(state.dy);
@@ -183,6 +228,7 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, te
     const touch = native
       ? {
           onTouchStart: (event: GestureResponderEvent) => {
+            if (live.current.drawing) return;
             if (event.nativeEvent.touches.length === 1 && gesture.current.kind === 'idle') startHold(event.nativeEvent.locationX);
             else if (event.nativeEvent.touches.length > 1 && gesture.current.kind === 'pending') end();
           },
@@ -195,8 +241,25 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, te
       : {};
     return { panHandlers: { ...pan.panHandlers, ...touch } };
   }, []);
+  // Web: Ctrl/⌘+wheel (and trackpad pinch) zooms, Shift+wheel / sideways wheel scrolls; a plain wheel scrolls the page.
+  const chartRef = useRef<unknown>(null);
+  useEffect(() => {
+    if (Platform.OS !== 'web') return undefined;
+    const node = chartRef.current as unknown as HTMLElement | null;
+    if (node === null || typeof node.addEventListener !== 'function') return undefined;
+    const onWheel = (e: WheelEvent) => {
+      const next = wheelToView(live.current.view, { deltaX: e.deltaX, deltaY: e.deltaY, ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey }, live.current.total, live.current.plotWidth);
+      if (next === null) return;
+      e.preventDefault();
+      setView(next);
+    };
+    node.addEventListener('wheel', onWheel, { passive: false });
+    return () => node.removeEventListener('wheel', onWheel);
+  }, []);
   useEffect(() => {
     setActive(null);
+    setSelectedId(null);
+    setDrawNote(null);
     setView(DEFAULT_VIEW);
     // AI Assistant answers about the chart on the screen (Phase 9).
     setMarketFocus({ symbol, interval });
@@ -216,6 +279,14 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, te
   const lastRising = latestCandle === null ? true : Number(latestCandle.close) >= Number(latestCandle.open);
   const age = data === null ? null : formatAge(Math.max(0, now - data.fetchedAt));
   const focusIndex = active?.index ?? (data === null ? -1 : data.candles.length - 1);
+  const toggleDraw = () => {
+    const open = !drawOpen;
+    setDrawOpen(open);
+    setDrawMode(open ? 'select' : 'off');
+    setSelectedId(null);
+    setDrawNote(null);
+  };
+  const selectedDrawing = drawings.find((d) => d.id === selectedId) ?? null;
   const toggle = (id: string) => setIndicatorsOn((on) => ({ ...on, [id]: !on[id] }));
   const indicatorBar = (
     <View style={styles.indicators} accessibilityLabel="Индикаторы">
@@ -232,8 +303,10 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, te
           />
         );
       })}
-      <Chip label="BB 20" selected={indicatorsOn.bb === true} dot={BB_COLOR} onPress={() => toggle('bb')} accessibilityLabel={`Полосы Боллинджера 20: ${indicatorsOn.bb ? 'показаны, нажмите чтобы скрыть' : 'скрыты, нажмите чтобы показать'}`} />
-      <Chip label={indicatorsOn.rsi === true && rsiValues[focusIndex] != null ? `RSI 14 ${(rsiValues[focusIndex] as number).toFixed(1)}` : 'RSI 14'} selected={indicatorsOn.rsi === true} dot={colors.accent} onPress={() => toggle('rsi')} accessibilityLabel={`RSI 14: ${indicatorsOn.rsi ? 'показан, нажмите чтобы скрыть' : 'скрыт, нажмите чтобы показать'}`} />
+      <Chip label="Объём" selected={indicatorsOn.volume !== false} onPress={() => setIndicatorsOn((on) => ({ ...on, volume: on.volume === false }))} accessibilityLabel={`Объём: ${indicatorsOn.volume !== false ? 'показан, нажмите чтобы скрыть' : 'скрыт, нажмите чтобы показать'}`} />
+      <Chip label={`BB ${params.bbPeriod}`} selected={indicatorsOn.bb === true} dot={BB_COLOR} onPress={() => toggle('bb')} accessibilityLabel={`Полосы Боллинджера ${params.bbPeriod}: ${indicatorsOn.bb ? 'показаны, нажмите чтобы скрыть' : 'скрыты, нажмите чтобы показать'}`} />
+      <Chip label="Рисование" selected={drawOpen} onPress={() => toggleDraw()} accessibilityLabel={drawOpen ? 'Рисование: включено, нажмите чтобы выйти' : 'Рисование: линия тренда и уровни'} />
+      <Chip label={indicatorsOn.rsi === true && rsiValues[focusIndex] != null ? `RSI ${params.rsiPeriod} ${(rsiValues[focusIndex] as number).toFixed(1)}` : 'RSI 14'} selected={indicatorsOn.rsi === true} dot={colors.accent} onPress={() => toggle('rsi')} accessibilityLabel={`RSI 14: ${indicatorsOn.rsi ? 'показан, нажмите чтобы скрыть' : 'скрыт, нажмите чтобы показать'}`} />
     </View>
   );
   const intervalBar = (
@@ -281,7 +354,7 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, te
       </View>
       {toolColumn ? null : indicatorBar}
 
-      <View style={[styles.chart, { height }]} onLayout={(e) => setWidth(e.nativeEvent.layout.width)} {...responder.panHandlers} accessibilityRole="image" accessibilityHint="Проведите, чтобы листать историю; сведите или разведите пальцы для масштаба; удерживайте, чтобы увидеть цены свечи">
+      <View ref={chartRef} style={[styles.chart, { height }]} onLayout={(e) => setWidth(e.nativeEvent.layout.width)} {...responder.panHandlers} accessibilityRole="image" accessibilityHint="Проведите, чтобы листать историю; сведите или разведите пальцы для масштаба; удерживайте, чтобы увидеть цены свечи">
         {layout === null ? (
           <View style={styles.placeholder}>
             {remote.error !== null && data === null ? (
@@ -310,7 +383,7 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, te
                 <View key={box.candle.openTime} pointerEvents="none" style={[StyleSheet.absoluteFill, dim && styles.dim]}>
                   <View style={[styles.abs, { left: box.x - 0.5, top: box.wickTop, width: 1, height: box.wickHeight, backgroundColor: tone }]} />
                   <View style={[styles.abs, { left: box.x - layout.bodyWidth / 2, top: box.bodyTop, width: layout.bodyWidth, height: box.bodyHeight, backgroundColor: tone, borderRadius: 1 }]} />
-                  <View style={[styles.abs, { left: box.x - layout.bodyWidth / 2, bottom: 0, width: layout.bodyWidth, height: box.volumeHeight, backgroundColor: box.rising ? VOLUME_UP : VOLUME_DOWN }]} />
+                  <View style={[styles.abs, { left: box.x - layout.bodyWidth / 2, bottom: 0, width: layout.bodyWidth, height: indicatorsOn.volume === false ? 0 : box.volumeHeight, backgroundColor: box.rising ? VOLUME_UP : VOLUME_DOWN }]} />
                 </View>
               );
             })}
@@ -370,6 +443,22 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, te
             ) : null}
           </>
         )}
+        <ChartDrawingLayer
+          proj={proj}
+          bounds={bounds}
+          drawings={drawings}
+          mode={drawMode}
+          selectedId={selectedId}
+          axisWidth={AXIS_WIDTH}
+          format={(p) => fmt(p)}
+          onDrawingsChange={setDrawings}
+          onSelect={(id) => {
+            setSelectedId(id);
+            setDrawNote(null);
+          }}
+          onModeChange={setDrawMode}
+          onLimit={() => setDrawNote(`Достигнут предел: ${MAX_DRAWINGS_PER_PAIR} рисунков для пары. Удалите лишние.`)}
+        />
         {toolColumn ? (
           <View style={styles.column} pointerEvents="box-none">
             <RoundTool
@@ -378,10 +467,11 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, te
               hint={INDICATORS.some((i) => indicatorsOn[i.id]) ? 'Скрыть индикаторы MA' : 'Показать индикаторы MA 7 и MA 25'}
               onPress={() => {
                 const anyOn = INDICATORS.some((i) => indicatorsOn[i.id]);
-                setIndicatorsOn(anyOn ? { ma7: false, ma25: false, ema20: false } : { ma7: true, ma25: true, ema20: false });
+                setIndicatorsOn((on) => (anyOn ? { ...on, ma7: false, ma25: false, ema20: false } : { ...on, ma7: true, ma25: true, ema20: false }));
               }}
             />
             <RoundTool icon="multiline-chart" active={indicatorsOn.rsi === true || indicatorsOn.bb === true} hint={indicatorsOn.rsi === true || indicatorsOn.bb === true ? 'Скрыть RSI и полосы Боллинджера' : 'Показать RSI 14 и полосы Боллинджера'} onPress={() => setIndicatorsOn((on) => (on.rsi === true || on.bb === true ? { ...on, rsi: false, bb: false } : { ...on, rsi: true, bb: true }))} />
+            <RoundTool icon="edit" active={drawOpen} hint={drawOpen ? 'Скрыть инструменты рисования' : 'Показать инструменты рисования'} onPress={() => toggleDraw()} />
             <RoundTool icon="add" hint="Приблизить график" onPress={() => zoom(1.4)} />
             <RoundTool icon="remove" hint="Отдалить график" onPress={() => zoom(1 / 1.4)} />
             {onFullscreen !== undefined ? <RoundTool icon="fullscreen" hint="График на весь экран" onPress={onFullscreen} /> : null}
@@ -390,6 +480,28 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, te
         ) : null}
       </View>
 
+      {drawOpen ? (
+        <DrawingToolbar
+          mode={drawMode}
+          onMode={(m) => {
+            setDrawMode(m);
+            if (m === 'off') setDrawOpen(false);
+            setDrawNote(null);
+          }}
+          selected={selectedDrawing}
+          count={drawings.length}
+          note={drawNote}
+          onDelete={() => {
+            if (selectedId !== null) setDrawings(removeDrawing(drawings, selectedId));
+            setSelectedId(null);
+          }}
+          onClear={() => {
+            setDrawings([]);
+            setSelectedId(null);
+          }}
+          onColor={(token: DrawingColorToken) => selectedId !== null && setDrawings(recolorDrawing(drawings, selectedId, token))}
+        />
+      ) : null}
       {indicatorsOn.rsi === true && layout !== null ? (
         <View style={[styles.rsiPane, { height: RSI_HEIGHT }]} accessible accessibilityLabel={`RSI 14: ${rsiValues[focusIndex] != null ? (rsiValues[focusIndex] as number).toFixed(1) : 'нет данных'}. Выше 70 — зона перекупленности, ниже 30 — перепроданности по классическим порогам.`}>
           {[70, 50, 30].map((level) => (
@@ -404,7 +516,7 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, te
             const length = Math.hypot(dx, dy);
             return <View key={`rsi-${i}`} pointerEvents="none" style={[styles.abs, { left: (seg.x1 + seg.x2) / 2 - length / 2, top: (seg.y1 + seg.y2) / 2 - 0.75, width: length, height: 1.5, backgroundColor: colors.accent, transform: [{ rotate: `${Math.atan2(dy, dx)}rad` }] }]} />;
           })}
-          <Text style={[typography.micro, styles.rsiLabel]}>RSI 14 {rsiValues[focusIndex] != null ? (rsiValues[focusIndex] as number).toFixed(1) : '—'}</Text>
+          <Text style={[typography.micro, styles.rsiLabel]}>RSI {params.rsiPeriod} {rsiValues[focusIndex] != null ? (rsiValues[focusIndex] as number).toFixed(1) : '—'}</Text>
         </View>
       ) : null}
       {terminal ? null : (
