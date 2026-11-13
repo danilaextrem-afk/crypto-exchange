@@ -20,6 +20,7 @@ export default function ProfileRoute() {
           openAlerts: () => router.push('/price-alerts'),
           openAdmin: () => router.push('/admin'),
           openEducation: () => router.push('/education'),
+          openCommunity: () => router.push('/community'),
         }}
       />
     </Screen>

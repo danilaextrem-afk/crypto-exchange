@@ -532,4 +532,74 @@ CREATE TABLE futures_requests (
 ) WITHOUT ROWID;
 `,
   },
+  {
+    version: 19,
+    name: 'Community: member profiles, posts, comments, reports, mute',
+    sql: `
+-- Public member profile; the public id (mbr_...) is not the account id, the e-mail is never stored here.
+-- name_key makes display names unique across look-alike spellings.
+CREATE TABLE community_profiles (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  id TEXT NOT NULL UNIQUE,
+  display_name TEXT NOT NULL,
+  name_key TEXT NOT NULL UNIQUE,
+  bio TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  muted_until INTEGER,
+  muted_reason TEXT
+) WITHOUT ROWID;
+-- Posts and comments are deleted softly (deleted_at) or hidden by a moderator (hidden_at); text_key finds repeated text.
+CREATE TABLE community_posts (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  author_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  body TEXT NOT NULL,
+  text_key TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  edited_at INTEGER,
+  deleted_at INTEGER,
+  hidden_at INTEGER,
+  hidden_by TEXT,
+  hidden_reason TEXT
+);
+CREATE INDEX community_posts_author ON community_posts(author_id, seq);
+CREATE INDEX community_posts_dup ON community_posts(author_id, text_key, created_at);
+CREATE TABLE community_comments (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  post_id TEXT NOT NULL REFERENCES community_posts(id) ON DELETE CASCADE,
+  author_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  body TEXT NOT NULL,
+  text_key TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  edited_at INTEGER,
+  deleted_at INTEGER,
+  hidden_at INTEGER,
+  hidden_by TEXT,
+  hidden_reason TEXT
+);
+CREATE INDEX community_comments_post ON community_comments(post_id, seq);
+CREATE INDEX community_comments_author ON community_comments(author_id, seq);
+CREATE INDEX community_comments_dup ON community_comments(author_id, text_key, created_at);
+-- One report per user per target.
+CREATE TABLE community_reports (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  reporter_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  target_type TEXT NOT NULL CHECK (target_type IN ('post', 'comment', 'profile')),
+  target_id TEXT NOT NULL,
+  reason TEXT NOT NULL CHECK (reason IN ('spam', 'profit_promises', 'signals_selling', 'solicitation', 'abuse', 'other')),
+  details TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'resolved')),
+  resolved_by TEXT,
+  resolved_at INTEGER,
+  resolution TEXT,
+  UNIQUE (reporter_id, target_type, target_id)
+);
+CREATE INDEX community_reports_queue ON community_reports(status, seq);
+CREATE INDEX community_reports_target ON community_reports(target_type, target_id, status);
+`,
+  },
 ];

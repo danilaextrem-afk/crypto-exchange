@@ -13,6 +13,7 @@ import { EmailVerificationCard } from '../auth/EmailVerification';
 import { Button, DemoBadge } from '../components';
 import { useNotificationsBadge } from '../notifications/NotificationsProvider';
 import { colors, radius, spacing, typography } from '../theme';
+import { communityVisible } from '../community/communityModel';
 import { formatDateTime } from '../trading/format';
 import { Banner, Card, Divider, ListRow, SectionLabel, TextField, ToggleRow } from '../ui/kit';
 import { readable } from '../ui/layout';
@@ -32,11 +33,13 @@ export interface ProfileNavigation {
   /** Final release: only staff see this entry. */
   openAdmin?(): void;
   openEducation?(): void;
+  /** Community section; the entry is hidden when the server has the feature switched off. */
+  openCommunity?(): void;
 }
 
 /** Profile tab: who you are, where things are, and how to leave. */
 export function ProfileScreen({ nav }: { nav: ProfileNavigation }) {
-  const { state, updateProfile, signOut, signOutEverywhere, deleteAccount } = useAuth();
+  const { state, config, updateProfile, signOut, signOutEverywhere, deleteAccount } = useAuth();
   const futuresEntry = useFuturesEntry();
   const { unreadCount } = useNotificationsBadge();
   const [editing, setEditing] = useState(false);
@@ -118,12 +121,6 @@ export function ProfileScreen({ nav }: { nav: ProfileNavigation }) {
           <Divider />
           <ListRow icon="edit-note" title="Журнал сделок" subtitle="Заметки, теги, причины, экспорт CSV" onPress={nav.openJournal} />
           <Divider />
-          {nav.openFutures !== undefined && futuresEntry ? (
-            <>
-              <ListRow icon="swap-vert" title="Фьючерсы (демо)" subtitle="Симулятор на виртуальные средства" onPress={nav.openFutures} />
-              <Divider />
-            </>
-          ) : null}
           <ListRow icon="notifications-active" title="Ценовые оповещения" subtitle="Проверяются на сервере" onPress={nav.openAlerts} />
           <Divider />
           <ListRow icon="lightbulb-outline" title="AI Assistant" subtitle="Вопросы о рынке и портфеле" onPress={nav.openAssistant} />
@@ -133,6 +130,18 @@ export function ProfileScreen({ nav }: { nav: ProfileNavigation }) {
             <>
               <Divider />
               <ListRow icon="school" title="Обучение" subtitle="Курсы, тесты, сценарии" onPress={nav.openEducation} />
+            </>
+          ) : null}
+          {nav.openFutures !== undefined && futuresEntry ? (
+            <>
+              <Divider />
+              <ListRow icon="swap-vert" title="Фьючерсы (демо)" subtitle="Симулятор на виртуальные средства" onPress={nav.openFutures} />
+            </>
+          ) : null}
+          {nav.openCommunity !== undefined && communityVisible(config?.features) ? (
+            <>
+              <Divider />
+              <ListRow icon="forum" title="Сообщество" subtitle="Обсуждения, правила, жалобы" onPress={nav.openCommunity} />
             </>
           ) : null}
           <Divider />

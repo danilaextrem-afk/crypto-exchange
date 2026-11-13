@@ -35,6 +35,8 @@ import type { AdminService, Permission, Role } from '../admin/admin-service.ts';
 import { ROLES, TICKET_PRIORITY, TICKET_PROGRESS } from '../admin/admin-service.ts';
 import type { FeatureFlags, FlagKey } from '../admin/feature-flags.ts';
 import { FLAGS } from '../admin/feature-flags.ts';
+import type { CommunityService } from '../community/community-service.ts';
+import { communityRoutes } from '../community/community-routes.ts';
 import type { LiquidityAggregator } from '../liquidity/aggregator.ts';
 import { loadIntelligence } from '../market-data/intelligence.ts';
 import { JournalService, parseJournalUpdate } from '../journal/journal-service.ts';
@@ -75,6 +77,8 @@ export interface HttpApiOptions {
   readonly flags?: FeatureFlags;
   /** Futures simulator (DEMO); optional for older tests. */
   readonly futures?: FuturesService;
+  /** Community module (posts, reports, moderation); optional for older tests. */
+  readonly community?: CommunityService;
   /** Final release: what the admin overview shows about the other subsystems. */
   readonly adminStatus?: () => Record<string, unknown>;
   /** Phase 10: request counters and latency histograms (GET /v1/ops/metrics). Optional for older tests. */
@@ -1155,6 +1159,7 @@ function symbolFilter(url: URL): string | null {
         return ok(ai.rateMessage(auth.userId, id, rating === 'none' ? null : (rating as 'up' | 'down')));
       },
     },
+    ...(options.community === undefined ? [] : communityRoutes({ community: options.community, ...(options.flags !== undefined ? { flags: options.flags } : {}), staff })),
     // ---------------------------------------------------------------- operator monitoring
     // ------------------------------------------------------------ Final release: admin panel
     {

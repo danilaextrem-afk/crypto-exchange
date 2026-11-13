@@ -80,6 +80,7 @@ export default function RootLayout() {
               <Stack.Screen name="education" />
               <Stack.Screen name="about" />
               <Stack.Screen name="admin" />
+              <Stack.Screen name="community" />
             </Stack>
             </DesktopShell>
             <AuthGate />

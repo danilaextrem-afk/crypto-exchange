@@ -51,6 +51,7 @@ import { MfaService } from './accounts/mfa-service.ts';
 import { AdminService } from './admin/admin-service.ts';
 import { FeatureFlags } from './admin/feature-flags.ts';
 import { FuturesService } from './futures/futures-service.ts';
+import { CommunityService } from './community/community-service.ts';
 import { LiquidityAggregator } from './liquidity/aggregator.ts';
 import { VENUES } from './liquidity/venues.ts';
 import { loadIntelligence, pairIntelligence } from './market-data/intelligence.ts';
@@ -293,6 +294,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
   // Final release: staff roles and actions; feature flags and maintenance mode.
   const flags = new FeatureFlags({ db, clock });
   const admin = new AdminService({ db, clock, audit: (event, context) => audit.record(event, context), bootstrapAdmins: config.ops.adminEmails });
+  const community = new CommunityService({ db, clock, notifications, audit: (event, context) => audit.record(event, context), ...ids });
   accounts.setHooks({
     // Final release: every sign-in leaves a notice, so a stranger's sign-in does not go unnoticed.
     onSignedIn: (userId, client) =>
@@ -448,7 +450,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
   };
 
   const httpLog = logger.child({ component: 'http-api' });
-  const api = createHttpHandler({ config, clock, logger: httpLog, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist, candles, marketStats, metrics, securityMonitor, gauges, dbPing, integrity: () => checkIntegrity(db, () => clock.now()), journal, liquidity, reconciliation, admin, flags, futures, adminStatus: () => ({
+  const api = createHttpHandler({ config, clock, logger: httpLog, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist, candles, marketStats, metrics, securityMonitor, gauges, dbPing, integrity: () => checkIntegrity(db, () => clock.now()), journal, liquidity, reconciliation, admin, flags, futures, community, adminStatus: () => ({
     markets: hub.pairs.map((p) => ({ symbol: p.symbol, status: p.market.getState().status })),
     liquidity: liquidity.enabled ? liquidity.views().map((v) => ({ symbol: v.symbol, quality: v.quality, sources: v.consensus.sources })) : [],
     books: reconciliation.lastReport === null ? null : { ok: reconciliation.lastReport.ok, checkedAt: reconciliation.lastReport.checkedAt },

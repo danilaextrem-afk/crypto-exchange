@@ -45,6 +45,7 @@ const GROUPS: readonly { title: string; items: readonly NavItem[] }[] = [
     items: [
       { href: '/assistant', label: 'AI Assistant', icon: 'auto-awesome' },
       { href: '/support', label: 'AI Support', icon: 'support-agent' },
+      { href: '/community', label: 'Сообщество', icon: 'forum' },
     ],
   },
   {
@@ -72,6 +73,7 @@ export function AppSidebar() {
   const { width } = useLayout();
   const { unreadCount } = useNotificationsBadge();
   const futuresEntry = useFuturesEntry();
+  const { config } = useAuth();
   // The terminal takes every pixel it can: there the sidebar is always the icon rail.
   const rail = width < 1200 || path === '/trade' || path.startsWith('/trade/');
   return (
@@ -82,7 +84,7 @@ export function AppSidebar() {
       {GROUPS.map((group) => (
         <View key={group.title} style={styles.group}>
           {rail ? <View style={styles.groupRule} /> : <Text style={[typography.micro, styles.groupTitle]}>{group.title}</Text>}
-          {group.items.filter((item) => item.futures !== true || futuresEntry).map((item) => {
+          {group.items.filter((item) => (item.futures !== true || futuresEntry) && (item.href !== '/community' || config?.features.community !== false)).map((item) => {
             const active = isActive(item, path);
             const badge = item.href === '/profile' && unreadCount > 0 ? unreadCount : undefined;
             return (
