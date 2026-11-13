@@ -489,4 +489,46 @@ ALTER TABLE demo_orders ADD COLUMN expire_at INTEGER;
 CREATE INDEX demo_orders_expire ON demo_orders(expire_at) WHERE is_open = 1 AND expire_at IS NOT NULL;
 `,
   },
+  {
+    // 18–21 are reserved by parallel work; passkeys take 22 (gaps are allowed: versions only need to be unique and in order).
+    version: 22,
+    name: 'Passkeys (WebAuthn): credentials, per-user handles, single-use ceremony challenges',
+    sql: `
+-- A random handle per account is what the authenticator stores as user.id (never the e-mail or the account id).
+CREATE TABLE webauthn_user_handles (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  handle TEXT NOT NULL UNIQUE
+) WITHOUT ROWID;
+CREATE TABLE webauthn_credentials (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  -- base64url of the credential id; unique over all accounts (one credential can never be registered twice).
+  credential_id TEXT NOT NULL UNIQUE,
+  -- SubjectPublicKeyInfo DER, base64url; alg is the COSE algorithm (-7 ES256, -257 RS256).
+  public_key TEXT NOT NULL,
+  alg INTEGER NOT NULL,
+  sign_count INTEGER NOT NULL DEFAULT 0,
+  transports TEXT NOT NULL DEFAULT '[]',
+  name TEXT NOT NULL,
+  attestation_format TEXT NOT NULL,
+  aaguid TEXT NOT NULL,
+  backup_eligible INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  last_used_at INTEGER,
+  -- Set when the signature counter went backwards (possible clone): the credential is no longer accepted.
+  counter_regressed_at INTEGER
+);
+CREATE INDEX webauthn_credentials_user ON webauthn_credentials(user_id, created_at);
+-- Only the keyed hash of a challenge is stored; a row is deleted when it is used (single use).
+CREATE TABLE webauthn_challenges (
+  challenge_hash TEXT PRIMARY KEY,
+  ceremony TEXT NOT NULL CHECK (ceremony IN ('register', 'login', 'mfa')),
+  user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+  session_id TEXT,
+  bound_to TEXT,
+  expires_at INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX webauthn_challenges_expires ON webauthn_challenges(expires_at);
+`,
+  },
 ];

@@ -48,7 +48,14 @@ export type AuditEvent =
   | 'admin.sessions_revoked'
   | 'admin.flag_changed'
   | 'admin.ticket_updated'
-  | 'admin.post_moderated';
+  | 'admin.post_moderated'
+  /** Passkeys (WebAuthn). */
+  | 'auth.passkey_added'
+  | 'auth.passkey_removed'
+  | 'auth.passkey_renamed'
+  | 'auth.passkey_login'
+  | 'auth.passkey_failed'
+  | 'auth.passkey_counter_regression';
 
 export interface AuditEntry {
   readonly seq: number;

@@ -3,6 +3,8 @@ import type { JitterMode } from '../common/backoff.ts';
 import { Decimal } from '../common/decimal.ts';
 import { ConfigError } from '../common/errors.ts';
 import type { LogLevel } from '../common/logger.ts';
+import { readPasskeyConfig } from '../security/webauthn/passkey-config.ts';
+import type { PasskeyConfig } from '../security/webauthn/passkey-config.ts';
 
 export type Env = Readonly<Record<string, string | undefined>>;
 
@@ -316,6 +318,8 @@ export interface AppConfig {
   readonly email: EmailConfig;
   readonly ops: OpsConfig;
   readonly liquidity: LiquidityConfig;
+  /** Passkeys (WebAuthn): RP ID, allowed origins; optional so that older code and tests keep working. */
+  readonly passkeys?: PasskeyConfig;
   /** Phase 10: notices about outages and suspicious traffic (optional for older code and tests). */
   readonly incidents?: IncidentConfig;
   readonly securityMonitor?: SecurityMonitorConfig;
@@ -783,8 +787,14 @@ export function loadConfig(env: Env): AppConfig {
     minSources: r.int('LIQUIDITY_MIN_SOURCES', 2, 1, 3),
     guard: r.oneOf('LIQUIDITY_GUARD', 'warn', ['off', 'warn', 'block'] as const),
   };
+  // Passkeys (WebAuthn): see src/security/webauthn/passkey-config.ts.
+  const passkeys = readPasskeyConfig(
+    { PASSKEYS: r.optionalStr('PASSKEYS'), PASSKEY_RP_ID: r.optionalStr('PASSKEY_RP_ID'), PASSKEY_RP_NAME: r.optionalStr('PASSKEY_RP_NAME'), PASSKEY_ORIGINS: r.optionalStr('PASSKEY_ORIGINS'), PASSKEY_USER_VERIFICATION: r.optionalStr('PASSKEY_USER_VERIFICATION') },
+    production,
+    r.problems,
+  );
   if (r.problems.length > 0) throw new ConfigError(r.problems);
-  return { nodeEnv, host, port, logLevel, trustProxy, trustProxyHops, databasePath, backup, remoteBackup, market, markets, spread, demo, api, auth, ws, coingecko, alerts, ai, support, email, ops, incidents, securityMonitor, liquidity };
+  return { nodeEnv, host, port, logLevel, trustProxy, trustProxyHops, databasePath, backup, remoteBackup, market, markets, spread, demo, api, auth, ws, coingecko, alerts, ai, support, email, ops, incidents, securityMonitor, liquidity, passkeys };
 }
 
 function toNumber(value: Decimal | undefined): number | null {

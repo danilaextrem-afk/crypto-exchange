@@ -111,6 +111,7 @@ export class AccountsService {
   private readonly maxFailuresPerEmail: number;
   private readonly security: AccountsSecurity | null;
   private mfa: MfaService | null = null;
+  private passkeyProbe: ((userId: string) => boolean) | null = null;
 
   constructor(options: { db: Database; config: AuthConfig; clock: Clock; logger: Logger; idFactory?: () => string; hooks?: AccountHooks; security?: AccountsSecurity }) {
     this.db = options.db;
@@ -226,7 +227,9 @@ export class AccountsService {
     // Final release: with two-factor sign-in on, a correct password only opens the second step.
     if (this.mfa !== null && this.mfa.enabledFor(row.id)) {
       const challenge = this.mfa.challenge(row.id, client, ip);
-      throw new AppError(ErrorCodes.MFA_REQUIRED, 'Введите код из приложения-аутентификатора', 401, { challenge: challenge.challenge, expiresAt: challenge.expiresAt });
+      // Passkeys: `passkey: true` tells the website it may offer a passkey instead of the code.
+      const passkey = this.passkeyProbe?.(row.id) === true;
+      throw new AppError(ErrorCodes.MFA_REQUIRED, 'Введите код из приложения-аутентификатора', 401, { challenge: challenge.challenge, expiresAt: challenge.expiresAt, ...(passkey ? { passkey: true } : {}) });
     }
     return this.signIn(row, client, ip);
   }
@@ -252,6 +255,36 @@ export class AccountsService {
 
   setMfa(mfa: MfaService): void {
     this.mfa = mfa;
+  }
+
+  /** Passkeys: whether an account has a usable passkey (for the MFA_REQUIRED hint). */
+  setPasskeyProbe(probe: (userId: string) => boolean): void {
+    this.passkeyProbe = probe;
+  }
+
+  /**
+   * Passkeys: the second step finished with a passkey instead of a code. `verified` runs the WebAuthn
+   * checks; the MFA challenge, its attempt limit and the per-account MFA lockout apply as for codes.
+   */
+  completeMfaWithPasskey(challenge: string, ip: string | null, verified: (userId: string) => boolean): AuthResult {
+    if (this.mfa === null) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
+    const { userId, client } = this.mfa.completeWith(challenge, ip, verified);
+    return this.signIn(this.requireRow(userId), client, ip);
+  }
+
+  /**
+   * Passkeys: sign-in without a password, after a passkey assertion WITH user verification was checked
+   * by the caller. The e-mail-wide lockout of password sign-in and the suspension still apply.
+   */
+  signInWithPasskey(userId: string, client: string, ip: string | null): AuthResult {
+    const row = this.requireRow(userId);
+    const now = this.clock.now();
+    const lockedUntil = this.failureStore.lockedUntil('login-email', row.email, now);
+    if (lockedUntil > now) {
+      this.audit('auth.login_locked', { userId, ip, details: { method: 'passkey' } });
+      throw new AppError(ErrorCodes.RATE_LIMITED, 'Слишком много неудачных попыток входа. Попробуйте позже.', 429, { retryAfterMs: lockedUntil - now });
+    }
+    return this.signIn(row, client, ip);
   }
 
   private signIn(row: UserRow, client: string, ip: string | null): AuthResult {

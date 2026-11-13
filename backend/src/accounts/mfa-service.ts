@@ -122,6 +122,36 @@ export class MfaService {
 
   /** Finishes a sign-in: the user and client the challenge was issued for. Consumes the challenge on success. */
   complete(challenge: string, code: string, ip: string | null): { userId: string; client: string } {
+    return this.consume(challenge, (userId) => this.verify(userId, code, ip));
+  }
+
+  /** Passkeys: the account a live sign-in challenge belongs to (nothing is consumed or counted), or null. */
+  pending(challenge: string): { userId: string } | null {
+    const { db, clock, secrets } = this.options;
+    const row = db.get<{ user_id: string; expires_at: number; attempts: number }>('SELECT user_id, expires_at, attempts FROM mfa_challenges WHERE challenge_hash = ?', secrets.hash('mfa-challenge', challenge));
+    return row === undefined || row.expires_at <= clock.now() || row.attempts >= CHALLENGE_ATTEMPTS ? null : { userId: row.user_id };
+  }
+
+  /**
+   * Passkeys: finishes the second step with a passkey instead of a code. The same challenge, expiry,
+   * attempt limit, per-account lockout and audit events apply; `verified` performs the WebAuthn checks
+   * and returns false (or throws) when they fail.
+   */
+  completeWith(challenge: string, ip: string | null, verified: (userId: string) => boolean): { userId: string; client: string } {
+    return this.consume(challenge, (userId) => {
+      this.guard(userId, ip);
+      let passed = false;
+      try {
+        passed = verified(userId);
+      } catch {
+        passed = false;
+      }
+      if (!passed) this.fail(userId, ip, 'Ключ доступа не подошёл.');
+      this.failures.clear('mfa', userId);
+    });
+  }
+
+  private consume(challenge: string, check: (userId: string) => void): { userId: string; client: string } {
     const { db, clock, secrets } = this.options;
     const hash = secrets.hash('mfa-challenge', challenge);
     const row = db.get<{ user_id: string; client: string; expires_at: number; attempts: number }>('SELECT user_id, client, expires_at, attempts FROM mfa_challenges WHERE challenge_hash = ?', hash);
@@ -130,7 +160,7 @@ export class MfaService {
       throw new AppError(ErrorCodes.MFA_INVALID, 'Время на ввод кода истекло. Войдите снова.', 401, { restart: true });
     }
     db.run('UPDATE mfa_challenges SET attempts = attempts + 1 WHERE challenge_hash = ?', hash);
-    this.verify(row.user_id, code, ip);
+    check(row.user_id);
     db.run('DELETE FROM mfa_challenges WHERE challenge_hash = ?', hash);
     return { userId: row.user_id, client: row.client };
   }

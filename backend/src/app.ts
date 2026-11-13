@@ -57,6 +57,8 @@ import { MarketMoveWatcher } from './market-data/market-move-watcher.ts';
 import { JournalService } from './journal/journal-service.ts';
 import { PortfolioService } from './portfolio/portfolio-service.ts';
 import { WsApiServer } from './websocket/ws-api-server.ts';
+import { PasskeyService } from './security/webauthn/passkey-service.ts';
+import { readPasskeyConfig } from './security/webauthn/passkey-config.ts';
 
 export interface AppDeps {
   readonly clock?: Clock;
@@ -282,6 +284,23 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
     },
   });
   accounts.setMfa(mfa);
+  // Passkeys (WebAuthn): additions and removals leave a security notice, like two-factor changes.
+  const passkeys = new PasskeyService({
+    db,
+    clock,
+    secrets,
+    // Older code that builds AppConfig by hand: the safe defaults (on only outside production).
+    config: config.passkeys ?? readPasskeyConfig({}, config.nodeEnv === 'production', []),
+    audit: (event, context) => {
+      audit.record(event, context);
+      const userId = context.userId;
+      if (userId === undefined) return;
+      if (event === 'auth.passkey_added') notifications.create(userId, { kind: 'security', title: 'Добавлен ключ доступа', body: 'К аккаунту добавлен ключ доступа (passkey). Если это были не вы — удалите его, смените пароль и завершите все сеансы.' });
+      if (event === 'auth.passkey_removed') notifications.create(userId, { kind: 'security', title: 'Ключ доступа удалён', body: 'Из аккаунта удалён ключ доступа (passkey). Если это были не вы — смените пароль и завершите все сеансы.' });
+      if (event === 'auth.passkey_counter_regression') notifications.create(userId, { kind: 'security', title: 'Ключ доступа заблокирован', body: 'Счётчик ключа доступа пошёл назад — возможно, ключ скопирован. Ключ больше не принимается: удалите его в разделе «Безопасность» и добавьте заново.' });
+    },
+  });
+  accounts.setPasskeyProbe((userId) => passkeys.hasUsable(userId));
   // Final release: staff roles and actions; feature flags and maintenance mode.
   const flags = new FeatureFlags({ db, clock });
   const admin = new AdminService({ db, clock, audit: (event, context) => audit.record(event, context), bootstrapAdmins: config.ops.adminEmails });
@@ -440,7 +459,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
   };
 
   const httpLog = logger.child({ component: 'http-api' });
-  const api = createHttpHandler({ config, clock, logger: httpLog, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist, candles, marketStats, metrics, securityMonitor, gauges, dbPing, integrity: () => checkIntegrity(db, () => clock.now()), journal, liquidity, reconciliation, admin, flags, adminStatus: () => ({
+  const api = createHttpHandler({ config, clock, logger: httpLog, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist, candles, marketStats, metrics, securityMonitor, gauges, dbPing, integrity: () => checkIntegrity(db, () => clock.now()), journal, liquidity, reconciliation, admin, flags, passkeys, adminStatus: () => ({
     markets: hub.pairs.map((p) => ({ symbol: p.symbol, status: p.market.getState().status })),
     liquidity: liquidity.enabled ? liquidity.views().map((v) => ({ symbol: v.symbol, quality: v.quality, sources: v.consensus.sources })) : [],
     books: reconciliation.lastReport === null ? null : { ok: reconciliation.lastReport.ok, checkedAt: reconciliation.lastReport.checkedAt },
@@ -552,6 +571,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
           audit.purge();
           accounts.purgeSessions();
           accounts.purgeFailures();
+          passkeys.purge();
           db.exec('PRAGMA optimize');
           const report = checkIntegrity(db, () => clock.now());
           if (!report.ok) void incidents.notify({ kind: 'integrity', severity: 'critical', message: `Accounting integrity check FAILED: ${report.violations.length}${report.truncated ? '+' : ''} violation(s), first: ${report.violations[0]?.check ?? 'unknown'}. GET /v1/ops/integrity for details.` });

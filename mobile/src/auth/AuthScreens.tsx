@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import * as SecureStore from 'expo-secure-store';
@@ -13,6 +13,8 @@ import { formatDecimal } from '../trading/format';
 import { Banner, TextField } from '../ui/kit';
 import { useAuth } from './AuthProvider';
 import { readable, useLayout } from '../ui/layout';
+import { api } from '../api/runtime';
+import { currentPasskeyEnvironment, getPasskey, isBrowserPasskeyError, passkeyErrorMessage, passkeySupport } from '../security/passkeys';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
@@ -181,7 +183,44 @@ const SIDE_POINTS = [
 ] as const;
 
 export function LoginScreen({ onBack, onRegister }: { onBack: () => void; onRegister: () => void }) {
-  const { signIn, completeMfa } = useAuth();
+  const { signIn, completeMfa, signInWithPasskey, completeMfaWithPasskey } = useAuth();
+  // Passkeys: only on the website, when the browser supports them and the server has them on.
+  const passkeyEnv = useMemo(() => currentPasskeyEnvironment(Platform.OS), []);
+  const [passkeys, setPasskeys] = useState(false);
+  const [passkeyHint, setPasskeyHint] = useState(false);
+  useEffect(() => {
+    if (passkeySupport(passkeyEnv) !== 'supported') return;
+    let alive = true;
+    api.passkeysEnabled().then((on) => alive && setPasskeys(on), () => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [passkeyEnv]);
+  const passkeyError = (e: unknown) => (isBrowserPasskeyError(e) ? passkeyErrorMessage(e) : describeError(e));
+  const submitPasskey = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await signInWithPasskey(await getPasskey(passkeyEnv, await api.passkeyLoginOptions()));
+    } catch (e) {
+      setError(passkeyError(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const submitMfaPasskey = async () => {
+    if (challenge === null) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await completeMfaWithPasskey(challenge, await getPasskey(passkeyEnv, await api.passkeyMfaOptions(challenge)));
+    } catch (e) {
+      if (e instanceof ApiError && e.details?.restart === true) setChallenge(null);
+      setError(passkeyError(e));
+    } finally {
+      setBusy(false);
+    }
+  };
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
@@ -203,6 +242,7 @@ export function LoginScreen({ onBack, onRegister }: { onBack: () => void; onRegi
       const next = e instanceof ApiError && e.code === 'MFA_REQUIRED' && typeof e.details?.challenge === 'string' ? e.details.challenge : null;
       if (next !== null) {
         setChallenge(next);
+        setPasskeyHint(e instanceof ApiError && e.details?.passkey === true);
         setCode('');
       } else setError(describeError(e));
     } finally {
@@ -230,6 +270,7 @@ export function LoginScreen({ onBack, onRegister }: { onBack: () => void; onRegi
         {error !== null ? <View style={styles.gap}><Banner tone="error" title={error} /></View> : null}
         <TextField label="Код из приложения" value={code} onChangeText={setCode} autoCapitalize="none" autoComplete="one-time-code" textContentType="oneTimeCode" keyboardType="number-pad" maxLength={16} hint="6 цифр или код восстановления вида abcd-efgh" onSubmitEditing={() => void submitCode()} />
         <Button label="Войти" onPress={() => void submitCode()} loading={busy} disabled={code.trim().length < 6} />
+        {passkeys && passkeyHint ? <Button label="Подтвердить ключом доступа" variant="secondary" onPress={() => void submitMfaPasskey()} disabled={busy} /> : null}
       </Form>
     );
   }
@@ -240,6 +281,7 @@ export function LoginScreen({ onBack, onRegister }: { onBack: () => void; onRegi
       <TextField label="Почта" value={email} onChangeText={setEmail} autoCapitalize="none" autoComplete="email" keyboardType="email-address" textContentType="emailAddress" error={emailError} />
       <TextField label="Пароль" value={password} onChangeText={setPassword} secure autoComplete="password" textContentType="password" error={touched && password === '' ? 'Введите пароль' : null} onSubmitEditing={() => void submit()} />
       <Button label="Войти" onPress={() => void submit()} loading={busy} />
+      {passkeys ? <Button label="Войти с ключом доступа" variant="secondary" onPress={() => void submitPasskey()} disabled={busy} /> : null}
       <Pressable accessibilityRole="button" onPress={onRegister} style={styles.switch} hitSlop={8}>
         <Text style={[typography.caption, styles.muted]}>
           Нет аккаунта? <Text style={{ color: colors.accent }}>Создать</Text>
