@@ -18,6 +18,7 @@ export default function ProfileRoute() {
           openJournal: () => router.push('/journal'),
           openAlerts: () => router.push('/price-alerts'),
           openAdmin: () => router.push('/admin'),
+          openEducation: () => router.push('/education'),
         }}
       />
     </Screen>

@@ -28,6 +28,7 @@ export interface ProfileNavigation {
   openAlerts(): void;
   /** Final release: only staff see this entry. */
   openAdmin?(): void;
+  openEducation?(): void;
 }
 
 /** Profile tab: who you are, where things are, and how to leave. */
@@ -118,6 +119,12 @@ export function ProfileScreen({ nav }: { nav: ProfileNavigation }) {
           <ListRow icon="lightbulb-outline" title="AI Assistant" subtitle="Вопросы о рынке и портфеле" onPress={nav.openAssistant} />
           <Divider />
           <ListRow icon="headset-mic" title="Поддержка" subtitle="Справка, AI Support, обращения" onPress={nav.openSupport} />
+          {nav.openEducation !== undefined ? (
+            <>
+              <Divider />
+              <ListRow icon="school" title="Обучение" subtitle="Курсы, тесты, сценарии" onPress={nav.openEducation} />
+            </>
+          ) : null}
           <Divider />
           <ListRow icon="tune" title="Настройки" subtitle="Приватность, уведомления, пароль" onPress={nav.openSettings} />
           {state.roles.length > 0 && nav.openAdmin !== undefined ? (
