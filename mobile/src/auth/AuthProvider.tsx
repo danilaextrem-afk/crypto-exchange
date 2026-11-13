@@ -3,6 +3,7 @@ import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, 
 import { ApiError } from '../api/client';
 import type { PublicConfig, StaffRole, UserSettings, UserView } from '../api/contracts';
 import { api, onSessionExpired } from '../api/runtime';
+import type { PasskeyAssertionJson } from '../api/passkeyTypes';
 
 export type AuthState =
   | { readonly status: 'loading' }
@@ -20,6 +21,9 @@ interface AuthContextValue {
   signIn(email: string, password: string): Promise<void>;
   /** Final release: the second step after MFA_REQUIRED. */
   completeMfa(challenge: string, code: string): Promise<void>;
+  /** Passkeys (website): sign-in without a password, or the second step with a passkey instead of the code. */
+  signInWithPasskey(assertion: PasskeyAssertionJson): Promise<void>;
+  completeMfaWithPasskey(challenge: string, assertion: PasskeyAssertionJson): Promise<void>;
   signUp(email: string, password: string, displayName?: string): Promise<void>;
   signOut(): Promise<void>;
   signOutEverywhere(): Promise<void>;
@@ -95,6 +99,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       },
       async completeMfa(challenge, code) {
         const { user } = await api.loginMfa(challenge, code);
+        const me = await api.me();
+        signedIn(user, me.settings, me.roles ?? []);
+      },
+      async signInWithPasskey(assertion) {
+        const { user } = await api.loginPasskey(assertion);
+        const me = await api.me();
+        signedIn(user, me.settings, me.roles ?? []);
+      },
+      async completeMfaWithPasskey(challenge, assertion) {
+        const { user } = await api.loginMfaPasskey(challenge, assertion);
         const me = await api.me();
         signedIn(user, me.settings, me.roles ?? []);
       },

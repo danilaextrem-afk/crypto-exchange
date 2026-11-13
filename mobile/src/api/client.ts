@@ -81,6 +81,8 @@ import type {
   WatchlistView,
 } from './contracts';
 
+import type { PasskeyAssertionJson, PasskeyCreationOptionsJson, PasskeyListView, PasskeyRegistrationJson, PasskeyRequestOptionsJson, PasskeyView } from './passkeyTypes';
+
 export type ClientErrorCode = ApiErrorCode | 'NETWORK' | 'TIMEOUT' | 'BAD_RESPONSE' | 'NOT_CONFIGURED';
 
 export class ApiError extends Error {
@@ -639,6 +641,54 @@ export class VeltrixApi {
 
   async createTicket(ticket: { category: TicketCategory; subject: string; message: string }): Promise<SupportTicket> {
     return (await this.call<{ ticket: SupportTicket }>('POST', '/v1/support/tickets', { body: ticket })).ticket;
+  }
+
+  // ------------------------------------------------------------ passkeys (WebAuthn; the website only, see docs/security/PASSKEYS.md)
+
+  async passkeysEnabled(): Promise<boolean> {
+    return (await this.call<{ enabled: boolean }>('GET', '/v1/auth/passkey', { auth: false })).enabled;
+  }
+
+  passkeyLoginOptions(): Promise<PasskeyRequestOptionsJson> {
+    return this.call<PasskeyRequestOptionsJson>('POST', '/v1/auth/passkey/options', { auth: false, body: {} });
+  }
+
+  /** Sign-in without a password (the server requires user verification). */
+  async loginPasskey(assertion: PasskeyAssertionJson): Promise<AuthResult> {
+    const result = await this.call<AuthResult>('POST', '/v1/auth/passkey', { auth: false, body: assertion });
+    await this.storeToken(result.session.token);
+    return result;
+  }
+
+  passkeyMfaOptions(challenge: string): Promise<PasskeyRequestOptionsJson> {
+    return this.call<PasskeyRequestOptionsJson>('POST', '/v1/auth/passkey/mfa/options', { auth: false, body: { challenge } });
+  }
+
+  /** The second step after MFA_REQUIRED, with a passkey instead of the code. */
+  async loginMfaPasskey(challenge: string, assertion: PasskeyAssertionJson): Promise<AuthResult> {
+    const result = await this.call<AuthResult>('POST', '/v1/auth/passkey/mfa', { auth: false, body: { challenge, ...assertion } });
+    await this.storeToken(result.session.token);
+    return result;
+  }
+
+  passkeys(): Promise<PasskeyListView> {
+    return this.call<PasskeyListView>('GET', '/v1/me/passkeys');
+  }
+
+  passkeyCreationOptions(password: string): Promise<PasskeyCreationOptionsJson> {
+    return this.call<PasskeyCreationOptionsJson>('POST', '/v1/me/passkeys/options', { body: { password } });
+  }
+
+  async addPasskey(registration: PasskeyRegistrationJson, name?: string): Promise<PasskeyView> {
+    return (await this.call<{ passkey: PasskeyView }>('POST', '/v1/me/passkeys', { body: { ...registration, ...(name ? { name } : {}) } })).passkey;
+  }
+
+  async renamePasskey(id: string, name: string): Promise<PasskeyView> {
+    return (await this.call<{ passkey: PasskeyView }>('PATCH', `/v1/me/passkeys/${encodeURIComponent(id)}`, { body: { name } })).passkey;
+  }
+
+  async deletePasskey(id: string, password: string): Promise<readonly PasskeyView[]> {
+    return (await this.call<{ passkeys: PasskeyView[] }>('DELETE', `/v1/me/passkeys/${encodeURIComponent(id)}`, { body: { password } })).passkeys;
   }
 
   // ------------------------------------------------------------ transport

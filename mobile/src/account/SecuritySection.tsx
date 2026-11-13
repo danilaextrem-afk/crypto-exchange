@@ -9,6 +9,7 @@ import { Button } from '../components';
 import { colors, numeric, radius, spacing, typography } from '../theme';
 import { Banner, Card, SectionLabel, TextField } from '../ui/kit';
 import { deviceName, sessionWhen } from './securityModel';
+import { PasskeysCard } from './PasskeysCard';
 
 /**
  * Final release — «Безопасность»: two-factor sign-in with an authenticator app, and the devices
@@ -198,6 +199,7 @@ export function SecuritySection() {
     <>
       <SectionLabel>Безопасность входа</SectionLabel>
       <MfaCard />
+      <PasskeysCard />
       <SectionLabel>Устройства и сеансы</SectionLabel>
       <SessionsCard />
     </>

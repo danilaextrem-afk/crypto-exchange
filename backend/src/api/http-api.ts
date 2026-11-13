@@ -44,6 +44,8 @@ import { parsePlaceOco, parsePlaceOrder } from './order-request.ts';
 import type { FuturesService } from '../futures/futures-service.ts';
 import { parseFuturesClose, parseFuturesOpen, parseFuturesPreview } from '../futures/futures-request.ts';
 import { toBookView, toPublicConfig, toQuoteView, toStatusView } from './presenters.ts';
+import type { PasskeyService } from '../security/webauthn/passkey-service.ts';
+import { passkeyRoutes } from './passkey-routes.ts';
 
 export interface HttpApiOptions {
   readonly config: AppConfig;
@@ -91,6 +93,8 @@ export interface HttpApiOptions {
   readonly integrity?: () => IntegrityReport;
   /** Phase 10: throws when the database does not answer; used by /ready. */
   readonly dbPing?: () => void;
+  /** Passkeys (WebAuthn): routes in passkey-routes.ts. Optional for older tests. */
+  readonly passkeys?: PasskeyService;
 }
 
 /** Said with every comparison: other venues' prices are never VeltriX liquidity. */
@@ -1423,6 +1427,8 @@ function symbolFilter(url: URL): string | null {
         return ok({ ticket: await support.create(auth.userId, user.email, { category, subject, message }) }, 201);
       },
     },
+    // Passkeys (WebAuthn): see passkey-routes.ts and docs/security/PASSKEYS.md.
+    ...(options.passkeys !== undefined ? passkeyRoutes<Result>({ accounts, passkeys: options.passkeys, ok, sessionResult, throttleAuth, client, notFound: () => new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404) }) : []),
   ];
 
   function corsHeaders(req: IncomingMessage): Record<string, string> {
