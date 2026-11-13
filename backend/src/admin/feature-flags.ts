@@ -5,7 +5,7 @@
  *   maintenance   — new DEMO orders, account resets and registrations are refused with 503; reading,
  *                   cancelling orders and signing in keep working (nobody is locked out of their data).
  *   registration  — new accounts can be created.
- *   community     — RESERVED: the community section is not implemented in this release.
+ *   community     — the community section (posts, comments, reports); off = its API answers 403 FEATURE_DISABLED.
  *   futures       — RESERVED: the futures simulator is not implemented in this release.
  *   ai            — the AI chats answer (the provider settings stay as they are).
  */
@@ -20,7 +20,7 @@ export const FLAG_DEFAULTS: Record<FlagKey, boolean> = { maintenance: false, reg
 export const FLAG_LABEL: Record<FlagKey, string> = {
   maintenance: 'Режим обслуживания: новые заявки, сброс счёта и регистрация закрыты',
   registration: 'Регистрация новых аккаунтов',
-  community: 'Сообщество (раздел ещё не реализован — флаг ни на что не влияет)',
+  community: 'Сообщество: публикации, комментарии, жалобы и модерация',
   futures: 'Симулятор фьючерсов (раздел ещё не реализован — флаг ни на что не влияет)',
   ai: 'Ответы AI Assistant и AI Support',
 };

@@ -620,6 +620,11 @@ export class VeltrixApi {
     else await this.options.tokens.save(token);
   }
 
+  /** Generic signed-in call for feature modules that keep their own typed wrappers (community). */
+  request<T>(method: Method, path: string, body?: unknown): Promise<T> {
+    return this.call<T>(method, path, body === undefined ? {} : { body });
+  }
+
   private async call<T>(method: Method, path: string, options: CallOptions = {}): Promise<T> {
     const base = this.options.baseUrl;
     if (base === null) throw new ApiError('NOT_CONFIGURED', MESSAGES.NOT_CONFIGURED ?? 'Not configured', 0);

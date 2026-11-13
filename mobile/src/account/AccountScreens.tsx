@@ -12,6 +12,7 @@ import { EmailVerificationCard } from '../auth/EmailVerification';
 import { Button, DemoBadge } from '../components';
 import { useNotificationsBadge } from '../notifications/NotificationsProvider';
 import { colors, radius, spacing, typography } from '../theme';
+import { communityVisible } from '../community/communityModel';
 import { formatDateTime } from '../trading/format';
 import { Banner, Card, Divider, ListRow, SectionLabel, TextField, ToggleRow } from '../ui/kit';
 import { readable } from '../ui/layout';
@@ -28,11 +29,13 @@ export interface ProfileNavigation {
   openAlerts(): void;
   /** Final release: only staff see this entry. */
   openAdmin?(): void;
+  /** Community section; the entry is hidden when the server has the feature switched off. */
+  openCommunity?(): void;
 }
 
 /** Profile tab: who you are, where things are, and how to leave. */
 export function ProfileScreen({ nav }: { nav: ProfileNavigation }) {
-  const { state, updateProfile, signOut, signOutEverywhere, deleteAccount } = useAuth();
+  const { state, config, updateProfile, signOut, signOutEverywhere, deleteAccount } = useAuth();
   const { unreadCount } = useNotificationsBadge();
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState('');
@@ -117,6 +120,12 @@ export function ProfileScreen({ nav }: { nav: ProfileNavigation }) {
           <Divider />
           <ListRow icon="lightbulb-outline" title="AI Assistant" subtitle="Вопросы о рынке и портфеле" onPress={nav.openAssistant} />
           <Divider />
+          {nav.openCommunity !== undefined && communityVisible(config?.features) ? (
+            <>
+              <ListRow icon="forum" title="Сообщество" subtitle="Обсуждения, правила, жалобы" onPress={nav.openCommunity} />
+              <Divider />
+            </>
+          ) : null}
           <ListRow icon="headset-mic" title="Поддержка" subtitle="Справка, AI Support, обращения" onPress={nav.openSupport} />
           <Divider />
           <ListRow icon="tune" title="Настройки" subtitle="Приватность, уведомления, пароль" onPress={nav.openSettings} />
