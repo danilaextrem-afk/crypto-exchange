@@ -25,6 +25,8 @@ export interface ProfileNavigation {
   openHistory(): void;
   openAnalytics(): void;
   openJournal(): void;
+  /** Futures simulator (DEMO); the entry is shown only while the server has the `futures` flag on. */
+  openFutures?(): void;
   openAlerts(): void;
   /** Final release: only staff see this entry. */
   openAdmin?(): void;
@@ -32,7 +34,7 @@ export interface ProfileNavigation {
 
 /** Profile tab: who you are, where things are, and how to leave. */
 export function ProfileScreen({ nav }: { nav: ProfileNavigation }) {
-  const { state, updateProfile, signOut, signOutEverywhere, deleteAccount } = useAuth();
+  const { state, updateProfile, signOut, signOutEverywhere, deleteAccount, config } = useAuth();
   const { unreadCount } = useNotificationsBadge();
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState('');
@@ -113,6 +115,12 @@ export function ProfileScreen({ nav }: { nav: ProfileNavigation }) {
           <Divider />
           <ListRow icon="edit-note" title="Журнал сделок" subtitle="Заметки, теги, причины, экспорт CSV" onPress={nav.openJournal} />
           <Divider />
+          {nav.openFutures !== undefined && config?.features.futures !== false ? (
+            <>
+              <ListRow icon="swap-vert" title="Фьючерсы (демо)" subtitle="Симулятор на виртуальные средства" onPress={nav.openFutures} />
+              <Divider />
+            </>
+          ) : null}
           <ListRow icon="notifications-active" title="Ценовые оповещения" subtitle="Проверяются на сервере" onPress={nav.openAlerts} />
           <Divider />
           <ListRow icon="lightbulb-outline" title="AI Assistant" subtitle="Вопросы о рынке и портфеле" onPress={nav.openAssistant} />

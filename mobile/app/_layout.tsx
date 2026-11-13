@@ -68,6 +68,7 @@ export default function RootLayout() {
               <Stack.Screen name="history" />
               <Stack.Screen name="analytics" />
               <Stack.Screen name="journal" />
+              <Stack.Screen name="futures" />
               <Stack.Screen name="favorites" />
               <Stack.Screen name="converter" />
               <Stack.Screen name="price-alerts" />

@@ -16,6 +16,7 @@ export default function ProfileRoute() {
           openHistory: () => router.push('/history'),
           openAnalytics: () => router.push('/analytics'),
           openJournal: () => router.push('/journal'),
+          openFutures: () => router.push('/futures'),
           openAlerts: () => router.push('/price-alerts'),
           openAdmin: () => router.push('/admin'),
         }}

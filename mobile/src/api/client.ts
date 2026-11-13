@@ -33,6 +33,14 @@ import type {
   DeviceSessionView,
   EmailVerificationView,
   FeatureFlagKey,
+  FuturesCloseRequest,
+  FuturesCloseResponse,
+  FuturesLimits,
+  FuturesOpenRequest,
+  FuturesOpenResponse,
+  FuturesPosition,
+  FuturesPreview,
+  FuturesSide,
   FeatureFlagView,
   HelpArticle,
   HelpArticleSummary,
@@ -415,6 +423,32 @@ export class VeltrixApi {
 
   async clearJournal(orderId: string): Promise<JournalEntry> {
     return (await this.call<{ entry: JournalEntry }>('DELETE', `/v1/journal/${encodeURIComponent(orderId)}`)).entry;
+  }
+
+  // ---------------------------------------------------------------- futures simulator (DEMO)
+
+  futuresLimits(): Promise<FuturesLimits> {
+    return this.call<FuturesLimits>('GET', '/v1/futures/limits');
+  }
+
+  futuresPreview(q: { symbol: string; side: FuturesSide; leverage: number; margin: string }): Promise<FuturesPreview> {
+    return this.call<FuturesPreview>('GET', `/v1/futures/preview${query({ symbol: q.symbol, side: q.side, leverage: q.leverage, margin: q.margin })}`);
+  }
+
+  async futuresPositions(): Promise<FuturesPosition[]> {
+    return (await this.call<{ items: FuturesPosition[] }>('GET', '/v1/futures/positions')).items;
+  }
+
+  futuresHistory(q: { limit?: number; cursor?: string | null } = {}): Promise<Page<FuturesPosition>> {
+    return this.call<Page<FuturesPosition>>('GET', `/v1/futures/history${query({ limit: q.limit, cursor: q.cursor ?? undefined })}`);
+  }
+
+  futuresOpen(request: FuturesOpenRequest): Promise<FuturesOpenResponse> {
+    return this.call<FuturesOpenResponse>('POST', '/v1/futures/positions', { body: request });
+  }
+
+  futuresClose(positionId: string, request: FuturesCloseRequest): Promise<FuturesCloseResponse> {
+    return this.call<FuturesCloseResponse>('POST', `/v1/futures/positions/${encodeURIComponent(positionId)}/close`, { body: request });
   }
 
   journalStats(): Promise<JournalStats> {

@@ -489,4 +489,47 @@ ALTER TABLE demo_orders ADD COLUMN expire_at INTEGER;
 CREATE INDEX demo_orders_expire ON demo_orders(expire_at) WHERE is_open = 1 AND expire_at IS NOT NULL;
 `,
   },
+  {
+    version: 18,
+    name: 'Futures simulator: virtual isolated-margin positions, idempotent open/close requests',
+    sql: `
+-- DEMO only: margin and PnL are virtual funds of the DEMO account, booked through demo_ledger / system_ledger.
+CREATE TABLE futures_positions (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  position_id TEXT NOT NULL UNIQUE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  symbol TEXT NOT NULL,
+  quote_asset TEXT NOT NULL,
+  side TEXT NOT NULL CHECK (side IN ('LONG', 'SHORT')),
+  leverage INTEGER NOT NULL CHECK (leverage BETWEEN 1 AND 20),
+  status TEXT NOT NULL CHECK (status IN ('OPEN', 'CLOSED', 'LIQUIDATED')),
+  quantity TEXT NOT NULL,
+  initial_quantity TEXT NOT NULL,
+  entry_price TEXT NOT NULL,
+  margin TEXT NOT NULL,
+  initial_margin TEXT NOT NULL,
+  liq_price TEXT NOT NULL,
+  -- The liquidation price as a number, only to find candidates fast; the decision is made on decimals.
+  liq_wake REAL NOT NULL,
+  realized_pnl TEXT NOT NULL DEFAULT '0',
+  fees TEXT NOT NULL DEFAULT '0',
+  close_price TEXT,
+  close_reason TEXT CHECK (close_reason IN ('USER', 'LIQUIDATION')),
+  opened_at INTEGER NOT NULL,
+  closed_at INTEGER,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX futures_positions_user_status ON futures_positions(user_id, status, seq);
+CREATE INDEX futures_positions_history ON futures_positions(user_id, seq) WHERE status != 'OPEN';
+CREATE INDEX futures_positions_wake ON futures_positions(symbol, side, liq_wake) WHERE status = 'OPEN';
+CREATE TABLE futures_requests (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  client_request_id TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  response TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, client_request_id)
+) WITHOUT ROWID;
+`,
+  },
 ];

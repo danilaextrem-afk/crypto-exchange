@@ -20,6 +20,8 @@ const KIND_LABEL: Record<DemoLedgerEntry['kind'], string> = {
   FEE: 'Комиссия',
   ORDER_LOCK: 'Резерв под заявку',
   ORDER_UNLOCK: 'Возврат резерва',
+  FUTURES_MARGIN: 'Маржа фьючерса (демо)',
+  FUTURES_PNL: 'Результат фьючерса (демо)',
 };
 
 function usePaged<T>(load: (before: string | null) => Promise<Page<T>>) {

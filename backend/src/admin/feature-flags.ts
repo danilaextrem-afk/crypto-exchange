@@ -6,7 +6,7 @@
  *                   cancelling orders and signing in keep working (nobody is locked out of their data).
  *   registration  — new accounts can be created.
  *   community     — RESERVED: the community section is not implemented in this release.
- *   futures       — RESERVED: the futures simulator is not implemented in this release.
+ *   futures       — the futures simulator (DEMO, virtual funds): off = every /v1/futures request answers 403 FEATURE_DISABLED.
  *   ai            — the AI chats answer (the provider settings stay as they are).
  */
 import type { Clock } from '../common/clock.ts';
@@ -21,7 +21,7 @@ export const FLAG_LABEL: Record<FlagKey, string> = {
   maintenance: 'Режим обслуживания: новые заявки, сброс счёта и регистрация закрыты',
   registration: 'Регистрация новых аккаунтов',
   community: 'Сообщество (раздел ещё не реализован — флаг ни на что не влияет)',
-  futures: 'Симулятор фьючерсов (раздел ещё не реализован — флаг ни на что не влияет)',
+  futures: 'Симулятор фьючерсов (виртуальные средства): выключен — API отвечает 403, раздел скрыт в приложении',
   ai: 'Ответы AI Assistant и AI Support',
 };
 

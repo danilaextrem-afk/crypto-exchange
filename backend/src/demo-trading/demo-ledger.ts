@@ -664,7 +664,7 @@ export class DemoLedger {
     db.transaction(() => {
       const now = clock.now();
       this.burnFunds(userId, now);
-      for (const table of ['demo_trades', 'demo_orders', 'demo_ledger', 'demo_positions', 'demo_balances', 'demo_equity_snapshots']) {
+      for (const table of ['demo_trades', 'demo_orders', 'demo_ledger', 'demo_positions', 'demo_balances', 'demo_equity_snapshots', 'futures_positions', 'futures_requests']) {
         db.run(`DELETE FROM ${table} WHERE user_id = ?`, userId);
       }
       db.run('UPDATE demo_accounts SET reset_at = ? WHERE user_id = ?', now, userId);
@@ -686,6 +686,10 @@ export class DemoLedger {
     for (const row of db.all<{ payload: string; locked: string }>("SELECT payload, locked FROM demo_orders WHERE user_id = ? AND is_open = 1 AND locked != '0'", userId)) {
       const asset = (JSON.parse(row.payload) as DemoOrder).lockedAsset;
       if (asset !== null && asset !== undefined) locked.set(asset, (locked.get(asset) ?? Decimal.ZERO).add(Decimal.parse(row.locked)));
+    }
+    // Futures simulator: the margin held by open positions is reserved funds too.
+    for (const row of db.all<{ quote_asset: string; margin: string }>("SELECT quote_asset, margin FROM futures_positions WHERE user_id = ? AND status = 'OPEN'", userId)) {
+      locked.set(row.quote_asset, (locked.get(row.quote_asset) ?? Decimal.ZERO).add(Decimal.parse(row.margin)));
     }
     accounting.burn(free, locked, now);
   }
