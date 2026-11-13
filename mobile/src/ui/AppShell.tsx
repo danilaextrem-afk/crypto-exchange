@@ -3,6 +3,7 @@ import { usePathname, useRouter, useSegments } from 'expo-router';
 import type { ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { useFuturesEntry } from '../futures/useFuturesEntry';
 import { useAuth } from '../auth/AuthProvider';
 import { useNotificationsBadge } from '../notifications/NotificationsProvider';
 import { colors, elevation, numeric, radius, spacing, typography } from '../theme';
@@ -20,6 +21,8 @@ interface NavItem {
   readonly icon: IconName;
   /** Other paths that belong to this section (the coin page belongs to «Рынок»). */
   readonly match?: readonly string[];
+  /** Futures simulator: hidden while its flag is off and there are no open positions. */
+  readonly futures?: boolean;
 }
 
 /** One map of the product for the website: every section is one click away from any page. */
@@ -33,6 +36,7 @@ const GROUPS: readonly { title: string; items: readonly NavItem[] }[] = [
       { href: '/portfolio', label: 'Портфель', icon: 'donut-large' },
       { href: '/analytics', label: 'Аналитика', icon: 'insights' },
       { href: '/journal', label: 'Журнал', icon: 'edit-note' },
+      { href: '/futures', label: 'Фьючерсы (ДЕМО)', icon: 'swap-vert', futures: true },
       { href: '/history', label: 'История', icon: 'receipt-long' },
     ],
   },
@@ -67,6 +71,7 @@ export function AppSidebar() {
   const path = usePathname();
   const { width } = useLayout();
   const { unreadCount } = useNotificationsBadge();
+  const futuresEntry = useFuturesEntry();
   // The terminal takes every pixel it can: there the sidebar is always the icon rail.
   const rail = width < 1200 || path === '/trade' || path.startsWith('/trade/');
   return (
@@ -77,7 +82,7 @@ export function AppSidebar() {
       {GROUPS.map((group) => (
         <View key={group.title} style={styles.group}>
           {rail ? <View style={styles.groupRule} /> : <Text style={[typography.micro, styles.groupTitle]}>{group.title}</Text>}
-          {group.items.map((item) => {
+          {group.items.filter((item) => item.futures !== true || futuresEntry).map((item) => {
             const active = isActive(item, path);
             const badge = item.href === '/profile' && unreadCount > 0 ? unreadCount : undefined;
             return (

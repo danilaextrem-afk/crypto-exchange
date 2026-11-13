@@ -209,9 +209,10 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
   const { config, clock, logger, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist } = options;
   const requireJournal = () => requireJournalOf(options.journal);
   /** The futures simulator behind its admin flag: off answers 403 FEATURE_DISABLED (same shape as the AI flag). */
-  const requireFutures = (): FuturesService => {
+  const requireFutures = (reduceOnly = false): FuturesService => {
     if (options.futures === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
-    if (options.flags?.isOn('futures') === false) throw new AppError(ErrorCodes.FEATURE_DISABLED, 'Симулятор фьючерсов временно отключён администратором', 403);
+    // Off blocks opening only: nobody is locked into a position (reading, history and closing stay open).
+    if (!reduceOnly && options.flags?.isOn('futures') === false) throw new AppError(ErrorCodes.FEATURE_DISABLED, 'Симулятор фьючерсов временно отключён администратором', 403);
     return options.futures;
   };
   const now = () => clock.now();
@@ -834,7 +835,7 @@ function symbolFilter(url: URL): string | null {
       method: 'GET',
       pattern: /^\/v1\/futures\/limits$/,
       auth: true,
-      handler: () => demoOk(requireFutures().limits()),
+      handler: () => demoOk(requireFutures(true).limits()),
     },
     {
       method: 'GET',
@@ -849,13 +850,13 @@ function symbolFilter(url: URL): string | null {
       method: 'GET',
       pattern: /^\/v1\/futures\/positions$/,
       auth: true,
-      handler: ({ auth }) => demoOk({ items: requireFutures().openPositions(auth.userId) }),
+      handler: ({ auth }) => demoOk({ items: requireFutures(true).openPositions(auth.userId) }),
     },
     {
       method: 'GET',
       pattern: /^\/v1\/futures\/history$/,
       auth: true,
-      handler: ({ auth, url }) => demoOk(requireFutures().history(auth.userId, { limit: intParam(url, 'limit', 50, 1, 200), before: cursorParam(url) })),
+      handler: ({ auth, url }) => demoOk(requireFutures(true).history(auth.userId, { limit: intParam(url, 'limit', 50, 1, 200), before: cursorParam(url) })),
     },
     {
       method: 'POST',
@@ -878,7 +879,7 @@ function symbolFilter(url: URL): string | null {
       pattern: /^\/v1\/futures\/positions\/([^/]+)\/close$/,
       auth: true,
       handler: async ({ auth, req, params, ip }) => {
-        const futures = requireFutures();
+        const futures = requireFutures(true);
         const decision = orderLimiter.take(`user:${auth.userId}`);
         if (!decision.allowed) throw new AppError(ErrorCodes.RATE_LIMITED, 'Too many orders, slow down', 429, { retryAfterMs: decision.retryAfterMs });
         const positionId = params[0] ?? '';
@@ -894,7 +895,7 @@ function symbolFilter(url: URL): string | null {
       pattern: /^\/v1\/futures\/positions\/([^/]+)$/,
       auth: true,
       handler: ({ auth, params }) => {
-        const futures = requireFutures();
+        const futures = requireFutures(true);
         const id = params[0] ?? '';
         const position = FUTURES_ID_RE.test(id) ? futures.get(auth.userId, id) : null;
         if (position === null) throw new AppError(ErrorCodes.NOT_FOUND, 'Позиция не найдена', 404);

@@ -1,5 +1,5 @@
 import type { FuturesPosition } from '../../api/contracts';
-import { closeSummary, compareDecimal, futuresEnabled, isPositiveAmount, mergePage, newRequestId, openFormIssue, parseLeverage, quantityForPercent, riskBarPercent, sanitizeAmount } from '../futuresModel';
+import { futuresEntryVisible, closeSummary, compareDecimal, futuresEnabled, isPositiveAmount, mergePage, newRequestId, openFormIssue, parseLeverage, quantityForPercent, riskBarPercent, sanitizeAmount } from '../futuresModel';
 
 const pos = (id: string) => ({ positionId: id }) as unknown as FuturesPosition;
 
@@ -73,5 +73,9 @@ describe('futures simulator: helpers of the screen', () => {
   it('close summary says what happened, without promises', () => {
     expect(closeSummary({ liquidated: false, closedQuantity: '0.5', pnl: '-3.2' }, 'BTC')).toBe('Закрыто 0.5 BTC. Результат: −3.2 USDT (демо).');
     expect(closeSummary({ liquidated: true, closedQuantity: '0.5', pnl: '-10' }, 'BTC')).toContain('ликвидирована');
+  });
+
+  it('the entry stays while positions remain open even if the flag is off', () => {
+    expect([futuresEntryVisible(true, 0), futuresEntryVisible(false, 0), futuresEntryVisible(false, 2)]).toEqual([true, false, true]);
   });
 });

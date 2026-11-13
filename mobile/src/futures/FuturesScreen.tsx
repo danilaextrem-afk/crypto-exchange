@@ -285,17 +285,23 @@ export function FuturesScreen() {
     setHistoryKey((k) => k + 1);
   }, [positions, account]);
 
-  if (!futuresEnabled(config?.features)) return <EmptyState title="Раздел отключён" message="Симулятор фьючерсов сейчас выключен администратором." />;
   if (limits.data === null && limits.loading) return <LoadingState message="Загружаем симулятор…" />;
   if (limits.data === null) {
     const offline = limits.error?.isOffline === true;
     return <ErrorState title={offline ? 'Нет связи с сервером' : 'Симулятор недоступен'} message={limits.error === null ? undefined : describeError(limits.error)} onRetry={() => void limits.reload()} />;
   }
   const lim = limits.data;
+  const flagOn = futuresEnabled(config?.features);
   const list = positions.data ?? [];
+  if (!flagOn && positions.data !== null && list.length === 0) return <EmptyState title="Раздел отключён" message="Симулятор фьючерсов сейчас выключен администратором." />;
   const offlineNow = positions.error?.isOffline === true;
 
-  const form = <OpenForm limits={lim} pairs={pairs} available={available} onOpened={(m) => { setNotice(m); refreshAll(); if (!desktop) setView('positions'); }} />;
+  const closeOnly = !flagOn;
+  const form = closeOnly ? (
+    <Banner tone="warning" title="Только закрытие" message="Открытие новых позиций выключено администратором. Открытые позиции можно закрыть." />
+  ) : (
+    <OpenForm limits={lim} pairs={pairs} available={available} onOpened={(m) => { setNotice(m); refreshAll(); if (!desktop) setView('positions'); }} />
+  );
   const open = (
     <View style={styles.gap}>
       {offlineNow ? <Banner tone="warning" title="Нет связи с сервером" message="Показаны последние полученные данные; цены и результат могут быть устаревшими." /> : null}

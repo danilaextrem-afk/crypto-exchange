@@ -566,6 +566,8 @@ export interface DemoPortfolio {
     feesPaid: string;
   };
   pricesComplete: boolean;
+  /** Futures simulator: isolated margin held by open positions is part of `equity`; the PnL only when `pricesLive`. */
+  futures?: { margin: string; unrealizedPnl: string | null; pricesLive: boolean };
   /** Positions are valued at the VeltriX bid: what selling now would pay, before fees. */
   valuation: 'VELTRIX_BID';
   /** Phase 4: allocation and risk indicators of the same snapshot. */
