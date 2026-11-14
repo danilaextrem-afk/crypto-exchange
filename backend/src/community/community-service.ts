@@ -411,15 +411,15 @@ export class CommunityService {
   private reactionsFor(type: 'post' | 'comment', ids: readonly string[], viewer: string): Map<string, ReactionSummary> {
     const out = new Map<string, ReactionSummary>();
     if (ids.length === 0) return out;
-    // The placeholder list is built from the number of ids only; every value is a bound parameter.
-    const marks = ids.map(() => '?').join(',');
+    // The id list is one bound JSON parameter read with json_each: no SQL text is built from input.
+    const list = JSON.stringify(ids);
     for (const id of ids) out.set(id, emptySummary());
-    const counts = this.o.db.all<{ target_id: string; kind: ReactionKind; n: number }>(`SELECT target_id, kind, COUNT(*) AS n FROM community_reactions WHERE target_type = ? AND target_id IN (${marks}) GROUP BY target_id, kind`, type, ...ids);
+    const counts = this.o.db.all<{ target_id: string; kind: ReactionKind; n: number }>('SELECT target_id, kind, COUNT(*) AS n FROM community_reactions WHERE target_type = ? AND target_id IN (SELECT value FROM json_each(?)) GROUP BY target_id, kind', type, list);
     for (const c of counts) {
       const summary = out.get(c.target_id);
       if (summary !== undefined) summary.counts[c.kind] = Number(c.n);
     }
-    const mine = this.o.db.all<{ target_id: string; kind: ReactionKind }>(`SELECT target_id, kind FROM community_reactions WHERE user_id = ? AND target_type = ? AND target_id IN (${marks})`, viewer, type, ...ids);
+    const mine = this.o.db.all<{ target_id: string; kind: ReactionKind }>('SELECT target_id, kind FROM community_reactions WHERE user_id = ? AND target_type = ? AND target_id IN (SELECT value FROM json_each(?))', viewer, type, list);
     for (const m of mine) out.get(m.target_id)?.mine.push(m.kind);
     for (const summary of out.values()) summary.mine.sort((a, b) => REACTION_KINDS.indexOf(a) - REACTION_KINDS.indexOf(b));
     return out;
@@ -548,7 +548,7 @@ export class CommunityService {
     this.o.db.transaction(() => {
       this.o.db.run(HIDE_SQL[input.targetType], this.o.clock.now(), actor, input.reason, input.targetId);
       // Hidden content shows no counts anyway; purging also drops the reactions so a later restore starts clean.
-      if (input.purgeReactions === true) purged = this.deleteReactions('target_type = ? AND target_id = ?', input.targetType, input.targetId);
+      if (input.purgeReactions === true) purged = this.deleteTargetReactions(input.targetType, input.targetId);
       if (!owner.hidden) {
         this.o.notifications.create(owner.userId, { kind: 'system', title: 'Материал скрыт модератором', body: `Ваш${input.targetType === 'post' ? 'а публикация' : ' комментарий'} скрыт(а) за нарушение правил сообщества. Причина: ${input.reason.slice(0, 200)}`, data: { type: 'community_hidden', targetType: input.targetType, targetId: input.targetId } });
       }
@@ -556,10 +556,15 @@ export class CommunityService {
     this.actorAudit(actor, ip, { action: 'hide', target: input.targetType, id: input.targetId, owner: owner.userId, reactionsPurged: purged });
   }
 
-  private deleteReactions(where: string, ...params: string[]): number {
-    // `where` is a fixed literal from the two callers in this file; values are bound.
-    const n = Number(this.o.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM community_reactions WHERE ${where}`, ...params)?.n ?? 0);
-    if (n > 0) this.o.db.run(`DELETE FROM community_reactions WHERE ${where}`, ...params);
+  private deleteTargetReactions(type: 'post' | 'comment', id: string): number {
+    const n = Number(this.o.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM community_reactions WHERE target_type = ? AND target_id = ?', type, id)?.n ?? 0);
+    if (n > 0) this.o.db.run('DELETE FROM community_reactions WHERE target_type = ? AND target_id = ?', type, id);
+    return n;
+  }
+
+  private deleteUserReactions(userId: string): number {
+    const n = Number(this.o.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM community_reactions WHERE user_id = ?', userId)?.n ?? 0);
+    if (n > 0) this.o.db.run('DELETE FROM community_reactions WHERE user_id = ?', userId);
     return n;
   }
 
@@ -567,7 +572,7 @@ export class CommunityService {
   removeUserReactions(actor: string, ip: string | null, input: { profileId: string; reason: string }): { removed: number } {
     const p = this.profileById(input.profileId);
     if (p === undefined) throw notFound();
-    const removed = this.deleteReactions('user_id = ?', p.user_id);
+    const removed = this.deleteUserReactions(p.user_id);
     this.actorAudit(actor, ip, { action: 'reactions_remove', target: 'profile', id: p.id, removed, reason: input.reason.slice(0, 200) });
     return { removed };
   }

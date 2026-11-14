@@ -381,9 +381,9 @@ describe('futures protection: risk limits and configuration', () => {
 describe('futures protection: migration 24', () => {
   const V24 = MIGRATIONS.find((m) => m.version === 24);
 
-  it('is numbered 24 (23 and 25 belong to parallel work) and is the highest of this branch', () => {
+  it('is numbered 24 (23 and 25 belong to parallel work) and is present exactly once', () => {
     assert.ok(V24 !== undefined);
-    assert.equal(MIGRATIONS.some((m) => m.version === 25), false);
+    assert.equal(MIGRATIONS.filter((m) => m.version === 24).length, 1);
   });
 
   it('a version-23-equivalent database keeps every open / closed / liquidated row, the cursor order and the indexes', () => {
@@ -409,7 +409,8 @@ describe('futures protection: migration 24', () => {
     const before = db.all<Record<string, unknown>>('SELECT * FROM futures_positions ORDER BY seq');
     assert.equal(before.length, 3);
 
-    assert.deepEqual(migrate(db).applied, [24]);
+    // Migrations numbered above 24 (other work) may follow; 24 must be the first one applied from this state.
+    assert.equal(migrate(db).applied[0], 24);
 
     // (a different statement text: prepared statements are cached per text and would keep the old column list)
     const after = db.all<Record<string, unknown>>('SELECT * FROM futures_positions ORDER BY seq ASC');

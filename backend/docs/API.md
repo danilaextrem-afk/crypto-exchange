@@ -634,14 +634,8 @@ Phase 12. Только с `OPS_TOKEN` (как остальные `/v1/ops/*`). �
 
 ## Сообщество 🔒 (флаг `community`; подробно: `docs/final/COMMUNITY.md`)
 
-Все маршруты `/v1/community/*` при выключенном флаге отвечают `403 FEATURE_DISABLED`.
+Маршруты `/v1/community/*` описаны в `docs/final/COMMUNITY.md` (они собраны в модуле `community-routes.ts`). При выключенном флаге все отвечают `403 FEATURE_DISABLED`.
 
-### `POST /v1/community/posts/{id}/reactions` 🔒
-### `POST /v1/community/comments/{id}/reactions` 🔒
-Тело `{ kind: "like" | "useful" | "question", active?: boolean }` (по умолчанию `true`; состояние, а не переключатель: повтор безвреден). Ответ `{ counts: { like, useful, question }, mine: ReactionKind[] }`. `404` для скрытого, удалённого и несуществующего; `403 MUTED` при муте (снять свою можно); `409 PROFILE_REQUIRED`; `429 RATE_LIMITED`. Уведомлений нет. Публикации и комментарии во всех ответах содержат `reactions` в том же виде.
+**Реакции** — `POST /v1/community/posts/{id}/reactions` и `POST /v1/community/comments/{id}/reactions` (нужен сеанс). Тело `{ kind: "like" | "useful" | "question", active?: boolean }` (по умолчанию `true`; состояние, а не переключатель: повтор безвреден). Ответ `{ counts: { like, useful, question }, mine: ReactionKind[] }`. `404` для скрытого, удалённого и несуществующего; `403` с причиной `MUTED` при муте (снять свою можно); `409`, если ещё нет профиля сообщества; `429` по лимиту. Уведомлений нет. Публикации и комментарии во всех ответах содержат `reactions` в том же виде.
 
-### `POST /v1/community/moderation/hide` 🔒
-Право `community.moderate`. Тело `{ targetType, targetId, reason, purgeReactions?: boolean }`; `purgeReactions` удаляет реакции материала.
-
-### `POST /v1/community/moderation/reactions/remove` 🔒
-Право `community.moderate`. Тело `{ profileId, reason }`: удаляет все реакции участника, `{ removed }`; запись в аудите `admin.post_moderated`, `action: reactions_remove`.
+**Модерация** (право `community.moderate`) — `POST /v1/community/moderation/hide` принимает `purgeReactions?: boolean` (удалить реакции материала); `POST /v1/community/moderation/reactions/remove` с телом `{ profileId, reason }` удаляет все реакции участника и возвращает `{ removed }`; оба действия пишутся в журнал аудита (`admin.post_moderated`).
