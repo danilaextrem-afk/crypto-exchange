@@ -148,7 +148,7 @@ interface ProfileRow {
 const STAFF_SQL = '(SELECT COUNT(*) FROM user_roles r WHERE r.user_id = p.user_id)';
 // Fixed SQL text built from constants (never from input); all values are bound parameters.
 const PROFILE_SELECT = 'SELECT p.id, p.user_id, p.display_name, p.bio, p.created_at, p.muted_until, ' + STAFF_SQL + ' AS staff FROM community_profiles p';
-const POST_FROM =
+export const POST_FROM =
   'SELECT x.seq, x.id, x.author_id, x.body, x.created_at, x.edited_at, x.deleted_at, x.hidden_at, ' +
   '(SELECT COUNT(*) FROM community_comments c WHERE c.post_id = x.id AND c.deleted_at IS NULL AND c.hidden_at IS NULL) AS comments, ' +
   'p.id AS m_id, p.display_name AS m_name, ' + STAFF_SQL + ' AS m_staff FROM community_posts x JOIN community_profiles p ON p.user_id = x.author_id';
@@ -301,13 +301,13 @@ export class CommunityService {
       if (p === undefined) throw notFound();
       authorUser = p.user_id;
     }
-    const rows = this.o.db.all<PostRow>(
-      POST_FROM + ' WHERE x.deleted_at IS NULL AND x.hidden_at IS NULL AND x.seq < ? AND (? IS NULL OR x.author_id = ?) ORDER BY x.seq DESC LIMIT ?',
-      options.before ?? Number.MAX_SAFE_INTEGER,
-      authorUser,
-      authorUser,
-      options.limit + 1,
-    );
+    // Two fixed statements instead of "(? IS NULL OR author_id = ?)": that form hides the author from the planner,
+    // which then walks the whole table by seq (measured in docs/final/db-check-result.json); this one uses community_posts_author.
+    const before = options.before ?? Number.MAX_SAFE_INTEGER;
+    const rows =
+      authorUser === null
+        ? this.o.db.all<PostRow>(POST_FROM + ' WHERE x.deleted_at IS NULL AND x.hidden_at IS NULL AND x.seq < ? ORDER BY x.seq DESC LIMIT ?', before, options.limit + 1)
+        : this.o.db.all<PostRow>(POST_FROM + ' WHERE x.author_id = ? AND x.deleted_at IS NULL AND x.hidden_at IS NULL AND x.seq < ? ORDER BY x.seq DESC LIMIT ?', authorUser, before, options.limit + 1);
     const page = rows.slice(0, options.limit);
     const last = page[page.length - 1];
     const reactions = this.reactionsFor('post', page.map((r) => r.id), viewer);
