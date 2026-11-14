@@ -537,6 +537,31 @@ Phase 11. Отдаёт `MarketIntelligence` по всем парам VeltriX. Ц
 ### `GET /v1/admin/security-events` 🔒
 Право `security.read`. `?event=`, `?limit=` (до 500). Журнал безопасности: события без паролей, кодов и адресов почты; IP — только ключевыми хешами.
 
+### Комплаенс (готовность к KYC/AML)
+
+> Это **готовность**, а не разрешение: лицензии, договора с поставщиком проверки личности и одобрения регулятора нет. По умолчанию любое действие с реальными средствами отклоняется (`COMPLIANCE_LIVE_ENABLED=false`, поставщики не подключены). Подробности и ограничения — `docs/legal/COMPLIANCE-ARCHITECTURE.md`.
+
+Маршруты пользователя работают **только с его собственными записями** (в пути нет чужого идентификатора). Ошибки — обычные: `401 UNAUTHORIZED`, `400 INVALID_REQUEST` (лишние поля отклоняются; страна и возраст со стороны клиента не принимаются), `409 INVALID_REQUEST` с `details.reason` (`ComplianceErrorReason`), `503 FEATURE_DISABLED` (`KYC_PROVIDER_NOT_CONFIGURED`: поставщик не подключён).
+
+| Маршрут | Назначение |
+|---|---|
+| 🔒 `GET /v1/compliance/status` | `ComplianceStatusView`: статус проверки (`NOT_STARTED` · `PENDING` · `APPROVED` · `REJECTED` · `EXPIRED`), уровень, документы и по каждому действию (`live.link_account`, `live.trade_spot`, `live.trade_derivatives`) — разрешено ли и почему нет. Причины, связанные с AML, пользователю не раскрываются: он видит только `ACCOUNT_UNDER_REVIEW`. |
+| 🔒 `POST /v1/compliance/kyc/start` | Тело `{ level: "L1" \| "L2" }`. `201 { status: "PENDING", redirectUrl, expiresAt }`; повторный запуск при ожидании или одобрении — `409`. |
+| 🔒 `GET /v1/compliance/documents` | `{ items: ComplianceDocumentView[] }`: условия, конфиденциальность, раскрытие рисков, риски деривативов — версия, принят ли именно этот номер версии. `legalReviewed: false` — текст не утверждён юристом. |
+| 🔒 `POST /v1/compliance/consents` | Тело `{ documents: [{ key, version }] }`. Принять можно только **текущую** версию (`409 VERSION_MISMATCH` с `details.currentVersion`). Записываются версия, время и ключевой хеш IP. Смена версии требует нового принятия. |
+| 🔒 `GET /v1/compliance/me/export` | Выгрузка всех комплаенс-записей пользователя (без имён сотрудников и внутренних ссылок поставщика). |
+| 🔒 `POST /v1/compliance/me/erasure-request` | Тело `{ password }`. Удаляет записи, у которых истёк срок хранения; остальные остаются до его конца (`retained`, `holds`); при открытом деле хранится всё. Удаление аккаунта запускает то же самое. |
+| `POST /v1/compliance/webhooks/kyc` | Вебхук поставщика: без сеанса, подлинность — подпись `t=<секунды>,v1=<HMAC-SHA256 от "t.тело">` по **исходным байтам** тела. Старше `COMPLIANCE_WEBHOOK_TOLERANCE_SECONDS` — `400` (`STALE_TIMESTAMP`); неверная подпись — `401`; повтор того же `eventId` — `200 { duplicate: true }` без изменений; запрещённый переход — `409` (`ILLEGAL_TRANSITION`). Без подключённого поставщика всегда `401`. |
+
+Маршруты сотрудников: право `compliance` (роль `admin`), двухфакторный вход обязателен, как для остальной панели; чужим и пользователям без роли отвечают `404`, ролям без права — `403 FORBIDDEN`. Решение требует пароль ещё раз и пишется в журнал безопасности и в журнал решений.
+
+| Маршрут | Назначение |
+|---|---|
+| 🔒 `GET /v1/admin/compliance/cases` | `?status=OPEN` · `CLEARED` · `CONFIRMED`, `?kind=SANCTIONS_REVIEW` · `MONITORING_ALERT` · `MANUAL_REVIEW`, `?limit=`, `?before=`. Очередь, новые сверху: `{ items: ComplianceCaseView[], nextCursor }`. |
+| 🔒 `GET /v1/admin/compliance/cases/{id}` | Дело и сводка по пользователю: статус проверки, уровень, страна, проверка по спискам, прежние решения (адреса почты нет). |
+| 🔒 `POST /v1/admin/compliance/cases/{id}/decision` | Тело `{ decision: "approve" \| "reject", reasonCode: ComplianceDecisionReasonCode, password }`. `approve` — опасение снято; `reject` — подтверждено, аккаунт ограничен. Причина — только код (свободный текст не принимается). Своё дело решать нельзя (`403`, `SELF_REVIEW`), решённое — `409`. |
+| 🔒 `POST /v1/admin/compliance/users/{id}/cases` | Тело `{ reasonCode }`. Открывает дело `MANUAL_REVIEW`: пока оно открыто, действия с реальными средствами отклоняются; одобрение снимает ограничение. |
+
 ### `GET /v1/ops/reconciliation`
 Phase 12. Только с `OPS_TOKEN` (как остальные `/v1/ops/*`). Полная сверка внутреннего учёта DEMO: отдаёт `ReconciliationReport`.
 

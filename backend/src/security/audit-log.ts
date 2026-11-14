@@ -58,7 +58,19 @@ export type AuditEvent =
   | 'auth.passkey_renamed'
   | 'auth.passkey_login'
   | 'auth.passkey_failed'
-  | 'auth.passkey_counter_regression';
+  | 'auth.passkey_counter_regression'
+  /** Compliance (KYC/AML readiness). */
+  | 'compliance.kyc_started'
+  | 'compliance.kyc_status'
+  | 'compliance.webhook_rejected'
+  | 'compliance.screening'
+  | 'compliance.case_opened'
+  | 'compliance.case_decided'
+  | 'compliance.consent_accepted'
+  | 'compliance.gate_decision'
+  | 'compliance.monitor_denied'
+  | 'compliance.export'
+  | 'compliance.erasure';
 
 export interface AuditEntry {
   readonly seq: number;

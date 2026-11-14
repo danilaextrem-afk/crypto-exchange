@@ -5,6 +5,8 @@ import { ConfigError } from '../common/errors.ts';
 import type { LogLevel } from '../common/logger.ts';
 import { readPasskeyConfig } from '../security/webauthn/passkey-config.ts';
 import type { PasskeyConfig } from '../security/webauthn/passkey-config.ts';
+import type { ComplianceConfig } from '../compliance/config.ts';
+import { normalizeCountry } from '../compliance/config.ts';
 
 export type Env = Readonly<Record<string, string | undefined>>;
 
@@ -320,6 +322,8 @@ export interface AppConfig {
   readonly liquidity: LiquidityConfig;
   /** Passkeys (WebAuthn): RP ID, allowed origins; optional so that older code and tests keep working. */
   readonly passkeys?: PasskeyConfig;
+  /** Compliance layer (KYC/AML readiness); optional so that older code and tests keep working (then: everything live is denied). */
+  readonly compliance?: ComplianceConfig;
   /** Phase 10: notices about outages and suspicious traffic (optional for older code and tests). */
   readonly incidents?: IncidentConfig;
   readonly securityMonitor?: SecurityMonitorConfig;
@@ -793,8 +797,47 @@ export function loadConfig(env: Env): AppConfig {
     production,
     r.problems,
   );
+  // Compliance (KYC/AML readiness): every default is the restrictive one; see src/compliance/config.ts.
+  const countryList = (name: string, items: string[]): string[] => {
+    const out: string[] = [];
+    for (const item of items) {
+      const code = normalizeCountry(item);
+      if (code === null) r.problems.push(`${name} must be a comma-separated list of two-letter ISO country codes`);
+      else if (!out.includes(code)) out.push(code);
+    }
+    return out;
+  };
+  const complianceSecret = r.str('COMPLIANCE_KYC_WEBHOOK_SECRET', '');
+  if (complianceSecret !== '' && complianceSecret.length < 32) r.problems.push('COMPLIANCE_KYC_WEBHOOK_SECRET must be at least 32 characters');
+  const complianceLiveEnabled = r.bool('COMPLIANCE_LIVE_ENABLED', false);
+  if (complianceLiveEnabled && production) r.problems.push('COMPLIANCE_LIVE_ENABLED=true is not accepted by this build: no identity, screening or broker provider is integrated');
+  const compliance: ComplianceConfig = {
+    liveEnabled: complianceLiveEnabled,
+    allowedCountries: countryList('COMPLIANCE_ALLOWED_COUNTRIES', r.list('COMPLIANCE_ALLOWED_COUNTRIES')),
+    deniedCountries: countryList('COMPLIANCE_DENIED_COUNTRIES', r.list('COMPLIANCE_DENIED_COUNTRIES')),
+    kycProvider: r.oneOf('COMPLIANCE_KYC_PROVIDER', 'none', ['none'] as const),
+    screeningProvider: r.oneOf('COMPLIANCE_SCREENING_PROVIDER', 'none', ['none'] as const),
+    geoIpProvider: r.oneOf('COMPLIANCE_GEOIP_PROVIDER', 'none', ['none'] as const),
+    kycWebhookSecret: complianceSecret,
+    webhookToleranceMs: r.int('COMPLIANCE_WEBHOOK_TOLERANCE_SECONDS', 300, 30, 3_600) * 1000,
+    kycValidityMs: r.int('COMPLIANCE_KYC_VALIDITY_DAYS', 365, 1, 3_650) * 86_400_000,
+    screeningIntervalMs: r.int('COMPLIANCE_SCREENING_INTERVAL_HOURS', 24, 1, 8_760) * 3_600_000,
+    screeningMaxAgeMs: r.int('COMPLIANCE_SCREENING_MAX_AGE_HOURS', 72, 1, 8_760) * 3_600_000,
+    monitor: {
+      maxOrderNotional: r.dec('COMPLIANCE_MAX_ORDER_NOTIONAL', '0', '0', '1000000000'),
+      maxDailyNotional: r.dec('COMPLIANCE_MAX_DAILY_NOTIONAL', '0', '0', '1000000000'),
+      maxOrdersPerHour: r.int('COMPLIANCE_MAX_ORDERS_PER_HOUR', 0, 0, 100_000),
+    },
+    retentionDays: {
+      kyc: r.int('COMPLIANCE_RETENTION_KYC_DAYS', 1825, 1, 36_500),
+      aml: r.int('COMPLIANCE_RETENTION_AML_DAYS', 1825, 1, 36_500),
+      consent: r.int('COMPLIANCE_RETENTION_CONSENT_DAYS', 1825, 1, 36_500),
+      monitoring: r.int('COMPLIANCE_RETENTION_MONITORING_DAYS', 365, 1, 36_500),
+    },
+  };
+  if (compliance.screeningMaxAgeMs < compliance.screeningIntervalMs) r.problems.push('COMPLIANCE_SCREENING_MAX_AGE_HOURS must not be shorter than COMPLIANCE_SCREENING_INTERVAL_HOURS');
   if (r.problems.length > 0) throw new ConfigError(r.problems);
-  return { nodeEnv, host, port, logLevel, trustProxy, trustProxyHops, databasePath, backup, remoteBackup, market, markets, spread, demo, api, auth, ws, coingecko, alerts, ai, support, email, ops, incidents, securityMonitor, liquidity, passkeys };
+  return { nodeEnv, host, port, logLevel, trustProxy, trustProxyHops, databasePath, backup, remoteBackup, market, markets, spread, demo, api, auth, ws, coingecko, alerts, ai, support, email, ops, incidents, securityMonitor, liquidity, passkeys, compliance };
 }
 
 function toNumber(value: Decimal | undefined): number | null {

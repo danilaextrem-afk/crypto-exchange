@@ -20,7 +20,7 @@ import type { AuditEvent } from '../security/audit-log.ts';
 export const ROLES = ['support', 'moderator', 'admin'] as const;
 export type Role = (typeof ROLES)[number];
 
-export const PERMISSIONS = ['overview.read', 'users.read', 'users.email', 'users.suspend', 'users.sessions', 'roles.manage', 'tickets.read', 'tickets.update', 'community.moderate', 'flags.manage', 'security.read'] as const;
+export const PERMISSIONS = ['overview.read', 'users.read', 'users.email', 'users.suspend', 'users.sessions', 'roles.manage', 'tickets.read', 'tickets.update', 'community.moderate', 'flags.manage', 'security.read', 'compliance'] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
 export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {

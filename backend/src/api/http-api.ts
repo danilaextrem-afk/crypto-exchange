@@ -37,6 +37,8 @@ import type { FeatureFlags, FlagKey } from '../admin/feature-flags.ts';
 import { FLAGS } from '../admin/feature-flags.ts';
 import type { CommunityService } from '../community/community-service.ts';
 import { communityRoutes } from '../community/community-routes.ts';
+import type { ComplianceBundle } from '../compliance/compliance-service.ts';
+import { complianceRoutes } from '../compliance/compliance-routes.ts';
 import type { LiquidityAggregator } from '../liquidity/aggregator.ts';
 import { loadIntelligence } from '../market-data/intelligence.ts';
 import { JournalService, parseJournalUpdate } from '../journal/journal-service.ts';
@@ -81,6 +83,8 @@ export interface HttpApiOptions {
   readonly futures?: FuturesService;
   /** Community module (posts, reports, moderation); optional for older tests. */
   readonly community?: CommunityService;
+  /** Compliance layer (KYC/AML readiness, consents, staff review); optional for older tests. */
+  readonly compliance?: ComplianceBundle;
   /** Final release: what the admin overview shows about the other subsystems. */
   readonly adminStatus?: () => Record<string, unknown>;
   /** Phase 10: request counters and latency histograms (GET /v1/ops/metrics). Optional for older tests. */
@@ -1164,6 +1168,7 @@ function symbolFilter(url: URL): string | null {
       },
     },
     ...(options.community === undefined ? [] : communityRoutes({ community: options.community, ...(options.flags !== undefined ? { flags: options.flags } : {}), staff })),
+    ...(options.compliance === undefined || audit === undefined ? [] : complianceRoutes({ compliance: options.compliance, bodyLimitBytes: config.api.bodyLimitBytes, audit: (event, context) => audit.record(event, context), staff, confirmPassword: confirmStaff })),
     // ---------------------------------------------------------------- operator monitoring
     // ------------------------------------------------------------ Final release: admin panel
     {
