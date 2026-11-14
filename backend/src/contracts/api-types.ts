@@ -1136,7 +1136,7 @@ export interface DeviceSessionView {
 
 // ---------------------------------------------------------------- Final release: admin panel
 
-export type StaffPermission = 'overview.read' | 'users.read' | 'users.email' | 'users.suspend' | 'users.sessions' | 'roles.manage' | 'tickets.read' | 'tickets.update' | 'community.moderate' | 'flags.manage' | 'security.read';
+export type StaffPermission = 'overview.read' | 'users.read' | 'users.email' | 'users.suspend' | 'users.sessions' | 'roles.manage' | 'tickets.read' | 'tickets.update' | 'community.moderate' | 'flags.manage' | 'security.read' | 'compliance';
 
 export interface AdminMeView {
   readonly roles: readonly StaffRole[];
@@ -1341,3 +1341,77 @@ export interface FuturesCloseResponse {
   readonly available: string;
   readonly replayed: boolean;
 }
+
+// ------------------------------------------------------------------------------------------------
+// Compliance (KYC/AML readiness). Live trading is not available; these describe the readiness checks.
+// ------------------------------------------------------------------------------------------------
+
+export type ComplianceKycStatus = 'NOT_STARTED' | 'PENDING' | 'APPROVED' | 'REJECTED' | 'EXPIRED';
+export type ComplianceKycLevel = 'L1' | 'L2';
+export type ComplianceAction = 'live.link_account' | 'live.trade_spot' | 'live.trade_derivatives';
+/** Reasons a user may be shown. Anti-money-laundering reviews appear only as ACCOUNT_UNDER_REVIEW. */
+export type CompliancePublicReason =
+  | 'LIVE_TRADING_DISABLED'
+  | 'USER_NOT_FOUND'
+  | 'ACCOUNT_SUSPENDED'
+  | 'KYC_NOT_STARTED'
+  | 'KYC_PENDING'
+  | 'KYC_REJECTED'
+  | 'KYC_EXPIRED'
+  | 'KYC_LEVEL_INSUFFICIENT'
+  | 'AGE_NOT_VERIFIED'
+  | 'JURISDICTION_UNKNOWN'
+  | 'JURISDICTION_NOT_ALLOWED'
+  | 'JURISDICTION_DENIED'
+  | 'GEO_IP_DENIED'
+  | 'GEO_IP_LOOKUP_FAILED'
+  | 'MONITORING_NOT_CONFIGURED'
+  | 'CONSENT_MISSING'
+  | 'CONSENT_OUTDATED'
+  | 'ACCOUNT_UNDER_REVIEW';
+
+export interface ComplianceDocumentView {
+  readonly key: 'terms' | 'privacy' | 'risk_disclosure' | 'derivatives_risk';
+  readonly version: string;
+  readonly title: string;
+  /** false: the text has not been approved by a lawyer. */
+  readonly legalReviewed: boolean;
+  readonly accepted: boolean;
+  readonly acceptedAt: number | null;
+  /** An earlier version was accepted; accept the current one again. */
+  readonly outdated: boolean;
+}
+
+export interface ComplianceStatusView {
+  readonly liveEnabled: boolean;
+  readonly kyc: { readonly status: ComplianceKycStatus; readonly level: ComplianceKycLevel | null; readonly expiresAt: number | null; readonly providerAvailable: boolean };
+  readonly consents: readonly ComplianceDocumentView[];
+  readonly actions: Readonly<Record<ComplianceAction, { readonly allowed: true } | { readonly allowed: false; readonly reasons: readonly CompliancePublicReason[] }>>;
+}
+
+export interface ComplianceCaseView {
+  readonly id: string;
+  readonly userId: string;
+  readonly kind: 'SANCTIONS_REVIEW' | 'MONITORING_ALERT' | 'MANUAL_REVIEW';
+  readonly status: 'OPEN' | 'CLEARED' | 'CONFIRMED';
+  readonly reasonCodes: readonly string[];
+  readonly openedAt: number;
+  readonly decidedAt: number | null;
+  readonly decisionReasonCode: string | null;
+}
+
+/** `error.details.reason` values the compliance routes use. */
+export type ComplianceErrorReason =
+  | 'VERSION_MISMATCH'
+  | 'UNKNOWN_DOCUMENT'
+  | 'SELF_REVIEW'
+  | 'CASE_ALREADY_DECIDED'
+  | 'KYC_ALREADY_PENDING'
+  | 'KYC_ALREADY_APPROVED'
+  | 'KYC_PROVIDER_NOT_CONFIGURED'
+  | 'ILLEGAL_TRANSITION'
+  | 'STALE_TIMESTAMP'
+  | 'MALFORMED_PAYLOAD';
+
+/** The reason a staff member gives for a case decision: a code, never free text. */
+export type ComplianceDecisionReasonCode = 'FALSE_POSITIVE' | 'WITHIN_EXPECTED_ACTIVITY' | 'VERIFIED_BY_OTHER_MEANS' | 'CONFIRMED_SANCTIONS_MATCH' | 'SUSPICIOUS_ACTIVITY' | 'POLICY_VIOLATION' | 'OTHER';

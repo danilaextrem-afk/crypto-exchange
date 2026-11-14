@@ -730,4 +730,100 @@ CREATE TRIGGER community_reactions_comment_gone AFTER DELETE ON community_commen
 BEGIN DELETE FROM community_reactions WHERE target_type = 'comment' AND target_id = OLD.id; END;
 `,
   },
+  {
+    // 18 futures, 19 community, 22 passkeys; 23-26 belong to parallel work; compliance takes 27.
+    version: 27,
+    name: 'Compliance (KYC/AML readiness): identity status, screening, cases, consents, decisions, monitoring',
+    sql: `
+-- Compliance records deliberately have NO foreign key to users: when an account is deleted they are kept
+-- until their retention period ends (COMPLIANCE_RETENTION_*_DAYS, placeholders until legal sets them).
+-- They hold pseudonymous ids, statuses, levels, ISO country codes, reason CODES and timestamps ONLY:
+-- no document images, no ID numbers, no names, no dates of birth, no addresses, no free text.
+CREATE TABLE compliance_kyc (
+  user_id TEXT PRIMARY KEY,
+  provider TEXT NOT NULL,
+  provider_ref TEXT NOT NULL UNIQUE,
+  status TEXT NOT NULL CHECK (status IN ('PENDING', 'APPROVED', 'REJECTED', 'EXPIRED')),
+  requested_level TEXT NOT NULL CHECK (requested_level IN ('L1', 'L2')),
+  level TEXT CHECK (level IN ('L1', 'L2')),
+  country TEXT CHECK (country IS NULL OR length(country) = 2),
+  age_verified INTEGER NOT NULL DEFAULT 0 CHECK (age_verified IN (0, 1)),
+  reason_codes TEXT NOT NULL DEFAULT '[]',
+  started_at INTEGER NOT NULL,
+  decided_at INTEGER,
+  expires_at INTEGER,
+  last_event_at INTEGER,
+  updated_at INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX compliance_kyc_expiry ON compliance_kyc(expires_at) WHERE status = 'APPROVED';
+CREATE TABLE compliance_screening (
+  user_id TEXT PRIMARY KEY,
+  status TEXT NOT NULL CHECK (status IN ('CLEAR', 'POTENTIAL_MATCH', 'MATCH')),
+  screened_at INTEGER NOT NULL,
+  provider TEXT NOT NULL,
+  reference TEXT,
+  lists_version TEXT,
+  reason_codes TEXT NOT NULL DEFAULT '[]'
+) WITHOUT ROWID;
+CREATE TABLE compliance_cases (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  user_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('SANCTIONS_REVIEW', 'MONITORING_ALERT', 'MANUAL_REVIEW')),
+  status TEXT NOT NULL CHECK (status IN ('OPEN', 'CLEARED', 'CONFIRMED')),
+  reason_codes TEXT NOT NULL DEFAULT '[]',
+  opened_at INTEGER NOT NULL,
+  opened_by TEXT NOT NULL,
+  decided_at INTEGER,
+  decided_by TEXT,
+  decision_reason_code TEXT
+);
+CREATE INDEX compliance_cases_queue ON compliance_cases(status, seq);
+CREATE INDEX compliance_cases_user ON compliance_cases(user_id, status);
+CREATE UNIQUE INDEX compliance_cases_one_open ON compliance_cases(user_id, kind) WHERE status = 'OPEN';
+-- Append-only log of every compliance decision (the audit trail is purged sooner).
+CREATE TABLE compliance_decisions (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  outcome TEXT NOT NULL,
+  actor TEXT NOT NULL,
+  reason_codes TEXT NOT NULL DEFAULT '[]',
+  ref TEXT
+);
+CREATE INDEX compliance_decisions_user ON compliance_decisions(user_id, seq);
+CREATE TABLE compliance_consents (
+  user_id TEXT NOT NULL,
+  doc_key TEXT NOT NULL CHECK (doc_key IN ('terms', 'privacy', 'risk_disclosure', 'derivatives_risk')),
+  version TEXT NOT NULL,
+  accepted_at INTEGER NOT NULL,
+  -- keyed hash of the IP address (the same key as the audit trail), never the address itself
+  ip_hash TEXT,
+  PRIMARY KEY (user_id, doc_key, version)
+) WITHOUT ROWID;
+-- Replay guard of the signed identity webhook: an event id is accepted once.
+CREATE TABLE compliance_webhook_events (
+  provider TEXT NOT NULL,
+  event_id TEXT NOT NULL,
+  received_at INTEGER NOT NULL,
+  PRIMARY KEY (provider, event_id)
+) WITHOUT ROWID;
+CREATE TABLE compliance_monitor_events (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  action TEXT NOT NULL,
+  notional TEXT NOT NULL
+);
+CREATE INDEX compliance_monitor_user ON compliance_monitor_events(user_id, at);
+CREATE TABLE compliance_profiles (
+  user_id TEXT PRIMARY KEY,
+  restricted_at INTEGER,
+  restricted_reason TEXT,
+  erasure_requested_at INTEGER,
+  created_at INTEGER NOT NULL
+) WITHOUT ROWID;
+`,
+  },
 ];
