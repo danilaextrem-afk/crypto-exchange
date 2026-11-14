@@ -6,14 +6,14 @@ import { Button, DemoBadge, EmptyState, LoadingState, ScreenHeader } from '../co
 import { colors, radius, spacing, typography } from '../theme';
 import { Banner, Card, Divider, ListRow, Pill, Segmented } from '../ui/kit';
 import { readable, useLayout } from '../ui/layout';
-import { COURSES, LESSONS, getCourse, getLesson, lessonsOf } from './content';
+import { COURSES, FAQ, FAQ_GROUPS, LESSONS, getCourse, getLesson, lessonsOf } from './content';
 import { courseProgress, type EducationProgress, type ProgressAction } from './progress';
 import { SCENARIOS, defaultValues, getScenario, type Scenario } from './scenarios';
-import { searchLessons } from './search';
-import type { Course, Lesson } from './types';
+import { searchFaq, searchLessons } from './search';
+import type { Course, FaqEntry, Lesson } from './types';
 import { useEducationProgress } from './useEducationProgress';
 
-type View_ = { k: 'home' } | { k: 'course'; id: string } | { k: 'lesson'; id: string } | { k: 'scenario'; id: string };
+type View_ = { k: 'home' } | { k: 'course'; id: string } | { k: 'lesson'; id: string } | { k: 'scenario'; id: string } | { k: 'faq' };
 
 function ProgressBar({ percent }: { percent: number }) {
   return (
@@ -189,12 +189,70 @@ function ScenarioView({ scenario }: { scenario: Scenario }) {
   );
 }
 
+function FaqItem({ entry, expanded, onToggle }: { entry: FaqEntry; expanded: boolean; onToggle: () => void }) {
+  return (
+    <View>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded }}
+        accessibilityLabel={entry.question}
+        onPress={onToggle}
+        style={({ pressed }) => [styles.faqHead, pressed && styles.pressed]}
+      >
+        <Text style={[typography.bodyStrong, styles.flex, { color: colors.textPrimary }]}>{entry.question}</Text>
+        <MaterialIcons name={expanded ? 'expand-less' : 'expand-more'} size={22} color={colors.textSecondary} />
+      </Pressable>
+      {expanded ? <Text style={[typography.body, styles.faqAnswer, { color: colors.textSecondary }]}>{entry.answer}</Text> : null}
+    </View>
+  );
+}
+
+function FaqList({ entries, grouped }: { entries: readonly FaqEntry[]; grouped: boolean }) {
+  const [openIds, setOpenIds] = useState<Record<string, boolean>>({});
+  const toggle = (id: string) => setOpenIds((o) => ({ ...o, [id]: o[id] !== true }));
+  const renderCard = (list: readonly FaqEntry[]) => (
+    <Card style={styles.list}>
+      {list.map((e, i) => (
+        <View key={e.id}>
+          {i > 0 ? <Divider /> : null}
+          <FaqItem entry={e} expanded={openIds[e.id] === true} onToggle={() => toggle(e.id)} />
+        </View>
+      ))}
+    </Card>
+  );
+  if (!grouped) return renderCard(entries);
+  return (
+    <View style={styles.gap}>
+      {FAQ_GROUPS.map((g) => {
+        const list = entries.filter((e) => e.group === g.id);
+        return list.length === 0 ? null : (
+          <View key={g.id} style={styles.gap}>
+            <Text style={[typography.label, { color: colors.textTertiary }]}>{g.title}</Text>
+            {renderCard(list)}
+          </View>
+        );
+      })}
+    </View>
+  );
+}
+
+function FaqView() {
+  return (
+    <View style={styles.gap}>
+      <Text accessibilityRole="header" style={[typography.title, { color: colors.textPrimary }]}>Частые вопросы</Text>
+      <Text style={[typography.caption, { color: colors.textSecondary }]}>Краткие ответы о возможностях приложения. Торговля в VeltriX — DEMO на виртуальные средства; ответы носят справочный характер и не являются инвестиционной рекомендацией.</Text>
+      <FaqList entries={FAQ} grouped />
+    </View>
+  );
+}
+
 function Home({ progress, open }: { progress: EducationProgress; open: (v: View_) => void }) {
   return (
     <View style={styles.gap}>
       <Banner tone="demo" title="Обучение" message="Короткие уроки, тесты и сценарии. Всё работает без интернета; прогресс хранится только на этом устройстве. Материалы общие и не являются инвестиционной рекомендацией." />
       <Text style={[typography.label, { color: colors.textTertiary }]}>Курсы</Text>
       {COURSES.map((c) => <CourseCard key={c.id} course={c} progress={progress} onPress={() => open({ k: 'course', id: c.id })} />)}
+      <ListRow icon="help-outline" title="Частые вопросы" subtitle={`${FAQ.length} ответов: аккаунт, DEMO, фьючерсы, график, сообщество, AI`} onPress={() => open({ k: 'faq' })} />
       <Text style={[typography.label, { color: colors.textTertiary }]}>Интерактивные сценарии</Text>
       <Card style={styles.list}>
         {SCENARIOS.map((s, i) => (
@@ -213,10 +271,10 @@ function SearchBox({ value, onChange }: { value: string; onChange: (v: string) =
     <View style={styles.search}>
       <MaterialIcons name="search" size={20} color={colors.textTertiary} />
       <TextInput
-        accessibilityLabel="Поиск по урокам"
+        accessibilityLabel="Поиск по урокам и вопросам"
         value={value}
         onChangeText={onChange}
-        placeholder="Поиск по урокам"
+        placeholder="Поиск по урокам и вопросам"
         placeholderTextColor={colors.textTertiary}
         selectionColor={colors.accent}
         autoCorrect={false}
@@ -240,6 +298,7 @@ export function EducationScreen({ onBack }: { onBack: () => void }) {
   const [view, setView] = useState<View_>({ k: 'home' });
   const [query, setQuery] = useState('');
   const results = useMemo(() => searchLessons(query, LESSONS), [query]);
+  const faqResults = useMemo(() => searchFaq(query, FAQ, FAQ_GROUPS), [query]);
   const searching = query.trim() !== '';
 
   const open = (v: View_) => {
@@ -258,14 +317,25 @@ export function EducationScreen({ onBack }: { onBack: () => void }) {
   if (view.k === 'course') title = getCourse(view.id)?.title ?? title;
   if (view.k === 'lesson') title = 'Урок';
   if (view.k === 'scenario') title = 'Сценарий';
+  if (view.k === 'faq') title = 'Частые вопросы';
 
   const searchPane = searching ? (
-    results.length === 0 ? (
+    results.length === 0 && faqResults.length === 0 ? (
       <EmptyState title="Ничего не найдено" message="Попробуйте другое слово: например «стакан», «OCO» или «2FA»." actionLabel="Сбросить поиск" onAction={() => setQuery('')} />
     ) : (
       <View style={styles.gap}>
-        <Text style={[typography.caption, { color: colors.textSecondary }]}>{`Найдено уроков: ${results.length}`}</Text>
-        <LessonList lessons={results} progress={progress} onOpen={(id) => open({ k: 'lesson', id })} />
+        {results.length > 0 ? (
+          <View style={styles.gap}>
+            <Text style={[typography.caption, { color: colors.textSecondary }]}>{`Найдено уроков: ${results.length}`}</Text>
+            <LessonList lessons={results} progress={progress} onOpen={(id) => open({ k: 'lesson', id })} />
+          </View>
+        ) : null}
+        {faqResults.length > 0 ? (
+          <View style={styles.gap}>
+            <Text style={[typography.caption, { color: colors.textSecondary }]}>{`Найдено вопросов: ${faqResults.length}`}</Text>
+            <FaqList key={query} entries={faqResults} grouped={false} />
+          </View>
+        ) : null}
       </View>
     )
   ) : null;
@@ -286,6 +356,7 @@ export function EducationScreen({ onBack }: { onBack: () => void }) {
       </View>
     );
   } else if (lesson) main = <LessonView lesson={lesson} progress={progress} dispatch={dispatch} open={open} />;
+  else if (view.k === 'faq') main = <FaqView />;
   else if (scenario) main = <ScenarioView key={scenario.id} scenario={scenario} />;
   else if (view.k !== 'home') main = <EmptyState title="Материал не найден" actionLabel="К списку курсов" onAction={() => setView({ k: 'home' })} />;
 
@@ -308,6 +379,7 @@ export function EducationScreen({ onBack }: { onBack: () => void }) {
             {searching ? searchPane : (
               <View style={styles.gap}>
                 {COURSES.map((c) => <CourseCard key={c.id} course={c} progress={progress} onPress={() => open({ k: 'course', id: c.id })} />)}
+                <ListRow icon="help-outline" title="Частые вопросы" subtitle={`${FAQ.length} ответов`} onPress={() => open({ k: 'faq' })} />
               </View>
             )}
           </ScrollView>
@@ -348,6 +420,8 @@ const styles = StyleSheet.create({
   optionSelected: { borderColor: colors.accentBorder, backgroundColor: colors.accentMuted },
   optionRight: { borderColor: colors.positive, backgroundColor: colors.positiveMuted },
   optionWrong: { borderColor: colors.negative, backgroundColor: colors.negativeMuted },
+  faqHead: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, padding: spacing.lg, minHeight: 48 },
+  faqAnswer: { paddingHorizontal: spacing.lg, paddingBottom: spacing.lg },
   stepCard: { gap: spacing.sm },
   kv: { flexDirection: 'row', justifyContent: 'space-between' },
   search: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, backgroundColor: colors.surface, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, paddingHorizontal: spacing.md, minHeight: 48 },

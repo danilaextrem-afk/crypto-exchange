@@ -168,3 +168,105 @@ export function cancelResting(order: RestingOrder): { order: RestingOrder; relea
   if (order.status === 'FILLED' || order.status === 'CANCELLED' || order.status === 'REJECTED') return { order, released: 0 };
   return { order: { ...order, status: 'CANCELLED' }, released: round(order.qty - order.filledQty) };
 }
+
+// ---------------------------------------------------------------------------------------------
+// Futures simulator (education): isolated margin, simplified formulas on invented numbers.
+// ---------------------------------------------------------------------------------------------
+
+export type PositionSide = 'LONG' | 'SHORT';
+export type FuturesOutcome = 'LIQUIDATED' | 'STOPPED' | 'OPEN';
+
+/** Simplified maintenance margin rate used only in the learning example. */
+export const MAINTENANCE_RATE = 0.005;
+
+export interface FuturesTick {
+  price: number;
+  /** Unrealised result in margin currency, never below -margin. */
+  pnl: number;
+  /** margin + pnl. */
+  equity: number;
+}
+
+export interface FuturesRun {
+  side: PositionSide;
+  entry: number;
+  leverage: number;
+  margin: number;
+  notional: number;
+  liqPrice: number;
+  stopPrice: number | null;
+  ticks: FuturesTick[];
+  outcome: FuturesOutcome;
+  /** Index of the tick where the position closed, or null while it stays open. */
+  exitIndex: number | null;
+  exitPrice: number | null;
+  /** Result at the end of the run (realised if closed). */
+  pnl: number;
+}
+
+/** Position size in quote currency: margin × leverage. */
+export function positionNotional(margin: number, leverage: number): number {
+  return round(margin * leverage, 8);
+}
+
+/** Simplified isolated-margin liquidation price (before fees). Falls back to 0 for invalid input. */
+export function liquidationPrice(side: PositionSide, entry: number, leverage: number): number {
+  if (!(entry > 0) || !(leverage >= 1)) return 0;
+  const raw = side === 'LONG' ? entry * (1 - 1 / leverage + MAINTENANCE_RATE) : entry * (1 + 1 / leverage - MAINTENANCE_RATE);
+  return round(Math.max(raw, 0), 4);
+}
+
+/** Result of a position at `price` (not capped by margin). */
+export function unrealisedPnl(side: PositionSide, entry: number, price: number, notional: number): number {
+  if (!(entry > 0)) return 0;
+  const move = side === 'LONG' ? (price - entry) / entry : (entry - price) / entry;
+  return round(notional * move, 6);
+}
+
+/** Stop-loss price at `pct` percent against the position. */
+export function stopLossPrice(side: PositionSide, entry: number, pct: number): number {
+  return round(side === 'LONG' ? entry * (1 - pct / 100) : entry * (1 + pct / 100), 4);
+}
+
+/** True when `price` has reached the level from the "against the position" side. */
+function reached(side: PositionSide, price: number, level: number): boolean {
+  return side === 'LONG' ? price <= level : price >= level;
+}
+
+/**
+ * Walks a price path. Liquidation or stop-loss is hit by whichever level is closer to the entry.
+ * Closing happens exactly at the level (a real market may fill worse: gaps, thin book).
+ */
+export function simulateFutures(side: PositionSide, entry: number, leverage: number, margin: number, stopPct: number | null, path: readonly number[]): FuturesRun {
+  const notional = positionNotional(margin, leverage);
+  const liq = liquidationPrice(side, entry, leverage);
+  const stop = stopPct === null ? null : stopLossPrice(side, entry, stopPct);
+  const stopFirst = stop !== null && (side === 'LONG' ? stop > liq : stop < liq);
+  const ticks: FuturesTick[] = [];
+  let outcome: FuturesOutcome = 'OPEN';
+  let exitIndex: number | null = null;
+  let exitPrice: number | null = null;
+  let pnl = 0;
+  for (let i = 0; i < path.length; i++) {
+    const price = path[i]!;
+    const hitLiq = reached(side, price, liq);
+    const hitStop = stop !== null && reached(side, price, stop);
+    if (hitStop && (stopFirst || !hitLiq)) {
+      outcome = 'STOPPED';
+      exitPrice = stop;
+      pnl = unrealisedPnl(side, entry, stop!, notional);
+    } else if (hitLiq) {
+      outcome = 'LIQUIDATED';
+      exitPrice = liq;
+      pnl = -margin;
+    }
+    if (outcome !== 'OPEN') {
+      exitIndex = i;
+      ticks.push({ price, pnl, equity: round(margin + pnl, 6) });
+      break;
+    }
+    pnl = Math.max(unrealisedPnl(side, entry, price, notional), -margin);
+    ticks.push({ price, pnl, equity: round(margin + pnl, 6) });
+  }
+  return { side, entry, leverage, margin, notional, liqPrice: liq, stopPrice: stop, ticks, outcome, exitIndex, exitPrice, pnl };
+}

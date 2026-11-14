@@ -1,6 +1,6 @@
 import {
-  cancelResting, applyTrade, matchAgainstBook, newRestingOrder, round, simulateOco, simulateStop,
-  type SampleBook, type Side, type StopKind,
+  cancelResting, applyTrade, matchAgainstBook, newRestingOrder, round, simulateFutures, simulateOco, simulateStop,
+  type PositionSide, type SampleBook, type Side, type StopKind,
 } from './sim';
 
 /** Interactive scenarios: pure step generators; the screen only renders steps. Sample numbers only. */
@@ -243,7 +243,67 @@ const partialFill: Scenario = {
   },
 };
 
-export const SCENARIOS: readonly Scenario[] = [limitVsBook, marketSweep, stopTrigger, ocoPair, partialFill];
+const FUTURES_MARGIN = 100;
+const FUTURES_ENTRY = 100;
+const FUTURES_DOWN_PATH = [100, 99, 97.5, 96, 94.5, 93, 91, 89, 86, 82];
+
+/** Price path that goes against the position: down for LONG, up for SHORT. */
+export function futuresPath(side: PositionSide): number[] {
+  return FUTURES_DOWN_PATH.map((p) => (side === 'LONG' ? p : round(2 * FUTURES_ENTRY - p, 2)));
+}
+
+const liquidationStop: Scenario = {
+  id: 'liquidation-stop',
+  title: 'Ликвидация и стоп-лосс',
+  summary: 'Учебная позиция с плечом: что наступит раньше, стоп или ликвидация',
+  params: [
+    { key: 'side', label: 'Позиция', options: [{ value: 'LONG', label: 'Лонг' }, { value: 'SHORT', label: 'Шорт' }] },
+    { key: 'leverage', label: 'Плечо', options: ['2', '5', '10', '20'].map((v) => ({ value: v, label: `${v}×` })) },
+    { key: 'stop', label: 'Стоп-лосс', options: [{ value: 'none', label: 'Нет' }, { value: '3', label: '3% от входа' }, { value: '8', label: '8% от входа' }] },
+  ],
+  run(values) {
+    const side: PositionSide = values.side === 'SHORT' ? 'SHORT' : 'LONG';
+    const leverage = num(values.leverage, 2);
+    const stopPct = values.stop === '3' ? 3 : values.stop === '8' ? 8 : null;
+    const path = futuresPath(side);
+    const run = simulateFutures(side, FUTURES_ENTRY, leverage, FUTURES_MARGIN, stopPct, path);
+    const sideWordF = side === 'LONG' ? 'лонг (ставка на рост)' : 'шорт (ставка на падение)';
+    const steps: ScenarioStep[] = [
+      {
+        title: '1. Позиция',
+        text: `${SAMPLE_NOTICE} Виртуальная изолированная маржа ${fmt(FUTURES_MARGIN, 0)} USDT, плечо ${leverage}×, ${sideWordF}, вход по ${price(FUTURES_ENTRY)}. Размер позиции ${fmt(run.notional, 0)} USDT. Расчёт упрощённый: комиссии и финансирование не учтены.`,
+        rows: [{ label: 'Маржа', value: fmt(FUTURES_MARGIN, 0) }, { label: 'Размер', value: fmt(run.notional, 0) }],
+      },
+      {
+        title: '2. Уровни',
+        text: `Цена ликвидации ${price(run.liqPrice)}: при её достижении маржа теряется целиком. ${run.stopPrice === null ? 'Стоп-лосс не задан.' : `Стоп-лосс на ${price(run.stopPrice)} закроет позицию раньше, если окажется ближе ликвидации.`} Чем выше плечо, тем ближе ликвидация к входу.`,
+        rows: [{ label: 'Ликвидация', value: price(run.liqPrice) }, { label: 'Стоп-лосс', value: run.stopPrice === null ? '—' : price(run.stopPrice) }],
+        tone: 'neutral',
+      },
+    ];
+    run.ticks.forEach((t, i) => {
+      if (i === 0) return;
+      const closing = i === run.exitIndex;
+      steps.push({
+        title: `${i + 2}. Цена ${price(t.price)}`,
+        text: closing
+          ? run.outcome === 'LIQUIDATED' ? `Достигнута цена ликвидации ${price(run.liqPrice)}: позиция закрыта принудительно, маржа потеряна.` : `Достигнут стоп-лосс ${price(run.stopPrice ?? 0)}: позиция закрыта, убыток ограничен.`
+          : 'Цена идёт против позиции, позиция остаётся открытой.',
+        rows: [{ label: 'Результат', value: fmt(t.pnl, 2) }, { label: 'Капитал позиции', value: fmt(t.equity, 2) }],
+        tone: closing ? (run.outcome === 'LIQUIDATED' ? 'negative' : 'warning') : 'neutral',
+      });
+    });
+    const summary = run.outcome === 'LIQUIDATED'
+      ? `Итог: ликвидация, результат −${fmt(FUTURES_MARGIN, 0)} USDT. ${run.stopPrice !== null ? 'Стоп-лосс стоял дальше ликвидации и не успел сработать.' : 'Без стоп-лосса позицию закрыла ликвидация.'}`
+      : run.outcome === 'STOPPED'
+        ? `Итог: сработал стоп-лосс, результат ${fmt(run.pnl, 2)} USDT. Стоп ограничил убыток, но при гэпе реальная цена закрытия может быть хуже.`
+        : `Итог: на этом участке цены позиция осталась открытой, текущий результат ${fmt(run.pnl, 2)} USDT. Движение против позиции продолжает увеличивать убыток.`;
+    steps.push({ title: `${steps.length + 1}. Итог`, text: `${summary} Это учебный пример в DEMO, а не рекомендация использовать плечо.`, tone: run.outcome === 'OPEN' ? 'warning' : run.outcome === 'LIQUIDATED' ? 'negative' : 'neutral' });
+    return steps;
+  },
+};
+
+export const SCENARIOS: readonly Scenario[] = [limitVsBook, marketSweep, stopTrigger, ocoPair, partialFill, liquidationStop];
 
 export function getScenario(id: string): Scenario | undefined {
   return SCENARIOS.find((s) => s.id === id);
