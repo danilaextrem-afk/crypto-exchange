@@ -51,7 +51,7 @@ function SourceRow({ source, quoteAsset }: { source: LiquiditySourceView; quoteA
 }
 
 export function PriceSources({ symbol }: { symbol: string }) {
-  const remote = useRemote(() => api.marketLiquidity(symbol), [symbol]);
+  const remote = useRemote(() => api.marketLiquidity(symbol), [symbol], symbol);
   const reload = remote.reload;
   useEffect(() => {
     const timer = setInterval(() => void reload(), 5_000);
