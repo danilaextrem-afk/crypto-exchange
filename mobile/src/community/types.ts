@@ -9,6 +9,11 @@ export interface ProfileView extends MemberView {
   joinedAt: number;
   postCount: number;
 }
+export type ReactionKind = 'like' | 'useful' | 'question';
+export interface ReactionSummary {
+  counts: Record<ReactionKind, number>;
+  mine: ReactionKind[];
+}
 export interface PostView {
   id: string;
   author: MemberView;
@@ -17,6 +22,7 @@ export interface PostView {
   editedAt: number | null;
   commentCount: number;
   mine: boolean;
+  reactions: ReactionSummary;
 }
 export interface CommentView {
   id: string;
@@ -26,6 +32,7 @@ export interface CommentView {
   createdAt: number;
   editedAt: number | null;
   mine: boolean;
+  reactions: ReactionSummary;
 }
 export interface CommunityPage<T> {
   items: T[];

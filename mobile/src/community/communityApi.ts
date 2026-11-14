@@ -1,5 +1,5 @@
 import { api } from '../api/runtime';
-import type { CommentView, CommunityMe, CommunityPage, CommunityRules, PostView, ProfileView, ReportItem, ReportReason, ReportTarget } from './types';
+import type { CommentView, CommunityMe, CommunityPage, CommunityRules, PostView, ProfileView, ReactionKind, ReactionSummary, ReportItem, ReportReason, ReportTarget } from './types';
 
 const BASE = '/v1/community';
 const q = (params: Record<string, string | number | null | undefined>): string => {
@@ -22,6 +22,9 @@ export const community = {
   comments: (postId: string, after?: string | null) => api.request<CommunityPage<CommentView>>('GET', `${BASE}/posts/${id(postId)}/comments${q({ after, limit: 50 })}`),
   createComment: (postId: string, text: string) => api.request<CommentView>('POST', `${BASE}/posts/${id(postId)}/comments`, { text }),
   deleteComment: (commentId: string) => api.request<{ deleted: boolean }>('DELETE', `${BASE}/comments/${id(commentId)}`),
+  /** Sets one reaction on or off (a state, so a repeated request is harmless). */
+  reactToPost: (postId: string, kind: ReactionKind, active: boolean) => api.request<ReactionSummary>('POST', `${BASE}/posts/${id(postId)}/reactions`, { kind, active }),
+  reactToComment: (commentId: string, kind: ReactionKind, active: boolean) => api.request<ReactionSummary>('POST', `${BASE}/comments/${id(commentId)}/reactions`, { kind, active }),
   report: (targetType: ReportTarget, targetId: string, reason: ReportReason, details: string) => api.request<{ id: string }>('POST', `${BASE}/reports`, { targetType, targetId, reason, ...(details.trim() === '' ? {} : { details }) }),
   // Moderation (moderator and admin; every request is checked again on the server).
   queue: (status: 'open' | 'resolved', before?: string | null) => api.request<CommunityPage<ReportItem>>('GET', `${BASE}/moderation/reports${q({ status, before, limit: 30 })}`),

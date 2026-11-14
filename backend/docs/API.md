@@ -631,3 +631,17 @@ Phase 12. Только с `OPS_TOKEN` (как остальные `/v1/ops/*`). �
 - `431 Request Header Fields Too Large` — заголовки больше 16 КБ.
 
 После такого ответа соединение закрывается.
+
+## Сообщество 🔒 (флаг `community`; подробно: `docs/final/COMMUNITY.md`)
+
+Все маршруты `/v1/community/*` при выключенном флаге отвечают `403 FEATURE_DISABLED`.
+
+### `POST /v1/community/posts/{id}/reactions` 🔒
+### `POST /v1/community/comments/{id}/reactions` 🔒
+Тело `{ kind: "like" | "useful" | "question", active?: boolean }` (по умолчанию `true`; состояние, а не переключатель: повтор безвреден). Ответ `{ counts: { like, useful, question }, mine: ReactionKind[] }`. `404` для скрытого, удалённого и несуществующего; `403 MUTED` при муте (снять свою можно); `409 PROFILE_REQUIRED`; `429 RATE_LIMITED`. Уведомлений нет. Публикации и комментарии во всех ответах содержат `reactions` в том же виде.
+
+### `POST /v1/community/moderation/hide` 🔒
+Право `community.moderate`. Тело `{ targetType, targetId, reason, purgeReactions?: boolean }`; `purgeReactions` удаляет реакции материала.
+
+### `POST /v1/community/moderation/reactions/remove` 🔒
+Право `community.moderate`. Тело `{ profileId, reason }`: удаляет все реакции участника, `{ removed }`; запись в аудите `admin.post_moderated`, `action: reactions_remove`.
