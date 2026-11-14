@@ -644,4 +644,14 @@ CREATE TABLE webauthn_challenges (
 CREATE INDEX webauthn_challenges_expires ON webauthn_challenges(expires_at);
 `,
   },
+  {
+    version: 23,
+    name: 'Database check: index for the foreign key demo_trades.order_id (account reset and deletion no longer scan every trade)',
+    sql: `
+-- demo_trades.order_id REFERENCES demo_orders(order_id) ON DELETE CASCADE had no index on the child column, so
+-- deleting one order (account reset, account deletion) scanned the whole demo_trades table: measured in
+-- docs/final/db-check-result.json (db-check.ts). Versions 18-22 belong to parallel branches.
+CREATE INDEX IF NOT EXISTS demo_trades_order ON demo_trades(order_id);
+`,
+  },
 ];
