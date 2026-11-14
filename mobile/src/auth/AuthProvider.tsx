@@ -4,6 +4,10 @@ import { ApiError } from '../api/client';
 import type { PublicConfig, StaffRole, UserSettings, UserView } from '../api/contracts';
 import { api, onSessionExpired } from '../api/runtime';
 import type { PasskeyAssertionJson } from '../api/passkeyTypes';
+import { claimLocalData, forgetLocalData } from './localData';
+
+/** Local per-account data follows its owner. A storage failure never blocks sign-in; the next sign-in tries again. */
+const claimLocal = (userId: string): Promise<void> => claimLocalData(userId).catch(() => undefined);
 
 export type AuthState =
   | { readonly status: 'loading' }
@@ -67,6 +71,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     try {
       const me = await api.me();
+      await claimLocal(me.user.id);
       setState({ status: 'signedIn', user: me.user, settings: me.settings, roles: me.roles ?? [] });
     } catch (error) {
       if (error instanceof ApiError && error.isOffline) setState({ status: 'offline' });
@@ -95,26 +100,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       async signIn(email, password) {
         const { user } = await api.login(email, password);
         const me = await api.me();
+        await claimLocal(user.id);
         signedIn(user, me.settings, me.roles ?? []);
       },
       async completeMfa(challenge, code) {
         const { user } = await api.loginMfa(challenge, code);
         const me = await api.me();
+        await claimLocal(user.id);
         signedIn(user, me.settings, me.roles ?? []);
       },
       async signInWithPasskey(assertion) {
         const { user } = await api.loginPasskey(assertion);
         const me = await api.me();
+        await claimLocal(user.id);
         signedIn(user, me.settings, me.roles ?? []);
       },
       async completeMfaWithPasskey(challenge, assertion) {
         const { user } = await api.loginMfaPasskey(challenge, assertion);
         const me = await api.me();
+        await claimLocal(user.id);
         signedIn(user, me.settings, me.roles ?? []);
       },
       async signUp(email, password, displayName) {
         const { user } = await api.register(email, password, displayName);
         const me = await api.me();
+        await claimLocal(user.id);
         signedIn(user, me.settings, me.roles ?? []);
       },
       async signOut() {
@@ -154,6 +164,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       },
       async deleteAccount(password) {
         await api.deleteAccount(password);
+        await forgetLocalData().catch(() => undefined); // the account is gone: so is its data on this device
         setState({ status: 'signedOut', reason: null });
       },
       reloadConfig,
