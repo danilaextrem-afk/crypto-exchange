@@ -60,6 +60,7 @@ export function PriceAlertItem({ item, onToggle, onEdit, onDelete, onPress }: Pr
           <Text style={styles.label}>Условие</Text>
           <Text style={styles.value} numberOfLines={1}>
             {conditionLabel(alert.condition)} {formatMoney(alert.targetPrice, alert.currency)}
+            {alert.changePercent !== null && alert.changePercent !== undefined && alert.basePrice !== null && alert.basePrice !== undefined ? ` (${alert.condition === 'above' ? '+' : '−'}${alert.changePercent}% от ${formatMoney(alert.basePrice, alert.currency)})` : ''}
           </Text>
         </View>
         <View style={styles.priceCol}>

@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       suites:
-        description: "Live suites to run (the free Groq tier allows ~200K tokens a day): smoke (3 calls), phase6, phase9, full"
+        description: "Live suites to run (the free Groq tier allows ~200K tokens a day): smoke (3 calls), phase11 (2 calls), phase6, phase9, full"
         default: "smoke"
   push:
     branches: [veltrix, veltrix-ai-phase9]
@@ -51,6 +51,9 @@ jobs:
       - name: "Live: economical check (3 model calls)"
         if: contains(env.SUITES, 'smoke')
         run: npm run test:ai-live:smoke --prefix backend
+      - name: "Live: Phase 11 AI trading intelligence (2 model calls)"
+        if: always() && contains(env.SUITES, 'phase11')
+        run: npm run test:ai-live:phase11 --prefix backend
       - name: "Live: Phase 6 requirements"
         if: contains(env.SUITES, 'phase6')
         run: npm run test:ai-live:phase6 --prefix backend

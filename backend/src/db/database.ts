@@ -112,9 +112,17 @@ export interface MigrationResult {
   readonly version: number;
 }
 
+/** Migrations whose number changed after they were first published (see migrations.ts, version 11). */
+const RENUMBERED: ReadonlyArray<{ from: number; to: number; name: string }> = [{ from: 10, to: 11, name: 'Phase 11: trading journal; percent price alerts' }];
+
 /** Applies every migration that has not run yet, each in its own transaction. */
 export function migrate(db: Database, now: () => number = Date.now): MigrationResult {
   db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)');
+  // A migration that was published under a number another branch also used keeps its name and gets a
+  // new number; a database that already ran it is told so (otherwise it would run twice).
+  for (const moved of RENUMBERED) {
+    db.run('UPDATE OR IGNORE schema_migrations SET version = ? WHERE version = ? AND name = ?', moved.to, moved.from, moved.name);
+  }
   const done = new Set(db.all<{ version: number }>('SELECT version FROM schema_migrations').map((r) => Number(r.version)));
   const applied: number[] = [];
   for (const migration of MIGRATIONS) {

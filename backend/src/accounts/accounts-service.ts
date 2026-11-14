@@ -16,6 +16,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
   confirmOrders: true,
   notifyOrderFills: true,
   deviceNotifications: true,
+  notifyMarketMoves: false,
 };
 
 const SETTING_KEYS = Object.keys(DEFAULT_SETTINGS) as Array<keyof UserSettings>;

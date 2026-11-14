@@ -22,7 +22,17 @@ export type OrderSide = 'BUY' | 'SELL';
  * whether the order still waits in the book.
  */
 export type OrderStatus = 'NEW' | 'FILLED' | 'PARTIALLY_FILLED' | 'CANCELLED' | 'REJECTED';
-export type OrderType = 'MARKET' | 'LIMIT';
+/**
+ * Phase 11 adds conditional orders. They wait (status NEW, `triggered: false`) until the VeltriX price of
+ * their side (SELL: bid, BUY: ask) reaches `stopPrice`, then execute:
+ *  - STOP_MARKET (Stop Loss / Stop-Market): SELL below the price, BUY above it; executes like a market
+ *    order bounded by `limitPrice` = stop ± the slippage bound;
+ *  - TAKE_PROFIT: SELL above the price, BUY below it; executes like STOP_MARKET;
+ *  - STOP_LIMIT: either direction; becomes a LIMIT order at `limitPrice`.
+ * OCO = a LIMIT leg and a STOP leg with one shared reservation: the first leg that fills or triggers
+ * cancels the other.
+ */
+export type OrderType = 'MARKET' | 'LIMIT' | 'STOP_MARKET' | 'STOP_LIMIT' | 'TAKE_PROFIT';
 export type RejectReason = 'INSUFFICIENT_FUNDS' | 'NO_LIQUIDITY' | 'BELOW_MIN_NOTIONAL' | 'ABOVE_MAX_NOTIONAL';
 
 /** connecting -> syncing -> live; live -> stale when data stops; any -> disconnected on connection loss. */
@@ -138,6 +148,8 @@ export interface UserSettings {
   notifyOrderFills: boolean;
   /** Show new notifications as system notifications on the device (while the app runs). */
   deviceNotifications: boolean;
+  /** Phase 11: notify about sharp moves of the VeltriX pairs (server check every few minutes). */
+  notifyMarketMoves: boolean;
 }
 
 export interface SessionView {
@@ -339,8 +351,18 @@ export interface DemoOrder {
   quoteAsset: string;
   side: OrderSide;
   type: OrderType;
-  /** LIMIT only: the worst VeltriX price the order accepts (BUY: at most, SELL: at least). */
+  /** LIMIT/STOP_LIMIT: the worst VeltriX price the order accepts (BUY: at most, SELL: at least).
+   *  STOP_MARKET/TAKE_PROFIT: the slippage bound computed from the stop price. */
   limitPrice: string | null;
+  /** Conditional orders: the trigger price. */
+  stopPrice?: string | null;
+  /** Conditional orders: UP = triggers when the price rises to stopPrice, DOWN = when it falls to it. */
+  trigger?: 'UP' | 'DOWN' | null;
+  /** false while a conditional order waits for its trigger; true for every other order. */
+  triggered?: boolean;
+  triggeredAt?: number | null;
+  /** Both legs of one OCO carry the same id. */
+  ocoGroupId?: string | null;
   /** true while a limit order waits for its price. Market orders are never open. */
   open: boolean;
   /** Reserved by this order right now (quote for BUY incl. fee, base for SELL); "0" when closed. */
@@ -381,12 +403,35 @@ export interface PlaceOrderRequest {
   side: OrderSide;
   /** Default MARKET. */
   type?: OrderType;
-  /** Required for LIMIT, forbidden for MARKET: a multiple of the pair's tick size. */
+  /** Required for LIMIT and STOP_LIMIT, forbidden otherwise: a multiple of the pair's tick size. */
   limitPrice?: string;
+  /** Required for STOP_MARKET, STOP_LIMIT and TAKE_PROFIT: the trigger price (a multiple of the tick size). */
+  stopPrice?: string;
   /** Base-asset quantity as a decimal string. */
   quantity: string;
   /** Stop consuming levels whose price moved more than this from the best level. Optional. */
   maxSlippagePercent?: string;
+}
+
+/** OCO: a LIMIT leg at `limitPrice` and a stop leg at `stopPrice` (STOP_LIMIT when `stopLimitPrice` is
+ *  given, STOP_MARKET otherwise). SELL: limitPrice above the price, stopPrice below; BUY: the reverse. */
+export interface PlaceOcoRequest {
+  clientOrderId: string;
+  symbol?: string;
+  side: OrderSide;
+  quantity: string;
+  limitPrice: string;
+  stopPrice: string;
+  stopLimitPrice?: string;
+  maxSlippagePercent?: string;
+}
+
+export interface PlaceOcoResponse {
+  ocoGroupId: string;
+  /** [limit leg, stop leg] */
+  orders: DemoOrder[];
+  replayed: boolean;
+  balances: DemoBalance[];
 }
 
 export interface PlaceOrderResponse {
@@ -547,6 +592,9 @@ export interface PriceAlertView {
   currency: string;
   condition: AlertCondition;
   targetPrice: string;
+  /** Phase 11: a «change by N %» alert — the percent and the price it was counted from (else null). */
+  changePercent: string | null;
+  basePrice: string | null;
   enabled: boolean;
   /** waiting = armed; triggered = fired, re-arms when the price moves 0.5% back. */
   status: 'waiting' | 'triggered';
@@ -565,7 +613,10 @@ export interface CreateAlertRequest {
   image?: string | null;
   currency?: string;
   condition: AlertCondition;
-  targetPrice: string;
+  /** Either targetPrice, or changePercent (Phase 11): the server takes the current price and sets the
+   *  target N % above (condition "above") or below ("below") it. */
+  targetPrice?: string;
+  changePercent?: string;
 }
 
 export interface UpdateAlertRequest {
@@ -793,4 +844,158 @@ export interface MarketTrades {
   priceBasis: 'exchange';
   fetchedAt: number;
   stale: boolean;
+}
+
+// ---------------------------------------------------------------- Phase 11: performance and journal
+
+/** One fill of a DEMO order, as the ledger recorded it. realizedPnl: the result of a SALE (average cost, fees included). */
+export interface TradeEvent {
+  orderId: string;
+  symbol: string;
+  asset: string;
+  side: OrderSide;
+  quantity: string;
+  /** Average VeltriX price of this fill. */
+  price: string;
+  notional: string;
+  fee: string;
+  realizedPnl: string | null;
+  at: number;
+}
+
+export interface PerformanceSummary {
+  /** Orders that had at least one fill. */
+  orders: number;
+  buys: number;
+  sells: number;
+  /** Traded value in the quote asset (buys + sells). */
+  volume: string;
+  fees: string;
+  realizedPnl: string;
+  /** Sales that realized more than 0 / less than 0. */
+  wins: number;
+  losses: number;
+  winRatePercent: string | null;
+  averageWin: string | null;
+  averageLoss: string | null;
+  profitFactor: string | null;
+  bestTrade: string | null;
+  worstTrade: string | null;
+}
+
+export interface PairPerformance extends PerformanceSummary {
+  symbol: string;
+  bought: string;
+  sold: string;
+}
+
+/** Money put into the DEMO account (DEMO money never leaves it). */
+export interface FundingEntry {
+  kind: 'INITIAL_DEPOSIT' | 'RESET';
+  asset: string;
+  amount: string;
+  at: number;
+}
+
+/** GET /v1/portfolio/performance — computed from the server ledger only. */
+export interface TradingPerformance {
+  mode: DemoMode;
+  totals: PerformanceSummary & { unrealizedPnl: string | null; totalPnl: string | null };
+  pairs: PairPerformance[];
+  /** Fees per UTC day for the last `days` days (days without fees are omitted). */
+  feesByDay: Array<{ day: string; amount: string }>;
+  funding: FundingEntry[];
+  payoutsSupported: false;
+  /** The latest 50 fills, newest first. */
+  recentTrades: TradeEvent[];
+  generatedAt: number;
+}
+
+/** A DEMO order with a fill, plus the trader's own notes. */
+export interface JournalEntry {
+  orderId: string;
+  symbol: string;
+  side: OrderSide;
+  type: OrderType;
+  status: OrderStatus;
+  filledQuantity: string;
+  averagePrice: string | null;
+  notional: string;
+  fee: string;
+  /** Sum of the realized results of this order's sales; null for buys. */
+  realizedPnl: string | null;
+  createdAt: number;
+  note: string | null;
+  tags: string[];
+  entryReason: string | null;
+  exitReason: string | null;
+  /** When the notes were last changed; null = no notes yet. */
+  journalUpdatedAt: number | null;
+}
+
+/** PUT /v1/journal/{orderId}: omitted fields keep their value, null clears. */
+export interface JournalUpdateRequest {
+  note?: string | null;
+  tags?: string[];
+  entryReason?: string | null;
+  exitReason?: string | null;
+}
+
+export interface JournalTagStats extends PerformanceSummary {
+  tag: string;
+}
+
+/** GET /v1/journal/stats */
+export interface JournalStats {
+  byTag: JournalTagStats[];
+  byPair: PairPerformance[];
+  /** Orders with a fill / of them with notes. */
+  entries: number;
+  annotated: number;
+}
+
+// ---------------------------------------------------------------- Phase 11: market intelligence
+
+export interface MarketAnomaly {
+  kind: 'price_move' | 'volume_spike';
+  direction: 'up' | 'down' | null;
+  /** z-score of the move, or volume ÷ median volume. */
+  value: string;
+  text: string;
+}
+
+/** Figures of one VeltriX pair from Bybit data (raw exchange prices, no VeltriX spread); null = no data. */
+export interface PairIntelligence {
+  symbol: string;
+  lastPrice: string | null;
+  changePercent24h: string | null;
+  high24h: string | null;
+  low24h: string | null;
+  volume24h: string | null;
+  turnover24h: string | null;
+  /** Daily volatility (σ of hourly log returns × √24), %, over 24 h / 7 d. */
+  volatility24hPercent: string | null;
+  volatility7dPercent: string | null;
+  /** Where the last price is in the 24 h range, 0–100 %. */
+  rangePosition24hPercent: string | null;
+  move1hPercent: string | null;
+  /** The last closed hour's return in σ of the previous hours. */
+  moveZScore: string | null;
+  /** The last closed hour's volume ÷ median of the 24 before it. */
+  volumeRatio: string | null;
+  anomalies: MarketAnomaly[];
+  /** Closed 1 h candles used. */
+  candles: number;
+  tickerFetchedAt: number | null;
+  candlesFetchedAt: number | null;
+  /** true when any part is the last good copy after a failed refresh. */
+  stale: boolean;
+}
+
+/** GET /v1/market/intelligence */
+export interface MarketIntelligence {
+  source: 'bybit' | 'simulated';
+  priceBasis: 'exchange';
+  pairs: PairIntelligence[];
+  generatedAt: number;
 }

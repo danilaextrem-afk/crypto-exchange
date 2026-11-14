@@ -11,7 +11,7 @@ import { Chip, Pill, Segmented } from '../ui/kit';
 import { tapHaptic } from '../ui/motion';
 import { setMarketFocus } from '../ai/marketFocus';
 import type { CandleBox, ChartView } from './candleModel';
-import { boxAtX, candleChangePercent, candleTime, clampView, DEFAULT_VIEW, INDICATORS, indicatorSegments, intervalLabel, layoutCandles, movingAverage, panView, PRICE_SHARE, priceDigits, rangeChangePercent, zoomView } from './candleModel';
+import { bollingerBands, rsiSegments, rsiSeries, boxAtX, candleChangePercent, candleTime, clampView, DEFAULT_VIEW, INDICATORS, indicatorSegments, intervalLabel, layoutCandles, movingAverage, panView, PRICE_SHARE, priceDigits, rangeChangePercent, zoomView } from './candleModel';
 import { formatAge, formatDecimal } from './format';
 import { useNow, useRemote } from './hooks';
 
@@ -65,9 +65,12 @@ export interface OrderLine {
   readonly side: 'BUY' | 'SELL';
 }
 
-export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, terminal = false, toolColumn = false }: { symbol: string; orderLines?: readonly OrderLine[]; height?: number; /** Desktop terminal: intervals and indicators in a toolbar above the chart. */ terminal?: boolean; /** Phone (design v3): round tools in a column over the left edge of the chart. */ toolColumn?: boolean }) {
+const RSI_HEIGHT = 72;
+const BB_COLOR = 'rgba(210, 245, 160, 0.55)';
+
+export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, terminal = false, toolColumn = false, onFullscreen, onClose }: { symbol: string; orderLines?: readonly OrderLine[]; height?: number; /** Desktop terminal: intervals and indicators in a toolbar above the chart. */ terminal?: boolean; /** Phone (design v3): round tools in a column over the left edge of the chart. */ toolColumn?: boolean; /** Phase 11: opens the chart full screen. */ onFullscreen?: () => void; /** Phase 11: this chart IS the full-screen one — a close button instead. */ onClose?: () => void }) {
   const [interval, setPeriod] = useState<CandleInterval>('1h');
-  const [indicatorsOn, setIndicatorsOn] = useState<Record<string, boolean>>({ ma7: true, ma25: true, ema20: false });
+  const [indicatorsOn, setIndicatorsOn] = useState<Record<string, boolean>>({ ma7: true, ma25: true, ema20: false, bb: false, rsi: false });
   const remote = useRemote<MarketCandles>(() => api.candles(symbol, interval), [symbol, interval]);
   const now = useNow();
   const [width, setWidth] = useState(0);
@@ -87,10 +90,19 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, te
   const layout = useMemo(() => (data === null ? null : layoutCandles(data.candles, plotWidth, height, view)), [data, plotWidth, view, height]);
   // Indicators are computed on the whole series (history before the visible window counts), drawn on the visible part.
   const indicatorValues = useMemo(() => (data === null ? {} : Object.fromEntries(INDICATORS.map((i) => [i.id, movingAverage(data.candles, i.period, i.kind)]))), [data]);
-  const indicatorLines = useMemo(
-    () => (layout === null ? [] : INDICATORS.filter((i) => indicatorsOn[i.id]).map((i) => ({ id: i.id, segments: indicatorSegments(layout, indicatorValues[i.id] ?? [], height * PRICE_SHARE) }))),
-    [layout, indicatorValues, indicatorsOn, height],
-  );
+  // Phase 11: Bollinger bands on the price, RSI in its own pane under the chart.
+  const bands = useMemo(() => (data === null ? null : bollingerBands(data.candles)), [data]);
+  const rsiValues = useMemo(() => (data === null ? [] : rsiSeries(data.candles)), [data]);
+  const indicatorLines = useMemo(() => {
+    if (layout === null) return [];
+    const lines = INDICATORS.filter((i) => indicatorsOn[i.id]).map((i) => ({ id: i.id, color: INDICATOR_COLOR[i.id] ?? colors.textSecondary, segments: indicatorSegments(layout, indicatorValues[i.id] ?? [], height * PRICE_SHARE) }));
+    if (indicatorsOn.bb === true && bands !== null) {
+      lines.push({ id: 'bb-up', color: BB_COLOR, segments: indicatorSegments(layout, bands.upper, height * PRICE_SHARE) });
+      lines.push({ id: 'bb-down', color: BB_COLOR, segments: indicatorSegments(layout, bands.lower, height * PRICE_SHARE) });
+    }
+    return lines;
+  }, [layout, indicatorValues, indicatorsOn, height, bands]);
+  const rsiLine = useMemo(() => (layout === null || indicatorsOn.rsi !== true ? [] : rsiSegments(layout, rsiValues, RSI_HEIGHT)), [layout, rsiValues, indicatorsOn.rsi]);
 
   // Gestures, Bybit-style but interruptible: drag = scroll history, pinch = zoom, hold = crosshair.
   // Handlers read the latest values through a ref, so the responder is created once.
@@ -220,6 +232,8 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, te
           />
         );
       })}
+      <Chip label="BB 20" selected={indicatorsOn.bb === true} dot={BB_COLOR} onPress={() => toggle('bb')} accessibilityLabel={`Полосы Боллинджера 20: ${indicatorsOn.bb ? 'показаны, нажмите чтобы скрыть' : 'скрыты, нажмите чтобы показать'}`} />
+      <Chip label={indicatorsOn.rsi === true && rsiValues[focusIndex] != null ? `RSI 14 ${(rsiValues[focusIndex] as number).toFixed(1)}` : 'RSI 14'} selected={indicatorsOn.rsi === true} dot={colors.accent} onPress={() => toggle('rsi')} accessibilityLabel={`RSI 14: ${indicatorsOn.rsi ? 'показан, нажмите чтобы скрыть' : 'скрыт, нажмите чтобы показать'}`} />
     </View>
   );
   const intervalBar = (
@@ -244,6 +258,8 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, te
           <ToolButton label="−" hint="Отдалить график" onPress={() => zoom(1 / 1.4)} small />
           <ToolButton label="+" hint="Приблизить график" onPress={() => zoom(1.4)} small />
           {scrolledBack ? <ToolButton label="К последним →" hint="Вернуться к последним свечам" onPress={() => setView((v) => ({ ...v, offset: 0 }))} wide small /> : null}
+          {onFullscreen !== undefined ? <ToolButton label="⛶" hint="График на весь экран" onPress={onFullscreen} small /> : null}
+          {onClose !== undefined ? <ToolButton label="✕" hint="Закрыть полноэкранный график" onPress={onClose} small /> : null}
         </View>
       ) : null}
       <View style={styles.readout} accessible accessibilityLabel={summary}>
@@ -307,7 +323,7 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, te
                   <View
                     key={`${line.id}-${i}`}
                     pointerEvents="none"
-                    style={[styles.abs, { left: (seg.x1 + seg.x2) / 2 - length / 2, top: (seg.y1 + seg.y2) / 2 - 0.75, width: length, height: 1.5, backgroundColor: INDICATOR_COLOR[line.id], transform: [{ rotate: `${Math.atan2(dy, dx)}rad` }] }]}
+                    style={[styles.abs, { left: (seg.x1 + seg.x2) / 2 - length / 2, top: (seg.y1 + seg.y2) / 2 - 0.75, width: length, height: 1.5, backgroundColor: line.color, transform: [{ rotate: `${Math.atan2(dy, dx)}rad` }] }]}
                   />
                 );
               }),
@@ -365,12 +381,32 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, te
                 setIndicatorsOn(anyOn ? { ma7: false, ma25: false, ema20: false } : { ma7: true, ma25: true, ema20: false });
               }}
             />
+            <RoundTool icon="multiline-chart" active={indicatorsOn.rsi === true || indicatorsOn.bb === true} hint={indicatorsOn.rsi === true || indicatorsOn.bb === true ? 'Скрыть RSI и полосы Боллинджера' : 'Показать RSI 14 и полосы Боллинджера'} onPress={() => setIndicatorsOn((on) => (on.rsi === true || on.bb === true ? { ...on, rsi: false, bb: false } : { ...on, rsi: true, bb: true }))} />
             <RoundTool icon="add" hint="Приблизить график" onPress={() => zoom(1.4)} />
             <RoundTool icon="remove" hint="Отдалить график" onPress={() => zoom(1 / 1.4)} />
+            {onFullscreen !== undefined ? <RoundTool icon="fullscreen" hint="График на весь экран" onPress={onFullscreen} /> : null}
+            {onClose !== undefined ? <RoundTool icon="close" hint="Закрыть полноэкранный график" onPress={onClose} /> : null}
           </View>
         ) : null}
       </View>
 
+      {indicatorsOn.rsi === true && layout !== null ? (
+        <View style={[styles.rsiPane, { height: RSI_HEIGHT }]} accessible accessibilityLabel={`RSI 14: ${rsiValues[focusIndex] != null ? (rsiValues[focusIndex] as number).toFixed(1) : 'нет данных'}. Выше 70 — зона перекупленности, ниже 30 — перепроданности по классическим порогам.`}>
+          {[70, 50, 30].map((level) => (
+            <View key={level} pointerEvents="none" style={[styles.gridRow, { top: RSI_HEIGHT * (1 - level / 100) }]}>
+              <View style={[level === 50 ? styles.gridLine : styles.rsiGuide, { width: plotWidth }]} />
+              <Text style={[styles.axisText, numeric]}>{level}</Text>
+            </View>
+          ))}
+          {rsiLine.map((seg, i) => {
+            const dx = seg.x2 - seg.x1;
+            const dy = seg.y2 - seg.y1;
+            const length = Math.hypot(dx, dy);
+            return <View key={`rsi-${i}`} pointerEvents="none" style={[styles.abs, { left: (seg.x1 + seg.x2) / 2 - length / 2, top: (seg.y1 + seg.y2) / 2 - 0.75, width: length, height: 1.5, backgroundColor: colors.accent, transform: [{ rotate: `${Math.atan2(dy, dx)}rad` }] }]} />;
+          })}
+          <Text style={[typography.micro, styles.rsiLabel]}>RSI 14 {rsiValues[focusIndex] != null ? (rsiValues[focusIndex] as number).toFixed(1) : '—'}</Text>
+        </View>
+      ) : null}
       {terminal ? null : (
         <>
           <View style={styles.footer}>
@@ -441,6 +477,9 @@ const styles = StyleSheet.create({
   gridLine: { height: StyleSheet.hairlineWidth, backgroundColor: GRID },
   axisText: { ...typography.caption, fontSize: 11, lineHeight: 14, color: colors.textTertiary, width: AXIS_WIDTH, paddingLeft: spacing.xs },
   lastLine: { height: 0, borderTopWidth: 1, borderStyle: 'dashed', opacity: 0.7 },
+  rsiPane: { overflow: 'hidden', borderRadius: radius.sm, backgroundColor: colors.backgroundDeep },
+  rsiGuide: { height: 0, borderTopWidth: 1, borderStyle: 'dotted', borderColor: colors.borderStrong },
+  rsiLabel: { position: 'absolute', left: spacing.sm, top: 4, color: colors.accent },
   lastTag: { width: AXIS_WIDTH, paddingHorizontal: spacing.xs, paddingVertical: 1, borderWidth: 1, borderRadius: 4, backgroundColor: colors.surfaceHigh },
   crossTag: { width: AXIS_WIDTH, paddingHorizontal: spacing.xs, paddingVertical: 1, borderRadius: 4, backgroundColor: colors.borderStrong },
   orderLine: { height: 0, borderTopWidth: 1, borderStyle: 'dotted', opacity: 0.9 },

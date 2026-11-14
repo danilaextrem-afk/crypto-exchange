@@ -88,6 +88,7 @@ declare module 'react-native' {
   export const KeyboardAvoidingView: Loose;
   export const Platform: { OS: 'ios' | 'android' | 'web'; select<T>(o: Record<string, T>): T };
   export const Alert: { alert(title: string, message?: string, buttons?: Array<{ text: string; style?: 'cancel' | 'destructive' | 'default'; onPress?: () => void }>): void };
+  export const Share: { share(content: { message: string; title?: string; url?: string }): Promise<{ action: string; activityType?: string | null }>; sharedAction: string; dismissedAction: string };
   export const Linking: { openURL(url: string): Promise<unknown>; openSettings(): Promise<unknown> };
   export const AppState: { currentState: string; addEventListener(event: 'change', fn: (state: string) => void): { remove(): void } };
   export const StatusBar: ((props: any) => any) & { currentHeight?: number };

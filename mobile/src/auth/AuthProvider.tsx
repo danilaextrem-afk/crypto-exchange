@@ -160,5 +160,5 @@ export function useAuth(): AuthContextValue {
 /** Settings of the signed-in user (defaults while signed out). */
 export function useSettings(): UserSettings {
   const { state } = useAuth();
-  return state.status === 'signedIn' ? state.settings : { hideBalances: false, confirmOrders: true, notifyOrderFills: true, deviceNotifications: true };
+  return state.status === 'signedIn' ? state.settings : { hideBalances: false, confirmOrders: true, notifyOrderFills: true, deviceNotifications: true, notifyMarketMoves: false };
 }

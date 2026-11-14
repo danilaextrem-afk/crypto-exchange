@@ -20,6 +20,8 @@ import type { Database } from '../db/database.ts';
 import type { ExecutionContext, QuoteFailure } from '../spread-engine/quote-service.ts';
 import type { SpreadEngine } from '../spread-engine/spread-engine.ts';
 import { applyFillToPosition, planExecution } from './execution.ts';
+import { TYPE_LABEL, isConditional, slippageBound, triggerFor, triggerHit, waitingForTrigger, watchedPrice } from './conditional.ts';
+import type { Conditional, Trigger } from './conditional.ts';
 import type { PositionState } from './execution.ts';
 
 /** What the ledger needs from a tradable pair. Implemented by market-hub PairRuntime. */
@@ -45,8 +47,48 @@ export interface PlaceOrderInput {
   readonly maxSlippagePercent: Decimal | null;
   /** Phase 5. Omitted = MARKET (clients written before limit orders). */
   readonly type?: OrderType;
-  /** Required for LIMIT. */
+  /** Required for LIMIT and STOP_LIMIT. */
   readonly limitPrice?: Decimal | null;
+  /** Required for STOP_MARKET, STOP_LIMIT and TAKE_PROFIT (Phase 11). */
+  readonly stopPrice?: Decimal | null;
+}
+
+/** OCO (Phase 11): a LIMIT leg and a stop leg sharing one reservation. */
+export interface PlaceOcoInput {
+  readonly clientOrderId: string;
+  readonly symbol: string | null;
+  readonly side: OrderSide;
+  readonly quantity: Decimal;
+  readonly maxSlippagePercent: Decimal | null;
+  readonly limitPrice: Decimal;
+  readonly stopPrice: Decimal;
+  /** Given → the stop leg is STOP_LIMIT at this price; omitted → STOP_MARKET. */
+  readonly stopLimitPrice: Decimal | null;
+}
+
+export interface PlaceOcoOutcome {
+  readonly ocoGroupId: string;
+  readonly orders: DemoOrder[];
+  readonly replayed: boolean;
+  readonly balances: DemoBalance[];
+}
+
+interface RestingSpec {
+  readonly clientOrderId: string;
+  readonly fingerprint: string;
+  readonly side: OrderSide;
+  readonly type: OrderType;
+  readonly quantity: Decimal;
+  readonly limitPrice: Decimal;
+  readonly stopPrice: Decimal | null;
+  readonly trigger: Trigger | null;
+  readonly ocoGroupId: string | null;
+  /** Price the reservation is computed at (BUY); defaults to limitPrice. */
+  readonly reservePrice?: Decimal;
+  /** false → this leg holds no reservation (the second OCO leg). */
+  readonly reserve?: boolean;
+  /** STOP_MARKET / TAKE_PROFIT: the slippage bound the limit was computed with. */
+  readonly slippage?: Decimal;
 }
 
 export interface PlaceOrderOutcome {
@@ -58,6 +100,8 @@ export interface PlaceOrderOutcome {
 export interface LedgerEvents {
   /** Runs inside the order transaction; throwing aborts the whole order. */
   onOrderExecuted?(userId: string, order: DemoOrder): void;
+  /** A conditional order reached its stop (Phase 11); runs inside the transaction. */
+  onOrderTriggered?(userId: string, order: DemoOrder): void;
 }
 
 export interface PositionRow extends PositionState {
@@ -142,9 +186,224 @@ export class DemoLedger {
       .map((r) => ({ asset: r.asset, quantity: D(r.quantity), costBasis: D(r.cost_basis), realizedPnl: D(r.realized_pnl) }));
   }
 
-  /** Market or limit order (Phase 5). */
+  /** Market or limit order (Phase 5); conditional orders (Phase 11). */
   placeOrder(userId: string, input: PlaceOrderInput): PlaceOrderOutcome {
-    return (input.type ?? 'MARKET') === 'LIMIT' ? this.placeLimitOrder(userId, input) : this.placeMarketOrder(userId, input);
+    const type = input.type ?? 'MARKET';
+    const outcome = type === 'LIMIT' ? this.placeLimitOrder(userId, input) : isConditional(type) ? this.placeConditionalOrder(userId, input, type) : this.placeMarketOrder(userId, input);
+    // One shape for every order (the Phase 11 fields too), the same as a replay returns.
+    return { ...outcome, order: normalizeOrder(outcome.order) };
+  }
+
+  private pairOf(symbol: string | null): PairExecution {
+    const { pairs } = this.options;
+    const pair = symbol === null ? pairs.defaultPair : pairs.get(symbol);
+    if (pair === undefined) throw new AppError(ErrorCodes.UNKNOWN_SYMBOL, `Unknown symbol. Available: ${pairs.symbols().join(', ')}`, 400, { symbols: pairs.symbols() });
+    return pair;
+  }
+
+  private checkPrice(field: string, price: Decimal, pair: PairExecution, reference: Decimal): void {
+    const { config } = this.options;
+    if (!price.isPositive()) throw new AppError(ErrorCodes.INVALID_PRICE, `${field} must be positive`, 400, { field });
+    if (!price.isMultipleOf(pair.rules.tickSize)) throw new AppError(ErrorCodes.INVALID_PRICE, `${field} must be a multiple of ${pair.rules.tickSize.toString()}`, 400, { field, tickSize: pair.rules.tickSize.toString() });
+    const band = config.limitPriceBandPercent.percentOf(reference);
+    if (price.gt(reference.add(band)) || price.lt(reference.sub(band))) {
+      throw new AppError(ErrorCodes.INVALID_PRICE, `${field} must be within ${config.limitPriceBandPercent.toString()}% of the current price`, 400, { field, min: reference.sub(band).toString(), max: reference.add(band).toString() });
+    }
+  }
+
+  private liveContext(pair: PairExecution) {
+    const context = pair.getExecutionContext();
+    if (!context.ok) throw new AppError(ErrorCodes.MARKET_DATA_UNAVAILABLE, 'Market data is not available right now; order not accepted', 503, { reason: context.reason, symbol: pair.config.symbol });
+    return context;
+  }
+
+  /** Replay of a known clientOrderId, or null. Must run inside the transaction. */
+  private replay(userId: string, clientOrderId: string, fingerprint: string): DemoOrder | null {
+    const known = this.options.db.get<{ fingerprint: string; payload: string }>('SELECT fingerprint, payload FROM demo_orders WHERE user_id = ? AND client_order_id = ?', userId, clientOrderId);
+    if (known === undefined) return null;
+    if (known.fingerprint !== fingerprint) throw new AppError(ErrorCodes.IDEMPOTENCY_CONFLICT, 'clientOrderId was already used with different parameters', 409, { clientOrderId });
+    return normalizeOrder(JSON.parse(known.payload) as DemoOrder);
+  }
+
+  private checkOpenSlots(userId: string, needed: number): void {
+    const { db, config } = this.options;
+    const openCount = Number(db.get<{ n: number }>('SELECT COUNT(*) AS n FROM demo_orders WHERE user_id = ? AND is_open = 1', userId)?.n ?? 0);
+    if (openCount + needed > config.maxOpenOrders) {
+      throw new AppError(ErrorCodes.LIMIT_REACHED, `At most ${config.maxOpenOrders} open orders; cancel one first`, 409, { maxOpenOrders: config.maxOpenOrders });
+    }
+  }
+
+  /**
+   * Inserts a resting order (Phase 11 conditional orders and OCO legs): checks the notional bounds and
+   * the free balance, reserves the funds (unless `reserve: false`) and stores the order. A failed check
+   * stores a REJECTED order and changes no balance. Must run inside the transaction.
+   */
+  private insertResting(userId: string, pair: PairExecution, context: Extract<ReturnType<PairExecution['getExecutionContext']>, { ok: true }>, spec: RestingSpec, now: number): DemoOrder {
+    const { db, config, quoteAsset } = this.options;
+    const precision = config.quotePrecision;
+    const buy = spec.side === 'BUY';
+    const baseAsset = pair.config.baseAsset;
+    const notional = spec.quantity.mul(spec.reservePrice ?? spec.limitPrice).roundToScale(precision, 'ceil');
+    const reserveAmount = buy ? notional.add(notional.percentOf(config.feePercent).roundToScale(precision, 'ceil')) : spec.quantity;
+    const lockedAsset = buy ? quoteAsset : baseAsset;
+    const free = this.balances(userId).get(lockedAsset) ?? Decimal.ZERO;
+    const holds = spec.reserve !== false;
+    let reject: RejectReason | null = null;
+    const atLimit = spec.quantity.mul(spec.limitPrice);
+    if (atLimit.lt(config.minNotional)) reject = 'BELOW_MIN_NOTIONAL';
+    else if (atLimit.gt(config.maxNotional)) reject = 'ABOVE_MAX_NOTIONAL';
+    else if (holds && free.lt(reserveAmount)) reject = 'INSUFFICIENT_FUNDS';
+    const orderId = `demo_ord_${this.newId()}`;
+    const conditional = isConditional(spec.type);
+    const order: DemoOrder = {
+      orderId,
+      clientOrderId: spec.clientOrderId,
+      mode: 'DEMO',
+      symbol: pair.config.symbol,
+      baseAsset,
+      quoteAsset,
+      side: spec.side,
+      type: spec.type,
+      limitPrice: spec.limitPrice.toString(),
+      stopPrice: spec.stopPrice?.toString() ?? null,
+      trigger: spec.trigger,
+      triggered: !conditional,
+      triggeredAt: null,
+      ocoGroupId: spec.ocoGroupId,
+      open: reject === null,
+      lockedAmount: reject === null && holds ? reserveAmount.toString() : '0',
+      lockedAsset,
+      updatedAt: now,
+      status: reject === null ? 'NEW' : 'REJECTED',
+      rejectReason: reject,
+      requestedQuantity: spec.quantity.toString(),
+      filledQuantity: '0',
+      remainingQuantity: spec.quantity.toString(),
+      averagePrice: null,
+      notional: '0',
+      fee: '0',
+      feeAsset: quoteAsset,
+      spreadCost: '0',
+      marketNotional: '0',
+      baseDelta: '0',
+      quoteDelta: '0',
+      maxSlippagePercent: spec.slippage?.toString() ?? '0',
+      executedQuote: { bid: context.quote.bid.toString(), ask: context.quote.ask.toString(), rawBid: context.quote.rawBid.toString(), rawAsk: context.quote.rawAsk.toString(), updateId: context.quote.updateId },
+      note: reject !== null ? 'DEMO order rejected; no balances were changed.' : conditional ? `DEMO ${TYPE_LABEL[spec.type]} заявка ждёт цену срабатывания ${spec.stopPrice?.toString() ?? ''}.` : null,
+      fills: [],
+      createdAt: now,
+    };
+    if (reject === null && holds) {
+      this.setBalance(userId, lockedAsset, free.sub(reserveAmount));
+      this.setLocked(userId, lockedAsset, this.lockedOf(userId, lockedAsset).add(reserveAmount));
+      this.ledgerEntry(userId, 'ORDER_LOCK', lockedAsset, reserveAmount.neg(), free.sub(reserveAmount), orderId, now);
+    }
+    db.run(
+      `INSERT INTO demo_orders (order_id, user_id, client_order_id, fingerprint, symbol, side, status, payload, created_at, order_type, is_open, locked)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      orderId,
+      userId,
+      spec.clientOrderId,
+      spec.fingerprint,
+      order.symbol,
+      spec.side,
+      order.status,
+      JSON.stringify(order),
+      now,
+      spec.type,
+      order.open ? 1 : 0,
+      order.lockedAmount,
+    );
+    return order;
+  }
+
+  /** STOP_MARKET (Stop Loss), STOP_LIMIT, TAKE_PROFIT: stored and reserved now, executed on the trigger. */
+  placeConditionalOrder(userId: string, input: PlaceOrderInput, type: Conditional): PlaceOrderOutcome {
+    const { db, config, clock } = this.options;
+    this.ensureAccount(userId);
+    const pair = this.pairOf(input.symbol);
+    const stop = input.stopPrice ?? null;
+    if (stop === null) throw new AppError(ErrorCodes.INVALID_PRICE, `stopPrice is required for ${type} orders`, 400);
+    if (type === 'STOP_LIMIT' && (input.limitPrice ?? null) === null) throw new AppError(ErrorCodes.INVALID_PRICE, 'limitPrice is required for STOP_LIMIT orders', 400);
+    if (type !== 'STOP_LIMIT' && input.limitPrice !== undefined && input.limitPrice !== null) throw new AppError(ErrorCodes.INVALID_REQUEST, `limitPrice is not used by ${type} orders`, 400);
+    if (type === 'STOP_LIMIT' && input.maxSlippagePercent !== null) throw new AppError(ErrorCodes.INVALID_REQUEST, 'maxSlippagePercent is not used by STOP_LIMIT orders: the limit price is the bound', 400);
+    const slippage = input.maxSlippagePercent ?? config.defaultMaxSlippagePercent;
+    if (!slippage.isPositive() || slippage.gt(config.maxSlippagePercentLimit)) {
+      throw new AppError(ErrorCodes.INVALID_REQUEST, `maxSlippagePercent must be above 0 and at most ${config.maxSlippagePercentLimit.toString()}`, 400);
+    }
+    const fingerprint = `${pair.config.symbol}|${input.side}|${input.quantity.toString()}|${type}|${stop.toString()}|${input.limitPrice?.toString() ?? ''}|${type === 'STOP_LIMIT' ? '' : slippage.toString()}`;
+    return db.transaction(() => {
+      const known = this.replay(userId, input.clientOrderId, fingerprint);
+      if (known !== null) return { order: known, replayed: true, balances: this.balanceViews(userId) };
+      this.validateQuantity(input.quantity, pair.rules);
+      const context = this.liveContext(pair);
+      const current = watchedPrice(input.side, context.quote);
+      this.checkPrice('stopPrice', stop, pair, current);
+      const trigger = triggerFor(type, input.side, stop, current);
+      const limit = type === 'STOP_LIMIT' ? (input.limitPrice as Decimal) : slippageBound(input.side, stop, slippage, pair.rules.tickSize);
+      if (type === 'STOP_LIMIT') this.checkPrice('limitPrice', limit, pair, stop);
+      this.checkOpenSlots(userId, 1);
+      const order = this.insertResting(userId, pair, context, { clientOrderId: input.clientOrderId, fingerprint, side: input.side, type, quantity: input.quantity, limitPrice: limit, stopPrice: stop, trigger, ocoGroupId: null, ...(type === 'STOP_LIMIT' ? {} : { slippage }) }, clock.now());
+      return { order, replayed: false, balances: this.balanceViews(userId) };
+    });
+  }
+
+  /**
+   * OCO: SELL — take profit at limitPrice (above the price) or stop at stopPrice (below); BUY — the
+   * reverse. One reservation for both legs (held by the LIMIT leg; it moves to the stop leg when that
+   * triggers). The first leg that fills or triggers cancels the other; cancelling one cancels both.
+   */
+  placeOcoOrder(userId: string, input: PlaceOcoInput): PlaceOcoOutcome {
+    const { db, config, clock } = this.options;
+    this.ensureAccount(userId);
+    const pair = this.pairOf(input.symbol);
+    const slippage = input.maxSlippagePercent ?? config.defaultMaxSlippagePercent;
+    if (input.stopLimitPrice !== null && input.maxSlippagePercent !== null) throw new AppError(ErrorCodes.INVALID_REQUEST, 'maxSlippagePercent is not used when stopLimitPrice is given', 400);
+    if (!slippage.isPositive() || slippage.gt(config.maxSlippagePercentLimit)) {
+      throw new AppError(ErrorCodes.INVALID_REQUEST, `maxSlippagePercent must be above 0 and at most ${config.maxSlippagePercentLimit.toString()}`, 400);
+    }
+    const stopType: Conditional = input.stopLimitPrice === null ? 'STOP_MARKET' : 'STOP_LIMIT';
+    const fingerprint = `${pair.config.symbol}|${input.side}|${input.quantity.toString()}|OCO|${input.limitPrice.toString()}|${input.stopPrice.toString()}|${input.stopLimitPrice?.toString() ?? ''}|${stopType === 'STOP_MARKET' ? slippage.toString() : ''}`;
+    const legs = (groupId: string) => db.all<{ payload: string }>('SELECT payload FROM demo_orders WHERE user_id = ? AND client_order_id IN (?, ?) ORDER BY seq', userId, `${input.clientOrderId}`, `${input.clientOrderId}-stop`).map((r) => normalizeOrder(JSON.parse(r.payload) as DemoOrder)).filter((o) => o.ocoGroupId === groupId || groupId === '');
+    return db.transaction(() => {
+      const known = this.replay(userId, input.clientOrderId, fingerprint);
+      if (known !== null) {
+        const both = legs('');
+        return { ocoGroupId: known.ocoGroupId ?? '', orders: both, replayed: true, balances: this.balanceViews(userId) };
+      }
+      if (input.clientOrderId.length > 59) throw new AppError(ErrorCodes.INVALID_REQUEST, 'clientOrderId of an OCO must be at most 59 characters (the stop leg adds "-stop")', 400);
+      this.validateQuantity(input.quantity, pair.rules);
+      const context = this.liveContext(pair);
+      const current = watchedPrice(input.side, context.quote);
+      this.checkPrice('limitPrice', input.limitPrice, pair, current);
+      this.checkPrice('stopPrice', input.stopPrice, pair, current);
+      const sell = input.side === 'SELL';
+      // SELL: profit above, stop below. BUY: buy cheaper below, or stop above (breakout).
+      if (sell ? !(input.limitPrice.gt(current) && input.stopPrice.lt(current)) : !(input.limitPrice.lt(current) && input.stopPrice.gt(current))) {
+        throw new AppError(ErrorCodes.INVALID_PRICE, sell ? `OCO SELL needs limitPrice above and stopPrice below the current price ${current.toString()}` : `OCO BUY needs limitPrice below and stopPrice above the current price ${current.toString()}`, 400, { current: current.toString() });
+      }
+      const stopLimit = input.stopLimitPrice ?? slippageBound(input.side, input.stopPrice, slippage, pair.rules.tickSize);
+      if (input.stopLimitPrice !== null) this.checkPrice('stopLimitPrice', stopLimit, pair, input.stopPrice);
+      this.checkOpenSlots(userId, 2);
+      const groupId = `demo_oco_${this.newId()}`;
+      const now = clock.now();
+      // The reservation covers the more expensive leg (BUY: the stop side; SELL: the same base amount).
+      const reservePrice = sell || input.limitPrice.gt(stopLimit) ? input.limitPrice : stopLimit;
+      const limitLeg = this.insertResting(userId, pair, context, { clientOrderId: input.clientOrderId, fingerprint, side: input.side, type: 'LIMIT', quantity: input.quantity, limitPrice: input.limitPrice, stopPrice: null, trigger: null, ocoGroupId: groupId, reservePrice }, now);
+      if (limitLeg.status === 'REJECTED') {
+        return { ocoGroupId: groupId, orders: [limitLeg], replayed: false, balances: this.balanceViews(userId) };
+      }
+      const trigger = sell ? 'DOWN' : 'UP';
+      const stopLeg = this.insertResting(userId, pair, context, { clientOrderId: `${input.clientOrderId}-stop`, fingerprint: `${fingerprint}|stop`, side: input.side, type: stopType, quantity: input.quantity, limitPrice: stopLimit, stopPrice: input.stopPrice, trigger, ocoGroupId: groupId, reserve: false, ...(stopType === 'STOP_MARKET' ? { slippage } : {}) }, now);
+      if (stopLeg.status === 'REJECTED') {
+        // Never leave half an OCO: without its stop the limit leg is cancelled and the funds return.
+        this.releaseLock(userId, limitLeg, now);
+        const cancelled: DemoOrder = { ...limitLeg, status: 'CANCELLED', open: false, lockedAmount: '0', note: `DEMO OCO cancelled: the stop leg was rejected (${stopLeg.rejectReason ?? ''}).` };
+        this.saveOrder(userId, cancelled);
+        return { ocoGroupId: groupId, orders: [cancelled, stopLeg], replayed: false, balances: this.balanceViews(userId) };
+      }
+      return { ocoGroupId: groupId, orders: [limitLeg, stopLeg], replayed: false, balances: this.balanceViews(userId) };
+    });
   }
 
   placeMarketOrder(userId: string, input: PlaceOrderInput): PlaceOrderOutcome {
@@ -248,6 +507,11 @@ export class DemoLedger {
         side: input.side,
         type: 'MARKET',
         limitPrice: null,
+        stopPrice: null,
+        trigger: null,
+        triggered: true,
+        triggeredAt: null,
+        ocoGroupId: null,
         open: false,
         lockedAmount: '0',
         lockedAsset: input.side === 'BUY' ? quoteAsset : baseAsset,
@@ -458,6 +722,11 @@ export class DemoLedger {
         side: input.side,
         type: 'LIMIT',
         limitPrice: price.toString(),
+        stopPrice: null,
+        trigger: null,
+        triggered: true,
+        triggeredAt: null,
+        ocoGroupId: null,
         open: reject === null,
         lockedAmount: reject === null ? reserve.toString() : '0',
         lockedAsset,
@@ -529,6 +798,8 @@ export class DemoLedger {
         note: Decimal.parse(order.filledQuantity).isPositive() ? 'DEMO limit order cancelled after a partial fill; the reserved rest was returned.' : 'DEMO limit order cancelled; the reserved funds were returned.',
       };
       this.saveOrder(userId, cancelled);
+      // OCO: cancelling one leg cancels the other (its reservation, if it holds it, comes back too).
+      if (order.ocoGroupId) this.cancelSiblings(userId, order, now, 'DEMO OCO: the other leg was cancelled, so this one was cancelled too.');
       return { order: cancelled, balances: this.balanceViews(userId) };
     });
   }
@@ -536,7 +807,8 @@ export class DemoLedger {
   /** Open limit orders of one account, oldest first. */
   openOrders(userId: string, symbol: string | null): DemoOrder[] {
     const rows = this.options.db.all<{ payload: string }>(
-      `SELECT payload FROM demo_orders WHERE user_id = ? AND is_open = 1 ${symbol === null ? '' : 'AND symbol = ?'} ORDER BY seq ASC`,
+      // INDEXED BY: without it SQLite may walk the open orders of every user of the pair (demo_orders_open).
+      `SELECT payload FROM demo_orders INDEXED BY demo_orders_user_open WHERE user_id = ? AND is_open = 1 ${symbol === null ? '' : 'AND symbol = ?'} ORDER BY seq ASC`,
       ...(symbol === null ? [userId] : [userId, symbol]),
     );
     return rows.map((r) => normalizeOrder(JSON.parse(r.payload) as DemoOrder));
@@ -563,14 +835,23 @@ export class DemoLedger {
       );
       for (const candidate of candidates) {
         const order = normalizeOrder(JSON.parse(candidate.payload) as DemoOrder);
+        const watched = watchedPrice(order.side, context.quote);
+        // Phase 11: a conditional order first waits for its stop; only then its limit matters.
+        const fires = waitingForTrigger(order) && triggerHit(order.trigger ?? 'UP', Decimal.parse(order.stopPrice ?? '0'), watched);
+        if (waitingForTrigger(order) && !fires) continue;
         const limit = Decimal.parse(order.limitPrice ?? '0');
         const marketable = order.side === 'BUY' ? context.quote.ask.lte(limit) : context.quote.bid.gte(limit);
-        if (!marketable) continue;
+        if (!marketable && !fires) continue;
         try {
           const filled = db.transaction(() => {
             const fresh = db.get<{ payload: string; is_open: number }>('SELECT payload, is_open FROM demo_orders WHERE order_id = ?', candidate.order_id);
             if (fresh === undefined || Number(fresh.is_open) !== 1) return null;
-            return this.fillOpenOrder(candidate.user_id, normalizeOrder(JSON.parse(fresh.payload) as DemoOrder), pair, context, clock.now());
+            let current = normalizeOrder(JSON.parse(fresh.payload) as DemoOrder);
+            if (waitingForTrigger(current)) {
+              current = this.triggerOrder(candidate.user_id, current, watched, clock.now());
+              this.events.onOrderTriggered?.(candidate.user_id, current);
+            }
+            return this.fillOpenOrder(candidate.user_id, current, pair, context, clock.now()) ?? (fires ? current : null);
           });
           if (filled !== null) touched += 1;
         } catch (error) {
@@ -692,7 +973,49 @@ export class DemoLedger {
       next = { ...next, lockedAmount: '0' };
     }
     this.saveOrder(userId, next);
+    // OCO: the first fill of one leg cancels the other leg.
+    if (next.ocoGroupId) this.cancelSiblings(userId, next, now, 'DEMO OCO: the other leg was executed, so this one was cancelled.');
     this.events.onOrderExecuted?.(userId, next);
+    return next;
+  }
+
+  /** Open orders of the same OCO group except `order` (inside a transaction). */
+  private siblings(userId: string, order: DemoOrder): DemoOrder[] {
+    if (!order.ocoGroupId) return [];
+    return this.options.db
+      .all<{ payload: string }>('SELECT payload FROM demo_orders WHERE user_id = ? AND is_open = 1 AND order_id <> ?', userId, order.orderId)
+      .map((r) => normalizeOrder(JSON.parse(r.payload) as DemoOrder))
+      .filter((o) => o.ocoGroupId === order.ocoGroupId);
+  }
+
+  /** Cancels the other open legs of an OCO and returns what they reserve (inside a transaction). */
+  private cancelSiblings(userId: string, order: DemoOrder, now: number, note: string): void {
+    for (const other of this.siblings(userId, order)) {
+      this.releaseLock(userId, other, now);
+      this.saveOrder(userId, { ...other, status: 'CANCELLED', open: false, lockedAmount: '0', updatedAt: now, note });
+    }
+  }
+
+  /**
+   * A conditional order reached its stop (inside a transaction): it becomes executable at its limit. An
+   * OCO stop leg takes over the reservation of the limit leg, which is cancelled.
+   */
+  private triggerOrder(userId: string, order: DemoOrder, price: Decimal, now: number): DemoOrder {
+    let locked = Decimal.parse(order.lockedAmount);
+    for (const other of this.siblings(userId, order)) {
+      // The reservation moves; the reserved total of the account does not change, so no ledger entry.
+      locked = locked.add(Decimal.parse(other.lockedAmount));
+      this.saveOrder(userId, { ...other, status: 'CANCELLED', open: false, lockedAmount: '0', updatedAt: now, note: 'DEMO OCO: the stop leg triggered, so this leg was cancelled.' });
+    }
+    const next: DemoOrder = {
+      ...order,
+      triggered: true,
+      triggeredAt: now,
+      lockedAmount: locked.toString(),
+      updatedAt: now,
+      note: `DEMO ${TYPE_LABEL[order.type]} заявка сработала: цена ${price.toString()} достигла ${order.stopPrice ?? ''}.`,
+    };
+    this.saveOrder(userId, next);
     return next;
   }
 
@@ -845,5 +1168,10 @@ export function normalizeOrder(order: DemoOrder): DemoOrder {
     lockedAmount: order.lockedAmount ?? '0',
     lockedAsset: order.lockedAsset ?? (order.side === 'BUY' ? order.quoteAsset : order.baseAsset),
     updatedAt: order.updatedAt ?? order.createdAt,
+    stopPrice: order.stopPrice ?? null,
+    trigger: order.trigger ?? null,
+    triggered: order.triggered ?? true,
+    triggeredAt: order.triggeredAt ?? null,
+    ocoGroupId: order.ocoGroupId ?? null,
   };
 }

@@ -21,6 +21,8 @@ export interface ProfileNavigation {
   openAssistant(): void;
   openSupport(): void;
   openHistory(): void;
+  openAnalytics(): void;
+  openJournal(): void;
   openAlerts(): void;
 }
 
@@ -103,6 +105,10 @@ export function ProfileScreen({ nav }: { nav: ProfileNavigation }) {
           <Divider />
           <ListRow icon="receipt" title="История операций" subtitle="Заявки и движения средств" onPress={nav.openHistory} />
           <Divider />
+          <ListRow icon="insights" title="Аналитика" subtitle="Результат, прибыльные сделки, комиссии, пары" onPress={nav.openAnalytics} />
+          <Divider />
+          <ListRow icon="edit-note" title="Журнал сделок" subtitle="Заметки, теги, причины, экспорт CSV" onPress={nav.openJournal} />
+          <Divider />
           <ListRow icon="notifications-active" title="Ценовые оповещения" subtitle="Проверяются на сервере" onPress={nav.openAlerts} />
           <Divider />
           <ListRow icon="lightbulb-outline" title="AI Assistant" subtitle="Вопросы о рынке и портфеле" onPress={nav.openAssistant} />
@@ -183,6 +189,8 @@ export function SettingsScreen({ onOpenAbout }: { onOpenAbout?: () => void } = {
         <SectionLabel>Уведомления</SectionLabel>
         <Card style={styles.list}>
           <ToggleRow title="Об исполнении заявок" subtitle="Сервер добавит уведомление о каждой сделке" value={settings.notifyOrderFills} onChange={toggle('notifyOrderFills')} />
+          <Divider />
+          <ToggleRow title="О резких движениях рынка" subtitle="Пара VeltriX за час сдвинулась на 3 % и больше или необычно сильно; не чаще раза в 2 часа" value={settings.notifyMarketMoves} onChange={toggle('notifyMarketMoves')} />
           <Divider />
           <ToggleRow title="Системные уведомления" subtitle="Показывать новые уведомления на телефоне, пока приложение открыто" value={settings.deviceNotifications} onChange={toggle('deviceNotifications')} />
         </Card>

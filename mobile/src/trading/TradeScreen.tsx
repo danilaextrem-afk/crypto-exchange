@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { KeyboardAvoidingView, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { KeyboardAvoidingView, Modal, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 
 import { ApiError, describeError, newClientOrderId } from '../api/client';
-import type { DemoAccount, DemoOrder, OrderSide, OrderType, TradingPairView } from '../api/contracts';
+import type { DemoAccount, DemoOrder, OrderSide, TradingPairView } from '../api/contracts';
+import { KIND_HINT, KIND_LABEL, STOP_KINDS, buildRequest, orderTypeLabel, stopRuleHint, checkOcoLimit, checkStop, isStopKind, needsLimit, needsStop, reserveEstimate, slippageBound, triggerText } from './conditionalForm';
+import type { FormKind } from './conditionalForm';
 import { api } from '../api/runtime';
 import { useAuth, useSettings } from '../auth/AuthProvider';
 import { Button, DemoBadge, ErrorState, LoadingState } from '../components';
@@ -12,11 +14,15 @@ import { checkPriceInput, checkQuantityInput, estimateNotional, formatAge, forma
 import { STATUS_LABEL } from './orderLabels';
 import { MarketStatsRow } from './MarketStatsRow';
 import { OpenOrdersCard } from './OpenOrdersCard';
-import { TerminalBook } from './OrderBookScreen';
+import { DepthPanel, TerminalBook } from './OrderBookScreen';
 import { useLayout } from '../ui/layout';
 import { InlineField, Numpad } from '../ui/OrderInputs';
 import { applyKey } from '../ui/numpadModel';
 import { coinForPair } from '../utils/assetLinks';
+import { useFavorites } from '../providers/FavoritesProvider';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { DEFAULT_PANELS, PANELS_KEY, PANEL_LABEL, isDefault, parsePanels, togglePanel } from './terminalPanels';
+import type { TerminalPanels } from './terminalPanels';
 import { feedLabel, useLiveQuote, useNow, useRemote } from './hooks';
 import { CandleChart } from './CandleChart';
 import { tickDirection } from './candleModel';
@@ -83,7 +89,7 @@ export function OrderSummary({ order }: { order: DemoOrder }) {
         </View>
         <Text style={[typography.caption, styles.muted]} numberOfLines={1}>
           {formatDateTime(order.createdAt)}
-          {order.type === 'LIMIT' ? ` · лимит ${formatDecimal(order.limitPrice, 2)}` : ''}
+          {order.type === 'LIMIT' && !order.ocoGroupId ? ` · лимит ${formatDecimal(order.limitPrice, 2)}` : order.type !== 'MARKET' ? ` · ${orderTypeLabel(order)}` : ''}
         </Text>
       </View>
       <View style={styles.orderRight}>
@@ -111,12 +117,24 @@ interface Props {
 const NO_PAIRS: readonly TradingPairView[] = [];
 
 /** DEMO trading on live Bybit order books (VeltriX spread applied). Virtual funds only. */
+/** An order being sent (kept with its clientOrderId so a retry after a lost connection never doubles it). */
+interface PendingOrder {
+  readonly clientOrderId: string;
+  readonly quantity: string;
+  readonly side: OrderSide;
+  readonly symbol: string;
+  readonly kind: FormKind;
+  readonly limitPrice: string | null;
+  readonly stopPrice: string | null;
+}
+
 export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplainError, onOpenCoin }: Props) {
   const { config } = useAuth();
   const settings = useSettings();
   const pairs: readonly TradingPairView[] = config?.pairs ?? NO_PAIRS;
   const [symbol, setSymbol] = useState<string | null>(initialSymbol ?? null);
   const coinId = coinForPair(pairs, symbol ?? undefined);
+  const favorites = useFavorites();
   useEffect(() => {
     if (symbol === null && pairs.length > 0) setSymbol(pairs.find((p) => p.symbol === initialSymbol)?.symbol ?? pairs[0]?.symbol ?? null);
   }, [pairs, symbol, initialSymbol]);
@@ -132,14 +150,36 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
   // Desktop terminal (website on a computer): market on the left, order panel on the right.
   const { desktop, width } = useLayout();
   const [ordersTab, setOrdersTab] = useState<'open' | 'recent'>('open');
-  const [pad, setPad] = useState<'price' | 'qty' | null>(null);
+  const [pad, setPad] = useState<'price' | 'qty' | 'stop' | null>(null);
   const phoneScroll = useRef<ScrollView | null>(null);
   const stackY = useRef(0);
   // The outcome of a press scrolls into view ONCE, when it appears. Later layout changes above it (a
   // line that wraps differently, figures that re-measure) must never pull the user back to it.
   const outcomeY = useRef<number | null>(null);
   const revealed = useRef<string | null>(null);
-  const [orderType, setOrderType] = useState<OrderType>('MARKET');
+  // Phase 11: every order type of the form (market, limit, stop-loss, take-profit, stop-limit, OCO).
+  const [orderType, setOrderType] = useState<FormKind>('MARKET');
+  const [stopText, setStopText] = useState('');
+  const [fullChart, setFullChart] = useState(false);
+  // Phase 11: which terminal panels are shown (stored on this device).
+  const [panels, setPanels] = useState<TerminalPanels>(DEFAULT_PANELS);
+  const [panelsOpen, setPanelsOpen] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    void AsyncStorage.getItem(PANELS_KEY)
+      .then((raw) => alive && setPanels(parsePanels(raw)))
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
+  const changePanels = (next: TerminalPanels) => {
+    setPanels(next);
+    void AsyncStorage.setItem(PANELS_KEY, JSON.stringify(next)).catch(() => undefined);
+  };
+  const { height: windowHeight } = useWindowDimensions();
+  /** Why the last «Купить»/«Продать» press did not send (a stop on the wrong side, an OCO target…). */
+  const [formError, setFormError] = useState<string | null>(null);
   const [limitText, setLimitText] = useState('');
   const openOrders = useRemote(() => (symbol === null ? Promise.resolve({ items: [], nextCursor: null }) : api.openOrders(symbol)), [symbol]);
   // Limit orders fill on the server when the price comes: refresh the list while the screen is open.
@@ -158,7 +198,7 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
   }, [openCount, reloadOpen, reloadAccount, reloadRecent]);
   const [quantity, setQuantity] = useState('');
   const [touched, setTouched] = useState(false);
-  const [pending, setPending] = useState<{ clientOrderId: string; quantity: string; side: OrderSide; symbol: string; type: OrderType; limitPrice: string | null } | null>(null);
+  const [pending, setPending] = useState<PendingOrder | null>(null);
   const [sending, setSending] = useState(false);
   const [result, setResult] = useState<DemoOrder | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -168,31 +208,41 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
   const live = quoteState.status === 'live' && quoteState.quote !== null;
   const price = quoteState.quote === null ? null : side === 'BUY' ? quoteState.quote.ask : quoteState.quote.bid;
   const check = pair === null ? null : checkQuantityInput(quantity, pair.quantityStep, pair.minQuantity, pair.baseAsset);
-  const limit = orderType === 'LIMIT';
+  const limit = needsLimit(orderType);
+  const stopped = needsStop(orderType);
   const priceCheck = pair === null || !limit ? null : checkPriceInput(limitText, pair.tickSize, pair.quoteAsset);
-  const effectivePrice = limit ? (priceCheck?.ok ? priceCheck.price : null) : price;
+  const stopInput = pair === null || !stopped ? null : checkPriceInput(stopText, pair.tickSize, pair.quoteAsset);
+  const priceNumber = price === null ? null : Number(price);
+  const stopRule = !stopped ? null : checkStop(orderType, side, stopInput?.ok ? Number(stopInput.price) : null, priceNumber);
+  const ocoRule = orderType !== 'OCO' ? null : checkOcoLimit(side, priceCheck?.ok ? Number(priceCheck.price) : null, priceNumber);
+  const slippagePercent = Number(config?.demo.defaultMaxSlippagePercent ?? '1');
+  const effectivePrice = limit ? (priceCheck?.ok ? priceCheck.price : null) : stopped ? (stopInput?.ok ? stopInput.price : null) : price;
   const estimate = check?.ok && effectivePrice !== null ? estimateNotional(check.quantity, effectivePrice) : null;
   const feed = feedLabel(quoteState);
   const askTick = useTick(quoteState.quote?.ask, symbol);
   const bidTick = useTick(quoteState.quote?.bid, symbol);
   const fee = config?.demo.feePercent ?? '0';
-  const reserve = limit && check?.ok && priceCheck?.ok ? limitReserve(side, check.quantity, priceCheck.price, fee) : null;
+  const reserve =
+    orderType === 'LIMIT'
+      ? check?.ok && priceCheck?.ok
+        ? limitReserve(side, check.quantity, priceCheck.price, fee)
+        : null
+      : stopped && check?.ok && pair !== null
+        ? (() => {
+            const value = reserveEstimate(orderType, side, Number(check.quantity), { stop: stopInput?.ok ? Number(stopInput.price) : null, limit: priceCheck?.ok ? Number(priceCheck.price) : null, slippagePercent, tick: Number(pair.tickSize), feePercent: Number(fee) });
+            return value === null ? null : side === 'SELL' ? check.quantity : value.toFixed(8);
+          })()
+        : null;
 
   const submit = useCallback(
-    async (order: { clientOrderId: string; quantity: string; side: OrderSide; symbol: string; type: OrderType; limitPrice: string | null }) => {
+    async (order: PendingOrder) => {
       setSending(true);
       setSendError(null);
       setPending(order);
       try {
-        const response = await api.placeOrder({
-          clientOrderId: order.clientOrderId,
-          symbol: order.symbol,
-          side: order.side,
-          quantity: order.quantity,
-          type: order.type,
-          ...(order.limitPrice !== null ? { limitPrice: order.limitPrice } : {}),
-        });
-        setResult(response.order);
+        const built = buildRequest(order.kind, order);
+        const response = built.kind === 'oco' ? await api.placeOco(built.body) : await api.placeOrder(built.body);
+        setResult('orders' in response ? (response.orders[0] ?? null) : response.order);
         setPending(null);
         setQuantity('');
         setTouched(false);
@@ -220,23 +270,42 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
       if (orderSide !== side) setSide(orderSide);
       if (pair === null || check === null || !check.ok || !live) return;
       if (limit && (priceCheck === null || !priceCheck.ok)) return;
+      if (stopped && (stopInput === null || !stopInput.ok)) return;
+      // The stop rule depends on the side: check it for the side that was pressed.
+      const sideCurrent = quoteState.quote === null ? null : Number(orderSide === 'BUY' ? quoteState.quote.ask : quoteState.quote.bid);
+      const stopVerdict = stopped ? checkStop(orderType, orderSide, Number(stopInput?.ok ? stopInput.price : 0), sideCurrent) : { ok: true as const };
+      const ocoVerdict = orderType === 'OCO' ? checkOcoLimit(orderSide, priceCheck?.ok ? Number(priceCheck.price) : null, sideCurrent) : { ok: true as const };
+      if (!stopVerdict.ok || !ocoVerdict.ok) {
+        setFormError(`${orderSide === 'BUY' ? 'Покупка' : 'Продажа'}: ${!stopVerdict.ok ? stopVerdict.message : !ocoVerdict.ok ? ocoVerdict.message : ''}`);
+        return;
+      }
+      setFormError(null);
       const limitPrice = limit && priceCheck?.ok ? priceCheck.price : null;
+      const stopPrice = stopped && stopInput?.ok ? stopInput.price : null;
       const sidePrice = quoteState.quote === null ? null : orderSide === 'BUY' ? quoteState.quote.ask : quoteState.quote.bid;
-      const at = limitPrice ?? sidePrice;
+      const at = limitPrice ?? stopPrice ?? sidePrice;
       const sideEstimate = at === null ? null : estimateNotional(check.quantity, at);
-      const order = { clientOrderId: newClientOrderId(), quantity: check.quantity, side: orderSide, symbol: pair.symbol, type: orderType, limitPrice };
+      const order: PendingOrder = { clientOrderId: newClientOrderId(), quantity: check.quantity, side: orderSide, symbol: pair.symbol, kind: orderType, limitPrice, stopPrice };
       if (!settings.confirmOrders) {
         void submit(order);
         return;
       }
       const total = sideEstimate === null ? '' : `\n≈ ${formatDecimal(sideEstimate, 2)} ${pair.quoteAsset} + комиссия ${formatDecimal(fee, 4)}%`;
-      const how = limitPrice !== null ? `Лимит ${formatDecimal(limitPrice, 2)} ${pair.quoteAsset}: исполнится по этой цене или лучше. Резерв вернётся при отмене.` : 'По рынку.';
+      const bound = stopPrice !== null && (orderType === 'STOP_MARKET' || orderType === 'TAKE_PROFIT' || orderType === 'OCO') ? slippageBound(orderSide, Number(stopPrice), slippagePercent, Number(pair.tickSize)) : null;
+      const how =
+        orderType === 'OCO'
+          ? `OCO: цель ${formatDecimal(limitPrice, 2)} или стоп ${formatDecimal(stopPrice, 2)} ${pair.quoteAsset}. ${triggerText('STOP_MARKET', orderSide, formatDecimal(stopPrice, 2), sideCurrent)} Сработала одна — вторая отменяется. Один резерв на обе.`
+          : stopPrice !== null
+            ? `${KIND_LABEL[orderType]}. ${triggerText(orderType, orderSide, formatDecimal(stopPrice, 2), sideCurrent)} ${orderType === 'STOP_LIMIT' ? `Затем лимит ${formatDecimal(limitPrice, 2)} ${pair.quoteAsset}.` : `Исполнится не хуже ${formatDecimal(String(bound), 2)} ${pair.quoteAsset} (граница проскальзывания).`} Резерв ставится сейчас и вернётся при отмене.`
+            : limitPrice !== null
+              ? `Лимит ${formatDecimal(limitPrice, 2)} ${pair.quoteAsset}: исполнится по этой цене или лучше. Резерв вернётся при отмене.`
+              : 'По рынку.';
       showAlert(`DEMO: ${orderSide === 'BUY' ? 'купить' : 'продать'} ${formatDecimal(check.quantity)} ${pair.baseAsset}?`, `${how} Виртуальные средства.${total}`, [
         { text: 'Отмена', style: 'cancel' },
         { text: orderSide === 'BUY' ? 'Купить' : 'Продать', onPress: () => void submit(order) },
       ]);
     },
-    [pair, check, live, side, settings.confirmOrders, fee, submit, limit, priceCheck, orderType, quoteState.quote],
+    [pair, check, live, side, settings.confirmOrders, fee, submit, limit, priceCheck, orderType, quoteState.quote, stopped, stopInput, slippagePercent],
   );
   const onPress = useCallback(() => placeSide(side), [placeSide, side]);
 
@@ -250,7 +319,8 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
     [account, openOrders, recent, result],
   );
   const pairOpenOrders = useMemo(() => openOrders.data?.items ?? [], [openOrders.data]);
-  const orderLines = useMemo(() => pairOpenOrders.map((o) => ({ id: o.orderId, price: o.limitPrice ?? '0', side: o.side })), [pairOpenOrders]);
+  // A waiting stop is drawn at its trigger; everything else at its limit.
+  const orderLines = useMemo(() => pairOpenOrders.map((o) => ({ id: o.orderId, price: (o.triggered === false ? o.stopPrice : o.limitPrice) ?? '0', side: o.side })), [pairOpenOrders]);
 
   const ageText = useMemo(() => (quoteState.receivedAt === null ? '—' : formatAge(Math.max(0, now - quoteState.receivedAt))), [now, quoteState.receivedAt]);
 
@@ -271,12 +341,26 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
     setResult(null);
   };
 
+  // Phase 11: favourite pairs — the coin of the pair in «Избранное» (synced with the account): first and starred.
+  const favOf = (p: TradingPairView) => {
+    const id = coinForPair(pairs, p.symbol);
+    return id !== null && favorites.isFavorite(id);
+  };
+  const orderedPairs = [...pairs].sort((a, b) => Number(favOf(b)) - Number(favOf(a)));
   const pairPicker = (
-    <Segmented options={pairs.map((p) => ({ value: p.symbol, label: `${p.baseAsset}/${p.quoteAsset}` }))} value={symbol ?? ''} onChange={(next) => { setSymbol(next); setResult(null); setSendError(null); }} accessibilityLabel="Торговая пара" />
+    <Segmented options={orderedPairs.map((p) => ({ value: p.symbol, label: `${favOf(p) ? '★ ' : ''}${p.baseAsset}/${p.quoteAsset}` }))} value={symbol ?? ''} onChange={(next) => { setSymbol(next); setResult(null); setSendError(null); }} accessibilityLabel="Торговая пара" />
   );
+  const favoriteNow = coinId !== null && favorites.isFavorite(coinId);
+  const favoriteButton =
+    coinId !== null ? (
+      <Pressable accessibilityRole="button" accessibilityLabel={favoriteNow ? 'Убрать пару из избранного' : 'Добавить пару в избранное'} accessibilityState={{ selected: favoriteNow }} onPress={() => favorites.toggleFavorite(coinId)} hitSlop={8}>
+        <Text style={[typography.label, { color: favoriteNow ? colors.accent : colors.textSecondary }]}>{favoriteNow ? '★ В избранном' : '☆ В избранное'}</Text>
+      </Pressable>
+    ) : null;
 
   const links = (
     <View style={styles.links}>
+      {favoriteButton}
       {onOpenCoin !== undefined && coinId !== null ? (
         <Pressable accessibilityRole="button" accessibilityLabel="Открыть страницу монеты" onPress={() => onOpenCoin(coinId)} hitSlop={8}>
           <Text style={[typography.label, { color: colors.accent }]}>О монете →</Text>
@@ -325,6 +409,11 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
         <Pressable accessibilityRole="button" accessibilityLabel="Открыть стакан" onPress={() => symbol !== null && onOpenBook(symbol)} hitSlop={8} style={styles.sheetLink}>
           <Text style={[typography.label, styles.ink]}>Стакан →</Text>
         </Pressable>
+        {coinId !== null ? (
+          <Pressable accessibilityRole="button" accessibilityLabel={favoriteNow ? 'Убрать пару из избранного' : 'Добавить пару в избранное'} accessibilityState={{ selected: favoriteNow }} onPress={() => favorites.toggleFavorite(coinId)} hitSlop={8} style={styles.sheetLink}>
+            <Text style={[typography.label, styles.ink]}>{favoriteNow ? '★' : '☆'}</Text>
+          </Pressable>
+        ) : null}
       </View>
       {!live && quoteState.quote !== null ? <Text style={[typography.caption, styles.ink]}>Цены выше — последние полученные, торговля приостановлена до восстановления данных.</Text> : null}
     </LimeSheet>
@@ -349,8 +438,19 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
         <View style={styles.barRight}>
           <Freshness state={feed.dot} label={feed.label} />
           {links}
+          <Pressable accessibilityRole="button" accessibilityLabel="Настроить панели терминала" accessibilityState={{ expanded: panelsOpen }} onPress={() => setPanelsOpen((v) => !v)} hitSlop={8}>
+            <Text style={[typography.label, { color: panelsOpen || !isDefault(panels) ? colors.accent : colors.textSecondary }]}>Панели ▾</Text>
+          </Pressable>
         </View>
       </View>
+      {panelsOpen ? (
+        <View style={styles.panelChips} accessibilityLabel="Панели терминала">
+          {(['book', 'depth', 'orders', 'account', 'formLeft'] as const).map((key) => (
+            <Chip key={key} label={PANEL_LABEL[key]} selected={panels[key]} onPress={() => changePanels(togglePanel(panels, key))} accessibilityLabel={key === 'formLeft' ? `Форма заявки слева: ${panels[key] ? 'включено' : 'выключено'}` : `${PANEL_LABEL[key]}: ${panels[key] ? 'показано, нажмите чтобы скрыть' : 'скрыто, нажмите чтобы показать'}`} />
+          ))}
+          {!isDefault(panels) ? <Chip label="Сбросить" onPress={() => changePanels(DEFAULT_PANELS)} accessibilityLabel="Вернуть панели по умолчанию" /> : null}
+        </View>
+      ) : null}
       <Text style={[typography.caption, styles.muted]} numberOfLines={1}>
         {quoteState.quote !== null ? `Bybit ${formatDecimal(quoteState.quote.source.ask, 2, 2)} / ${formatDecimal(quoteState.quote.source.bid, 2, 2)} · спред VeltriX ${formatDecimal(quoteState.quote.spread.askPercent, 3)}% · ${ageText}` : 'Ждём котировку…'}
         {!live && quoteState.quote !== null ? ' · торговля приостановлена до восстановления данных' : ''}
@@ -358,7 +458,19 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
     </Panel>
   );
 
-  const chart = symbol !== null ? <CandleChart symbol={symbol} orderLines={orderLines} height={desktop ? 430 : 240} terminal={desktop} /> : null;
+  const chart = symbol !== null ? <CandleChart symbol={symbol} orderLines={orderLines} height={desktop ? 430 : 240} terminal={desktop} onFullscreen={() => setFullChart(true)} /> : null;
+  // Phase 11: the chart full screen — the same chart (indicators, order lines), as tall as the window allows.
+  const fullscreen =
+    symbol !== null && fullChart ? (
+      <Modal visible animationType="slide" onRequestClose={() => setFullChart(false)}>
+        <View style={styles.fullChart}>
+          <Text accessibilityRole="header" style={[typography.heading, styles.text]}>
+            {pair?.baseAsset}/{pair?.quoteAsset}
+          </Text>
+          <CandleChart symbol={symbol} orderLines={orderLines} height={Math.max(260, windowHeight - (desktop ? 260 : 330))} terminal={desktop} toolColumn={!desktop} onClose={() => setFullChart(false)} />
+        </View>
+      </Modal>
+    ) : null;
 
   const balancesBlock =
     account.error !== null && account.data === null ? (
@@ -417,9 +529,14 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
               </Text>
             ) : null}
           </>
+        ) : result.open && result.triggered === false ? (
+          <Text style={[typography.body, styles.muted]}>
+            {orderTypeLabel(result)}: заявка ждёт цену срабатывания {formatDecimal(result.stopPrice ?? null, 2, 2)} {result.quoteAsset}
+            {result.ocoGroupId ? ' (вместе со второй заявкой OCO)' : ''}. Зарезервировано {result.lockedAsset === result.quoteAsset ? `${formatDecimal(result.lockedAmount, 4, 2)} ${result.quoteAsset}` : formatAsset(result.lockedAmount, result.lockedAsset)}; при отмене резерв вернётся.
+          </Text>
         ) : result.open && result.filledQuantity === '0' ? (
           <Text style={[typography.body, styles.muted]}>
-            Заявка ждёт цену {formatDecimal(result.limitPrice, 2, 2)} {result.quoteAsset}. Зарезервировано {result.lockedAsset === result.quoteAsset ? `${formatDecimal(result.lockedAmount, 4, 2)} ${result.quoteAsset}` : formatAsset(result.lockedAmount, result.lockedAsset)}; при отмене резерв вернётся.
+            {result.ocoGroupId ? 'OCO выставлена. ' : ''}Заявка ждёт цену {formatDecimal(result.limitPrice, 2, 2)} {result.quoteAsset}. Зарезервировано {result.lockedAsset === result.quoteAsset ? `${formatDecimal(result.lockedAmount, 4, 2)} ${result.quoteAsset}` : formatAsset(result.lockedAmount, result.lockedAsset)}; при отмене резерв вернётся.
           </Text>
         ) : (
           <>
@@ -439,26 +556,69 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
       </Card>
     ) : null;
 
+  // Phase 11: the type picker — «Лимит / По рынку / Стоп», and the stop kinds under «Стоп».
+  const pickType = (next: string) => {
+    const kind: FormKind = next === 'STOP' ? (isStopKind(orderType) ? orderType : 'STOP_MARKET') : (next as FormKind);
+    setOrderType(kind);
+    setResult(null);
+    setFormError(null);
+    if (needsLimit(kind) && limitText === '' && price !== null) setLimitText(price);
+    if (!needsLimit(kind) && pad === 'price') setPad(null);
+    if (!needsStop(kind) && pad === 'stop') setPad(null);
+  };
+  const stopKinds = isStopKind(orderType) ? (
+    <View style={styles.stopKinds}>
+      <View style={styles.kindChips} accessibilityRole="radiogroup" accessibilityLabel="Вид стоп-заявки">
+        {STOP_KINDS.map((k) => (
+          <Chip key={k} label={KIND_LABEL[k]} selected={orderType === k} onPress={() => pickType(k)} accessibilityLabel={`${KIND_LABEL[k]}${orderType === k ? ', выбрано' : ''}`} />
+        ))}
+      </View>
+      <Text style={[typography.caption, styles.muted]}>{KIND_HINT[orderType]}</Text>
+    </View>
+  ) : null;
+  const stopError = touched ? (stopInput !== null && !stopInput.ok ? stopInput.message : stopRule !== null && !stopRule.ok ? stopRule.message : null) : null;
+  const limitError = touched ? (priceCheck !== null && !priceCheck.ok ? priceCheck.message : ocoRule !== null && !ocoRule.ok ? ocoRule.message : null) : null;
+  const stopHint = desktop
+    ? stopped && stopInput?.ok
+      ? triggerText(orderType, side, formatDecimal(stopInput.price, 2), priceNumber)
+      : `Сейчас ${formatDecimal(price, 2, 2)}`
+    : stopRuleHint(orderType, formatDecimal(quoteState.quote?.bid ?? null, 2, 2), formatDecimal(quoteState.quote?.ask ?? null, 2, 2));
+  const limitLabel = orderType === 'OCO' ? 'Цель (лимит)' : orderType === 'STOP_LIMIT' ? 'Лимит после срабатывания' : 'Цена';
+  const typeOptions = [{ value: 'LIMIT', label: 'Лимит' }, { value: 'MARKET', label: 'По рынку' }, { value: 'STOP', label: 'Стоп' }] as const;
+  const typeValue = isStopKind(orderType) ? 'STOP' : orderType;
+
   const orderForm = (
     <>
       {sideToggle}
       <View style={styles.typeRow}>
-        <Segmented
-          options={[{ value: 'MARKET', label: 'По рынку' }, { value: 'LIMIT', label: 'Лимит' }]}
-          value={orderType}
-          onChange={(next) => {
-            setOrderType(next as OrderType);
-            setResult(null);
-            // Start a limit from the current price of this side: the most common edit is a small step from it.
-            if (next === 'LIMIT' && limitText === '' && price !== null) setLimitText(price);
-          }}
-          accessibilityLabel="Тип заявки"
-        />
+        <Segmented options={typeOptions} value={typeValue} onChange={pickType} accessibilityLabel="Тип заявки" />
       </View>
+      {stopKinds}
+      {stopped ? (
+        <View style={styles.formTop}>
+          <TextField
+            label={`Стоп (срабатывание), ${quoteAsset}`}
+            value={stopText}
+            onChangeText={(text) => {
+              setStopText(text);
+              setResult(null);
+            }}
+            keyboardType="decimal-pad"
+            placeholder={price ?? '0'}
+            error={stopError}
+            hint={stopHint}
+          />
+          {price !== null ? (
+            <Pressable accessibilityRole="button" accessibilityLabel="Подставить текущую цену в стоп" onPress={() => setStopText(price)} hitSlop={8} style={styles.allButton}>
+              <Text style={[typography.label, { color: colors.accent }]}>Сейчас</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
       {limit ? (
         <View style={styles.formTop}>
           <TextField
-            label={`Цена, ${quoteAsset}`}
+            label={`${limitLabel}, ${quoteAsset}`}
             value={limitText}
             onChangeText={(text) => {
               setLimitText(text);
@@ -466,7 +626,7 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
             }}
             keyboardType="decimal-pad"
             placeholder={price ?? '0'}
-            error={touched && priceCheck !== null && !priceCheck.ok ? priceCheck.message : null}
+            error={limitError}
             hint={`${side === 'BUY' ? 'Купится по этой цене или ниже' : 'Продастся по этой цене или выше'} · сейчас ${formatDecimal(price, 2, 2)}`}
           />
           {price !== null ? (
@@ -509,13 +669,14 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
         <Text style={[typography.bodyStrong, numeric, styles.text]}>{estimate !== null ? `${formatDecimal(estimate, 2, 2)} ${quoteAsset}` : '—'}</Text>
       </View>
       <Button
-        label={pending !== null && sendError !== null ? 'Повторить отправку' : `${limit ? 'Выставить: ' : ''}${side === 'BUY' ? (limit ? 'покупка' : 'Купить') : limit ? 'продажа' : 'Продать'} ${baseAsset}`}
+        label={pending !== null && sendError !== null ? 'Повторить отправку' : `${limit || stopped ? 'Выставить: ' : ''}${side === 'BUY' ? (limit || stopped ? 'покупка' : 'Купить') : limit || stopped ? 'продажа' : 'Продать'} ${baseAsset}`}
         onPress={pending !== null && sendError !== null ? () => void submit(pending) : onPress}
         loading={sending}
         disabled={!live && pending === null}
         accessibilityHint="Демо-заявка, реальные деньги не используются"
       />
       {!live ? <Text style={[typography.caption, styles.notice]}>Кнопка доступна, когда котировка LIVE: заявки по устаревшим ценам не принимаются.</Text> : null}
+      {formError !== null ? <Text accessibilityLiveRegion="polite" style={[typography.caption, styles.formError]}>{formError}</Text> : null}
       {sendError !== null ? (
         <View style={styles.gap}>
           <Banner
@@ -552,18 +713,37 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
   if (desktop) {
     // Desktop terminal: pair bar on top; chart | order book & trades | order panel; orders under the chart.
     const wide = width >= 1280;
-    const book = symbol !== null ? (
+    const book = symbol !== null && panels.book ? (
       <Panel style={wide ? styles.bookCol : styles.bookBelow}>
         <TerminalBook symbol={symbol} rows={wide ? 11 : 8} />
       </Panel>
     ) : null;
+    const formColumn = (
+      <View style={styles.formCol}>
+        {panels.account ? (
+          <Panel title="Демо-счёт" right={<DemoBadge />}>
+            {balancesBlock}
+          </Panel>
+        ) : null}
+        <Panel title="Новая заявка">{orderForm}</Panel>
+        {footnote}
+      </View>
+    );
     return (
       <ScrollView contentContainerStyle={styles.terminal} refreshControl={<RefreshControl tintColor={colors.accent} refreshing={account.refreshing} onRefresh={() => void Promise.all([account.reload(), recent.reload()])} />}>
+        {fullscreen}
         {pairBar}
         <View style={styles.terminalRow}>
+          {panels.formLeft ? formColumn : null}
           <View style={styles.mainCol}>
             <Panel>{chart}</Panel>
+            {panels.depth && symbol !== null ? (
+              <Panel>
+                <DepthPanel symbol={symbol} />
+              </Panel>
+            ) : null}
             {wide ? null : book}
+            {panels.orders ? (
             <Panel padded={false}>
               <View style={styles.ordersHead}>
                 <Tabs
@@ -586,15 +766,10 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
                 )}
               </View>
             </Panel>
+            ) : null}
           </View>
           {wide ? book : null}
-          <View style={styles.formCol}>
-            <Panel title="Демо-счёт" right={<DemoBadge />}>
-              {balancesBlock}
-            </Panel>
-            <Panel title="Новая заявка">{orderForm}</Panel>
-            {footnote}
-          </View>
+          {panels.formLeft ? null : formColumn}
         </View>
       </ScrollView>
     );
@@ -607,7 +782,7 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
   // The numpad is DOCKED under the scrolling content, like a system keyboard: it is always fully on
   // screen (on Android the earlier in-content numpad slid under the tab bar when the form above it
   // grew). When it opens, the content scrolls so that the order fields are at the top.
-  const openPad = (which: 'price' | 'qty') => {
+  const openPad = (which: 'price' | 'qty' | 'stop') => {
     setPad(which);
     phoneScroll.current?.scrollTo({ y: Math.max(0, stackY.current - spacing.sm), animated: true });
   };
@@ -621,26 +796,40 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
     outcomeY.current = null;
     revealed.current = null;
   }
-  const sideLabel = (s2: OrderSide) => (limit ? `Выставить: ${s2 === 'BUY' ? 'покупка' : 'продажа'} ${baseAsset}` : `${s2 === 'BUY' ? 'Купить' : 'Продать'} ${baseAsset}`);
+  const sideLabel = (s2: OrderSide) => (limit || stopped ? `Выставить: ${s2 === 'BUY' ? 'покупка' : 'продажа'} ${baseAsset}` : `${s2 === 'BUY' ? 'Купить' : 'Продать'} ${baseAsset}`);
   const phoneOrder = (
     <BlackSheet style={styles.orderSheet}>
       <Segmented
-        options={[{ value: 'LIMIT', label: 'Лимит' }, { value: 'MARKET', label: 'По рынку' }]}
-        value={orderType}
-        onChange={(next) => {
-          setOrderType(next as OrderType);
-          setResult(null);
-          if (next === 'LIMIT' && limitText === '' && price !== null) setLimitText(price);
-          if (next === 'MARKET' && pad === 'price') setPad(null);
-        }}
+        options={typeOptions}
+        value={typeValue}
+        onChange={pickType}
         accessibilityLabel="Тип заявки"
       />
+      {stopKinds}
       <View style={styles.fields}>
+        {stopped ? (
+          <InlineField
+            label="Стоп"
+            unit={quoteAsset}
+            accessibilityLabel={`Стоп, ${quoteAsset}`}
+            value={stopText}
+            onChangeText={(text) => {
+              setStopText(text);
+              setResult(null);
+            }}
+            placeholder={price ?? '0'}
+            keypad
+            active={pad === 'stop'}
+            onActivate={() => openPad('stop')}
+            error={stopError}
+            hint={stopHint}
+          />
+        ) : null}
         {limit ? (
           <InlineField
-            label="Цена"
+            label={limitLabel}
             unit={quoteAsset}
-            accessibilityLabel={`Цена, ${quoteAsset}`}
+            accessibilityLabel={`${limitLabel}, ${quoteAsset}`}
             value={limitText}
             onChangeText={(text) => {
               setLimitText(text);
@@ -650,7 +839,7 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
             keypad
             active={pad === 'price'}
             onActivate={() => openPad('price')}
-            error={touched && priceCheck !== null && !priceCheck.ok ? priceCheck.message : null}
+            error={limitError}
             hint={`Покупка — по этой цене или ниже, продажа — или выше · сейчас ${formatDecimal(price, 2, 2)}`}
           />
         ) : null}
@@ -702,11 +891,13 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
         </View>
       )}
       {!live ? <Text style={[typography.caption, styles.notice]}>Кнопки доступны, когда котировка LIVE: заявки по устаревшим ценам не принимаются.</Text> : null}
+      {formError !== null ? <Text accessibilityLiveRegion="polite" style={[typography.caption, styles.formError]}>{formError}</Text> : null}
     </BlackSheet>
   );
 
   return (
     <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      {fullscreen}
       <ScrollView
         ref={phoneScroll}
         style={styles.flex}
@@ -723,7 +914,7 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
         {pairPicker}
         {symbol !== null ? (
           <View style={styles.phoneChart}>
-            <CandleChart symbol={symbol} orderLines={orderLines} height={260} toolColumn />
+            <CandleChart symbol={symbol} orderLines={orderLines} height={260} toolColumn onFullscreen={() => setFullChart(true)} />
           </View>
         ) : null}
         <View
@@ -772,13 +963,14 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
       {pad !== null ? (
         <View style={styles.padDock}>
           <Numpad
-            target={pad === 'price' ? `Цена, ${quoteAsset}` : `Количество, ${baseAsset}`}
-            value={pad === 'price' ? limitText : quantity}
-            placeholder={pad === 'price' ? (price ?? '0') : pair === null ? '0' : formatDecimal(pair.minQuantity)}
+            target={pad === 'price' ? `${limitLabel}, ${quoteAsset}` : pad === 'stop' ? `Стоп, ${quoteAsset}` : `Количество, ${baseAsset}`}
+            value={pad === 'price' ? limitText : pad === 'stop' ? stopText : quantity}
+            placeholder={pad === 'price' || pad === 'stop' ? (price ?? '0') : pair === null ? '0' : formatDecimal(pair.minQuantity)}
             onDone={() => setPad(null)}
             onKey={(key) => {
               setResult(null);
               if (pad === 'price') setLimitText((v) => applyKey(v, key));
+              else if (pad === 'stop') setStopText((v) => applyKey(v, key));
               else setQuantity((v) => applyKey(v, key));
             }}
           />
@@ -842,6 +1034,11 @@ const styles = StyleSheet.create({
   prices: { flexDirection: 'row', gap: spacing.lg },
   dimmed: { opacity: 0.4 },
   balances: { flexDirection: 'row', gap: spacing.lg, marginBottom: spacing.sm },
+  stopKinds: { gap: spacing.xs },
+  panelChips: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs },
+  fullChart: { flex: 1, backgroundColor: colors.background, padding: spacing.lg, paddingTop: spacing.xxl, gap: spacing.sm },
+  kindChips: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs },
+  formError: { color: colors.negative, marginTop: spacing.xs },
   formTop: { marginTop: spacing.lg },
   typeRow: { marginTop: spacing.sm },
   allButton: { position: 'absolute', right: spacing.lg, top: 38, padding: spacing.xs, borderRadius: radius.sm },

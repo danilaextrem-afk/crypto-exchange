@@ -1,4 +1,4 @@
-import { buildAssistantContext } from './ai/assistant-context.ts';
+import { buildAssistantContext, topicsOf } from './ai/assistant-context.ts';
 import type { AssistantRequestContext } from './ai/assistant-context.ts';
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
@@ -37,6 +37,9 @@ import type { WebSocketFactory } from './market-data/bybit-feed.ts';
 import { CoinGeckoGateway } from './market-data/coingecko-gateway.ts';
 import { MarketHub } from './market-data/market-hub.ts';
 import { NotificationsService } from './notifications/notifications-service.ts';
+import { loadIntelligence, pairIntelligence } from './market-data/intelligence.ts';
+import { MarketMoveWatcher } from './market-data/market-move-watcher.ts';
+import { JournalService } from './journal/journal-service.ts';
 import { PortfolioService } from './portfolio/portfolio-service.ts';
 import { WsApiServer } from './websocket/ws-api-server.ts';
 
@@ -149,11 +152,19 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
     coinIdFor: (asset: string) => hub.pairs.find((p) => p.config.baseAsset === asset)?.config.coinId ?? null,
   };
   const portfolio = new PortfolioService({ ledger, marks, config: config.demo, quoteAsset: config.markets.quoteAsset, db, clock });
+  const journal = new JournalService({ db, clock, events: (userId) => portfolio.events(userId), precision: config.demo.quotePrecision });
   const gateway = new CoinGeckoGateway({ config: config.coingecko, http, clock, logger: logger.child({ component: 'coingecko' }) });
   const alerts = new AlertsService({ db, config: config.alerts, clock, notifications, ...ids });
   const watchlist = new WatchlistService({ db, clock });
   const marketStats = new MarketStatsService({ http, restUrl: config.markets.restUrl, clock, logger: logger.child({ component: 'market-stats' }), source: config.markets.dataMode === 'simulated' ? 'simulated' : 'bybit' });
   const candles = new CandleService({ http, restUrl: config.markets.restUrl, clock, logger: logger.child({ component: 'candles' }), source: config.markets.dataMode === 'simulated' ? 'simulated' : 'bybit' });
+  const marketMoves = new MarketMoveWatcher({
+    db,
+    notifications,
+    clock,
+    logger: logger.child({ component: 'market-moves' }),
+    load: () => loadIntelligence(hub.symbols(), { source: config.markets.dataMode === 'simulated' ? 'simulated' : 'bybit', candles: (s) => candles.get(s, '1h'), ticker: (s) => marketStats.ticker(s) }, clock.now()),
+  });
   const alertMonitor = new AlertMonitor({ alerts, gateway, clock, logger: logger.child({ component: 'alerts' }), intervalMs: config.alerts.checkIntervalMs });
   const provider = deps.aiProvider !== undefined ? deps.aiProvider : createAiProvider(config.ai, http, clock);
   const ai = new AiService({
@@ -163,12 +174,16 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
     clock,
     logger: logger.child({ component: 'ai' }),
     assistantContext: (userId, question, request) => assistantContext(userId, question, request),
-    prepareContext: async (request) => {
+    prepareContext: async (request, question) => {
       // Fresh 24h statistics (and candles of the chart the user is looking at) before the answer.
-      const pairs = request.symbol !== undefined && hub.pairs.some((p) => p.symbol === request.symbol) ? [request.symbol] : hub.pairs.map((p) => p.symbol);
+      const topics = topicsOf(question);
+      const all = hub.pairs.map((p) => p.symbol);
+      const pairs = request.symbol !== undefined && hub.pairs.some((p) => p.symbol === request.symbol) && !topics.has('market') ? [request.symbol] : all;
       await Promise.allSettled([
         ...pairs.map((symbol) => marketStats.ticker(symbol)),
-        ...(request.symbol !== undefined && request.interval !== undefined && pairs.length === 1 ? [candles.get(request.symbol, request.interval)] : []),
+        ...(request.symbol !== undefined && request.interval !== undefined && hub.pairs.some((p) => p.symbol === request.symbol) ? [candles.get(request.symbol, request.interval)] : []),
+        // Phase 11: a market overview needs the hourly candles of every pair (cached, one request each).
+        ...(topics.has('market') ? all.map((symbol) => candles.get(symbol, '1h')) : []),
       ]);
     },
     canUseAi: (userId) => accounts.canUseAi(userId),
@@ -202,6 +217,16 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
         kind: 'order_filled',
         title: `DEMO: ${action} ${order.baseAsset} ${order.status === 'FILLED' ? 'исполнена' : 'исполнена частично'}`,
         body: `${formatAmountRu(order.filledQuantity, 8)} ${order.baseAsset} по средней цене ${formatAmountRu(order.averagePrice)} ${order.quoteAsset}, комиссия ${formatAmountRu(order.fee, 4)} ${order.quoteAsset}.`,
+        data: { orderId: order.orderId, symbol: order.symbol },
+      });
+    },
+    onOrderTriggered: (userId: string, order: DemoOrder) => {
+      if (!accounts.getSettings(userId).notifyOrderFills) return;
+      const kind = order.type === 'TAKE_PROFIT' ? 'тейк-профит' : order.type === 'STOP_LIMIT' ? 'стоп-лимит' : 'стоп-заявка';
+      notifications.create(userId, {
+        kind: 'order_filled',
+        title: `DEMO: ${kind} ${order.baseAsset} сработала`,
+        body: `Цена достигла ${formatAmountRu(order.stopPrice ?? '0')} ${order.quoteAsset}. Заявка исполняется не хуже ${formatAmountRu(order.limitPrice ?? '0')} ${order.quoteAsset}.`,
         data: { orderId: order.orderId, symbol: order.symbol },
       });
     },
@@ -239,6 +264,16 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
         };
       },
       orders: (limit) => ledger.listOrders(userId, { limit, before: null, symbol: null }).items,
+      performance: () => portfolio.performance(userId, 30),
+      openOrders: () => ledger.openOrders(userId, null),
+      intelligence: (symbol) => {
+        const c = candles.peek(symbol, '1h');
+        const t = marketStats.peekTicker(symbol);
+        if (c === null && t === null) return null;
+        const staleMs = 30 * 60_000;
+        const now = clock.now();
+        return pairIntelligence({ symbol, candles: c?.candles ?? null, candlesFetchedAt: c?.fetchedAt ?? null, ticker: t, stale: (c !== null && now - c.fetchedAt > staleMs) || (t !== null && now - t.fetchedAt > staleMs) });
+      },
     });
   }
 
@@ -252,7 +287,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
   });
 
   const httpLog = logger.child({ component: 'http-api' });
-  const api = createHttpHandler({ config, clock, logger: httpLog, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist, candles, marketStats });
+  const api = createHttpHandler({ config, clock, logger: httpLog, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist, candles, marketStats, journal });
   // Phase 6: the website is served by the same server (one origin for site, API and WebSocket).
   const site = config.api.webDistDir === '' ? null : new StaticSite(config.api.webDistDir);
   const server = createServer(
@@ -327,6 +362,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
       hub.start();
       wsApi.start();
       alertMonitor.start();
+      marketMoves.start();
       support.start();
       ai.start();
       audit.purge();
@@ -386,6 +422,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
       if (backupTimer !== null) clock.clearInterval(backupTimer);
       if (remoteTimer !== null) clock.clearInterval(remoteTimer);
       alertMonitor.stop();
+      marketMoves.stop();
       wsApi.stop();
       hub.stop();
       await new Promise<void>((resolve) => {

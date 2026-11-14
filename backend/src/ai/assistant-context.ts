@@ -1,4 +1,4 @@
-import type { CandleInterval, DemoOrder, MarketCandle } from '../contracts/api-types.ts';
+import type { CandleInterval, DemoOrder, MarketCandle, PairIntelligence, TradingPerformance } from '../contracts/api-types.ts';
 
 /**
  * Reference data for AI Assistant (Phase 9). Only what the question needs is attached:
@@ -58,18 +58,36 @@ export interface ContextSources {
   candles(symbol: string, interval: CandleInterval): CandleSnapshot | null;
   account(): AccountSnapshot;
   orders(limit: number): readonly DemoOrder[];
+  /** Phase 11: the user's trading results (from the server ledger). */
+  performance?(): TradingPerformance;
+  /** Phase 11: open orders (limit, conditional, OCO legs). */
+  openOrders?(): readonly DemoOrder[];
+  /** Phase 11: market figures of a pair from data the server already holds (no request). */
+  intelligence?(symbol: string): PairIntelligence | null;
 }
 
-export type ContextTopic = 'account' | 'history';
+export type ContextTopic = 'account' | 'history' | 'performance' | 'indicators' | 'market' | 'risk';
 
 const ACCOUNT_RE = /портф|баланс|сч[её]т|позици|p&l|pnl|прибыл|убыт|актив|деньг|средств|у меня|мой|мои|моя|моё|моего|моих|portfolio|balance|account|position|profit|loss|my /i;
 const HISTORY_RE = /истори|операци|сделк|заявк|ордер|купил|продал|исполн|отмен|order|trade|history|bought|sold|fill/i;
+// Phase 11 topics.
+const PERFORMANCE_RE = /статистик|результат|win ?rate|винрейт|прибыльн|убыточн|эффективн|мои ошибк|как я торгую|profit factor|performance|statistics/i;
+const INDICATOR_RE = /индикатор|rsi|\bma\b|ema|sma|скользящ|средн[а-я]* лини|болинджер|боллинджер|bollinger|волатильн|volatil|перекуплен|перепродан|overbought|oversold/i;
+const MARKET_RE = /рын[оку]|сводк|обзор|что происходит|аномал|резк|необычн|всплеск|объём|объем|лидер|market|summary|anomal|spike/i;
+const RISK_RE = /риск|стоп|stop|тейк|take ?profit|oco|потеря|потерять|просадк|сколько могу|размер позиц|risk|drawdown/i;
 
 /** Which private parts of the account the question needs. Market data is always small and public. */
 export function topicsOf(question: string): Set<ContextTopic> {
   const topics = new Set<ContextTopic>();
   if (ACCOUNT_RE.test(question)) topics.add('account');
   if (HISTORY_RE.test(question)) topics.add('history');
+  if (PERFORMANCE_RE.test(question)) topics.add('performance');
+  if (INDICATOR_RE.test(question)) topics.add('indicators');
+  if (MARKET_RE.test(question)) topics.add('market');
+  if (RISK_RE.test(question)) {
+    topics.add('risk');
+    topics.add('account');
+  }
   return topics;
 }
 
@@ -85,6 +103,68 @@ function pct(from: number, to: number): string {
   if (!Number.isFinite(from) || !Number.isFinite(to) || from === 0) return 'нет данных';
   const v = ((to - from) / from) * 100;
   return `${v >= 0 ? '+' : ''}${v.toFixed(2)}%`;
+}
+
+/** RSI (Wilder, period 14) of closes; null with too few candles. */
+export function rsi(closes: readonly number[], period = 14): number | null {
+  if (closes.length < period + 1) return null;
+  let gain = 0;
+  let loss = 0;
+  for (let i = 1; i <= period; i++) {
+    const d = (closes[i] as number) - (closes[i - 1] as number);
+    if (d >= 0) gain += d;
+    else loss -= d;
+  }
+  gain /= period;
+  loss /= period;
+  for (let i = period + 1; i < closes.length; i++) {
+    const d = (closes[i] as number) - (closes[i - 1] as number);
+    gain = (gain * (period - 1) + Math.max(d, 0)) / period;
+    loss = (loss * (period - 1) + Math.max(-d, 0)) / period;
+  }
+  if (loss === 0) return gain === 0 ? 50 : 100;
+  return 100 - 100 / (1 + gain / loss);
+}
+
+export function sma(closes: readonly number[], period: number): number | null {
+  if (closes.length < period) return null;
+  return closes.slice(-period).reduce((a, b) => a + b, 0) / period;
+}
+
+export function ema(closes: readonly number[], period: number): number | null {
+  if (closes.length < period) return null;
+  const k = 2 / (period + 1);
+  let value = (sma(closes.slice(0, period), period) as number);
+  for (let i = period; i < closes.length; i++) value = (closes[i] as number) * k + value * (1 - k);
+  return value;
+}
+
+/** Bollinger bands (20, 2σ): [lower, middle, upper]. */
+export function bollinger(closes: readonly number[], period = 20, width = 2): [number, number, number] | null {
+  const mid = sma(closes, period);
+  if (mid === null) return null;
+  const window = closes.slice(-period);
+  const sd = Math.sqrt(window.reduce((a, b) => a + (b - mid) ** 2, 0) / period);
+  return [mid - width * sd, mid, mid + width * sd];
+}
+
+const fx = (v: number | null, d = 2): string => (v === null || !Number.isFinite(v) ? 'НЕТ ДАННЫХ' : v.toFixed(d));
+
+/** Indicators of the candles on the user's chart — computed here, so the model never guesses them. */
+export function indicatorSummary(symbol: string, interval: CandleInterval, snap: CandleSnapshot): string {
+  const closes = snap.candles.map((c) => Number(c.close)).filter((v) => Number.isFinite(v));
+  const r = rsi(closes);
+  const bands = bollinger(closes);
+  const zone = r === null ? '' : r >= 70 ? ' (зона «перекупленности» по классическому порогу 70)' : r <= 30 ? ' (зона «перепроданности» по классическому порогу 30)' : ' (между порогами 30 и 70)';
+  return [
+    `Индикаторы ${symbol}, свечи ${INTERVAL_TEXT[interval]} (посчитаны сервером VeltriX по ${closes.length} закрытиям; это описание прошлого, не прогноз):`,
+    `RSI 14: ${fx(r, 1)}${zone}; MA 7: ${fx(sma(closes, 7))}; MA 25: ${fx(sma(closes, 25))}; EMA 20: ${fx(ema(closes, 20))}; Боллинджер 20/2σ: нижняя ${fx(bands?.[0] ?? null)}, средняя ${fx(bands?.[1] ?? null)}, верхняя ${fx(bands?.[2] ?? null)}; последнее закрытие ${fx(closes.at(-1) ?? null)}.`,
+  ].join('\n');
+}
+
+function intelligenceLine(p: PairIntelligence): string {
+  const anomalies = p.anomalies.length === 0 ? 'аномалий нет' : `аномалии: ${p.anomalies.map((a) => a.text).join(' ')}`;
+  return `${p.symbol} (Bybit, свечи 1 ч: ${p.candles}${p.stale ? ', УСТАРЕЛО' : ''}): 24 ч ${p.changePercent24h ?? 'НЕТ ДАННЫХ'}%, за час ${p.move1hPercent ?? 'НЕТ ДАННЫХ'}%, волатильность за сутки ${p.volatility24hPercent ?? 'НЕТ ДАННЫХ'}% (за 7 дн ${p.volatility7dPercent ?? 'НЕТ ДАННЫХ'}%), положение в диапазоне 24 ч ${p.rangePosition24hPercent ?? 'НЕТ ДАННЫХ'}%, объём часа к медиане ${p.volumeRatio ?? 'НЕТ ДАННЫХ'}; ${anomalies}`;
 }
 
 /** Summary of the candles of one interval: range of the window, change, extremes, last candle. */
@@ -154,6 +234,42 @@ export function buildAssistantContext(question: string, request: AssistantReques
         );
       }
     }
+  }
+  // Phase 11: trading results, indicators, market overview, risk of open orders.
+  if (topics.has('performance') && src.performance !== undefined) {
+    const p = src.performance();
+    const t = p.totals;
+    lines.push(
+      `Результаты торговли пользователя (DEMO, из журнала сервера): заявок с исполнением ${t.orders}, покупок ${t.buys}, продаж ${t.sells}; закрытых продаж с прибылью ${t.wins}, с убытком ${t.losses}, доля прибыльных ${t.winRatePercent ?? 'НЕТ ДАННЫХ'}%; реализованный результат ${t.realizedPnl}, нереализованный ${t.unrealizedPnl ?? 'НЕТ ДАННЫХ'}, комиссии ${t.fees}; средний выигрыш ${t.averageWin ?? 'НЕТ ДАННЫХ'}, средний проигрыш ${t.averageLoss ?? 'НЕТ ДАННЫХ'}, profit factor ${t.profitFactor ?? 'НЕТ ДАННЫХ'}; лучшая продажа ${t.bestTrade ?? 'НЕТ ДАННЫХ'}, худшая ${t.worstTrade ?? 'НЕТ ДАННЫХ'}.`,
+    );
+    for (const pair of p.pairs.slice(0, 5)) lines.push(`- ${pair.symbol}: продаж ${pair.sells}, прибыльных ${pair.wins}, убыточных ${pair.losses}, результат ${pair.realizedPnl}, комиссии ${pair.fees}, объём ${pair.volume}.`);
+    if (t.orders === 0) lines.push('Сделок ещё не было: статистики нет, не придумывай её.');
+  }
+  if (topics.has('indicators')) {
+    if (symbol !== undefined && request.interval !== undefined) {
+      const snap = src.candles(symbol, request.interval);
+      lines.push(snap === null ? `Индикаторы ${symbol}: НЕТ ДАННЫХ (свечи не загружены).` : indicatorSummary(symbol, request.interval, snap));
+    } else {
+      lines.push('Индикаторы: пользователь не открыл график пары — значений нет. Объясни индикатор в общем виде или предложи открыть график.');
+    }
+  }
+  if (topics.has('market') && src.intelligence !== undefined) {
+    lines.push('Рыночные показатели пар VeltriX (биржевые цены Bybit без спреда; наблюдения о прошлом, не прогноз):');
+    for (const pair of src.pairs) {
+      const p = src.intelligence(pair);
+      lines.push(p === null ? `- ${pair}: НЕТ ДАННЫХ.` : `- ${intelligenceLine(p)}`);
+    }
+  }
+  if (topics.has('risk') && src.openOrders !== undefined) {
+    const open = src.openOrders();
+    if (open.length === 0) lines.push('Открытых заявок (лимитных, стоп, тейк-профит, OCO) нет.');
+    else {
+      lines.push(`Открытые демо-заявки (${open.length}):`);
+      for (const o of open.slice(0, 15)) {
+        lines.push(`- ${o.symbol} ${o.side === 'BUY' ? 'покупка' : 'продажа'} ${o.type}${o.ocoGroupId ? ' (нога OCO)' : ''}: количество ${o.requestedQuantity}, ${o.stopPrice ? `стоп ${o.stopPrice}${o.triggered === false ? ' (ещё не сработал)' : ' (сработал)'}, ` : ''}лимит/граница ${o.limitPrice ?? 'нет'}, в резерве ${o.lockedAmount} ${o.lockedAsset}.`);
+      }
+    }
+    lines.push('О рисках: объясняй, что может произойти (проскальзывание, гэп за границу стопа, частичное исполнение, комиссия), и как это считается в VeltriX. Не советуй, что купить или продать, и не обещай результат.');
   }
   return lines.join('\n');
 }

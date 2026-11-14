@@ -31,6 +31,8 @@ const GROUPS: readonly { title: string; items: readonly NavItem[] }[] = [
       { href: '/markets', label: 'Рынок', icon: 'show-chart', match: ['/coin', '/compare', '/favorites'] },
       { href: '/trade', label: 'Терминал', icon: 'candlestick-chart', match: ['/orderbook'] },
       { href: '/portfolio', label: 'Портфель', icon: 'donut-large' },
+      { href: '/analytics', label: 'Аналитика', icon: 'insights' },
+      { href: '/journal', label: 'Журнал', icon: 'edit-note' },
       { href: '/history', label: 'История', icon: 'receipt-long' },
     ],
   },

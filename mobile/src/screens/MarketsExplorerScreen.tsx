@@ -24,6 +24,7 @@ import {
 import { formatTime } from '../utils/format';
 import { readable, useLayout } from '../ui/layout';
 import { CoinTableHeader, CoinTableRow } from '../components/CoinTableRow';
+import { MarketPulse } from './MarketPulse';
 
 const ALL_KEY = 'all';
 
@@ -168,6 +169,9 @@ export default function MarketsExplorerScreen({ onCoinPress }: MarketsExplorerSc
           {`Нет в списке CoinGecko, поэтому скрыто: ${categories.resolved.missing.map((item) => item.label).join(', ')}.`}
         </Text>
       ) : null}
+
+      {/* Phase 11: market pulse and the analytics of the VeltriX pairs, on the full list without a search. */}
+      {selectedCategory === null && query.trim() === '' && market.coins.length > 0 ? <MarketPulse coins={market.coins} updatedAt={market.updatedAt} onCoinPress={(coin) => onCoinPress?.(coin)} /> : null}
 
       <View style={styles.sortRow}>
         <ExplorerSortBar value={sort} onChange={setSort} />

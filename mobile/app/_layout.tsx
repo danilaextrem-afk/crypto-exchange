@@ -64,6 +64,8 @@ export default function RootLayout() {
               <Stack.Screen name="coin/[id]" />
               <Stack.Screen name="orderbook/[symbol]" />
               <Stack.Screen name="history" />
+              <Stack.Screen name="analytics" />
+              <Stack.Screen name="journal" />
               <Stack.Screen name="favorites" />
               <Stack.Screen name="converter" />
               <Stack.Screen name="price-alerts" />
