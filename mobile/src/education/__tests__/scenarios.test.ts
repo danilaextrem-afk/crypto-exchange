@@ -1,5 +1,5 @@
-import { SAMPLE_BOOK, SCENARIOS, defaultValues, fmt, getScenario, stopScenarioPath } from '../scenarios';
-import { applyTrade, cancelResting, limitLegFills, matchAgainstBook, newRestingOrder, simulateOco, simulateStop, stopTriggers } from '../sim';
+import { SAMPLE_BOOK, SCENARIOS, defaultValues, fmt, futuresPath, getScenario, stopScenarioPath } from '../scenarios';
+import { applyTrade, cancelResting, limitLegFills, liquidationPrice, matchAgainstBook, newRestingOrder, positionNotional, simulateFutures, simulateOco, simulateStop, stopLossPrice, stopTriggers, unrealisedPnl } from '../sim';
 
 function sub(actual: unknown, expected: Record<string, unknown>): void {
   for (const k of Object.keys(expected)) expect((actual as Record<string, unknown>)[k]).toEqual(expected[k]);
@@ -110,7 +110,7 @@ describe('partial fill and cancel', () => {
 
 describe('scenarios', () => {
   it('has at least 4, each with a unique id and steps for every parameter combination', () => {
-    expect(SCENARIOS.length >= 4).toBe(true);
+    expect(SCENARIOS.length >= 6).toBe(true);
     expect(new Set(SCENARIOS.map((s) => s.id)).size).toBe(SCENARIOS.length);
     for (const s of SCENARIOS) {
       const combos = s.params.reduce<Record<string, string>[]>((acc, p) => acc.flatMap((a) => p.options.map((o) => ({ ...a, [p.key]: o.value }))), [{}]);
@@ -147,5 +147,57 @@ describe('scenarios', () => {
     expect(fmt(1.5)).toBe('1,5');
     expect(fmt(2)).toBe('2');
     expect(fmt(0.45)).toBe('0,45');
+  });
+});
+
+describe('futures liquidation and stop-loss', () => {
+  it('computes notional, liquidation and stop prices', () => {
+    expect(positionNotional(100, 10)).toBe(1000);
+    expect(liquidationPrice('LONG', 100, 10)).toBe(90.5);
+    expect(liquidationPrice('SHORT', 100, 10)).toBe(109.5);
+    expect(liquidationPrice('LONG', 100, 1)).toBe(0.5);
+    expect(liquidationPrice('LONG', 0, 5)).toBe(0);
+    expect(stopLossPrice('LONG', 100, 3)).toBe(97);
+    expect(stopLossPrice('SHORT', 100, 3)).toBe(103);
+  });
+  it('higher leverage brings liquidation closer to entry', () => {
+    const gaps = [2, 5, 10, 20].map((l) => 100 - liquidationPrice('LONG', 100, l));
+    expect(gaps).toEqual([...gaps].sort((a, b) => b - a));
+  });
+  it('computes unrealised pnl for both sides', () => {
+    expect(unrealisedPnl('LONG', 100, 95, 1000)).toBe(-50);
+    expect(unrealisedPnl('SHORT', 100, 95, 1000)).toBe(50);
+  });
+  it('liquidates at 20x before an 8% stop, but the stop wins at 5x', () => {
+    const path = futuresPath('LONG');
+    const hi = simulateFutures('LONG', 100, 20, 100, 8, path);
+    expect(hi.outcome).toBe('LIQUIDATED');
+    expect(hi.pnl).toBe(-100);
+    expect(hi.exitPrice).toBe(95.5);
+    const lo = simulateFutures('LONG', 100, 5, 100, 8, path);
+    expect(lo.outcome).toBe('STOPPED');
+    expect(lo.exitPrice).toBe(92);
+    expect(lo.pnl).toBe(-40);
+  });
+  it('without a stop the position stays open at low leverage and equity never drops below zero', () => {
+    const open = simulateFutures('LONG', 100, 2, 100, null, futuresPath('LONG'));
+    expect(open.outcome).toBe('OPEN');
+    expect(open.exitIndex).toBeNull();
+    for (const t of simulateFutures('SHORT', 100, 20, 100, null, futuresPath('SHORT')).ticks) expect(t.equity >= 0).toBe(true);
+  });
+  it('short paths mirror long paths', () => {
+    expect(futuresPath('SHORT')[9]).toBe(118);
+    expect(simulateFutures('SHORT', 100, 10, 100, 3, futuresPath('SHORT')).outcome).toBe('STOPPED');
+  });
+  it('scenario explains every combination and mentions DEMO and the outcome', () => {
+    const s = getScenario('liquidation-stop')!;
+    for (const leverage of ['2', '5', '10', '20']) for (const stop of ['none', '3', '8']) for (const side of ['LONG', 'SHORT']) {
+      const steps = s.run({ side, leverage, stop });
+      expect(steps[steps.length - 1]!.text).toContain('DEMO');
+      expect(steps[0]!.text).toContain('выдуман');
+    }
+    expect(s.run({ side: 'LONG', leverage: '20', stop: '8' }).some((x) => x.text.includes('не успел сработать'))).toBe(true);
+    expect(s.run({ side: 'LONG', leverage: '5', stop: '3' }).some((x) => x.text.includes('убыток ограничен'))).toBe(true);
+    expect(s.run({ side: 'LONG', leverage: '2', stop: 'none' }).some((x) => x.text.includes('позиция осталась открытой'))).toBe(true);
   });
 });
