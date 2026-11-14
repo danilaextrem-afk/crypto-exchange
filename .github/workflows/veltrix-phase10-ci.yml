@@ -1,10 +1,10 @@
 name: VeltriX — release gate (tests, types, audit, Docker, load smoke)
 
-# Runs on every push to a phase-10 branch and on pull requests into veltrix.
+# Runs on every push to a phase-10 branch and to veltrix-final-release and on pull requests into veltrix.
 # Nothing here deploys anything and no secret is used: tests use local imitations of the exchange.
 on:
   push:
-    branches: ["phase-10-security-infrastructure**"]
+    branches: ["phase-10-security-infrastructure**", veltrix-final-release]
   pull_request:
     branches: [veltrix]
   workflow_dispatch:
