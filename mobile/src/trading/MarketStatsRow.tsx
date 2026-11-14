@@ -23,7 +23,7 @@ export function compactAmount(value: string): string {
  * four numbers that answers «how is the day going» before the user looks at the chart.
  */
 export function MarketStatsRow({ symbol, baseAsset, onSheet = false }: { symbol: string; baseAsset: string; /** On a lime sheet: black figures, direction by ▲/▼. */ onSheet?: boolean }) {
-  const remote = useRemote<MarketTicker24h>(() => api.ticker(symbol), [symbol]);
+  const remote = useRemote<MarketTicker24h>(() => api.ticker(symbol), [symbol], symbol);
   const reload = remote.reload;
   useEffect(() => {
     const timer = setInterval(() => void reload(), REFRESH_MS);

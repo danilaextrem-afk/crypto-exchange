@@ -185,7 +185,7 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
   const [formError, setFormError] = useState<string | null>(null);
   const [limitText, setLimitText] = useState('');
   const [expiry, setExpiry] = useState<Expiry>('gtc');
-  const openOrders = useRemote(() => (symbol === null ? Promise.resolve({ items: [], nextCursor: null }) : api.openOrders(symbol)), [symbol]);
+  const openOrders = useRemote(() => (symbol === null ? Promise.resolve({ items: [], nextCursor: null }) : api.openOrders(symbol)), [symbol], symbol ?? '');
   // Limit orders fill on the server when the price comes: refresh the list while the screen is open.
   const reloadOpen = openOrders.reload;
   const reloadAccount = account.reload;
@@ -206,6 +206,22 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
   const [sending, setSending] = useState(false);
   const [result, setResult] = useState<DemoOrder | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
+  // Prices, quantity and the outcome belong to ONE pair: switching clears them (a limit price typed for
+  // BTC must never end up in an ETH order), and a confirmation open for the previous pair is dismissed.
+  const formSymbol = useRef<string | null>(symbol);
+  useEffect(() => {
+    if (formSymbol.current === symbol) return;
+    formSymbol.current = symbol;
+    setLimitText('');
+    setStopText('');
+    setQuantity('');
+    setTouched(false);
+    setFormError(null);
+    setResult(null);
+    setSendError(null);
+    setPad(null);
+    setPending((p) => (p !== null && p.symbol !== symbol ? null : p));
+  }, [symbol]);
 
   const balance = useCallback((asset: string) => account.data?.balances.find((b) => b.asset === asset)?.free ?? '0', [account.data]);
   const lockedOf = useCallback((asset: string) => account.data?.balances.find((b) => b.asset === asset)?.locked ?? '0', [account.data]);

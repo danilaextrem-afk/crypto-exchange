@@ -9,7 +9,8 @@ import { clampView } from './candleModel';
  * Pure (de)serialisation with a versioned schema; anything unreadable falls back to defaults field
  * by field, so one bad value never throws away the rest and never crashes the chart.
  */
-export const CHART_SETTINGS_VERSION = 1;
+/** v2 adds MACD / Stochastic / VWAP flags and parameters; v1 data is migrated field by field. */
+export const CHART_SETTINGS_VERSION = 2;
 export const CHART_SETTINGS_KEY = 'veltrix.chart.settings.v1';
 export const MAX_PAIRS = 100;
 
@@ -22,6 +23,9 @@ export interface IndicatorFlags {
   bb: boolean;
   rsi: boolean;
   volume: boolean;
+  macd: boolean;
+  stoch: boolean;
+  vwap: boolean;
 }
 export interface IndicatorParams {
   ma7: number;
@@ -30,6 +34,12 @@ export interface IndicatorParams {
   rsiPeriod: number;
   bbPeriod: number;
   bbWidth: number;
+  macdFast: number;
+  macdSlow: number;
+  macdSignal: number;
+  stochK: number;
+  stochSmooth: number;
+  stochD: number;
 }
 export interface ChartSettings {
   version: typeof CHART_SETTINGS_VERSION;
@@ -39,8 +49,8 @@ export interface ChartSettings {
   drawings: Record<string, Drawing[]>;
 }
 
-export const DEFAULT_PARAMS: IndicatorParams = { ma7: 7, ma25: 25, ema20: 20, rsiPeriod: 14, bbPeriod: 20, bbWidth: 2 };
-export const DEFAULT_INDICATORS: IndicatorFlags = { ma7: true, ma25: true, ema20: false, bb: false, rsi: false, volume: true };
+export const DEFAULT_PARAMS: IndicatorParams = { ma7: 7, ma25: 25, ema20: 20, rsiPeriod: 14, bbPeriod: 20, bbWidth: 2, macdFast: 12, macdSlow: 26, macdSignal: 9, stochK: 14, stochSmooth: 3, stochD: 3 };
+export const DEFAULT_INDICATORS: IndicatorFlags = { ma7: true, ma25: true, ema20: false, bb: false, rsi: false, volume: true, macd: false, stoch: false, vwap: false };
 
 export function defaultSettings(): ChartSettings {
   return { version: CHART_SETTINGS_VERSION, interval: '1h', indicators: { ...DEFAULT_INDICATORS }, params: { ...DEFAULT_PARAMS }, drawings: {} };
@@ -75,6 +85,50 @@ export function capDrawings(list: readonly Drawing[], cap = MAX_DRAWINGS_PER_PAI
   return list.slice(0, cap);
 }
 
+/** Allowed range of every editable parameter (integers unless `step` is fractional). */
+export interface ParamSpec {
+  readonly key: keyof IndicatorParams;
+  readonly label: string;
+  readonly min: number;
+  readonly max: number;
+  readonly integer: boolean;
+}
+export const PARAM_SPECS: readonly ParamSpec[] = [
+  { key: 'ma7', label: 'MA 1: период', min: 2, max: 200, integer: true },
+  { key: 'ma25', label: 'MA 2: период', min: 2, max: 200, integer: true },
+  { key: 'ema20', label: 'EMA: период', min: 2, max: 200, integer: true },
+  { key: 'bbPeriod', label: 'Боллинджер: период', min: 2, max: 100, integer: true },
+  { key: 'bbWidth', label: 'Боллинджер: ширина σ', min: 0.5, max: 4, integer: false },
+  { key: 'rsiPeriod', label: 'RSI: период', min: 2, max: 100, integer: true },
+  { key: 'macdFast', label: 'MACD: быстрая', min: 2, max: 100, integer: true },
+  { key: 'macdSlow', label: 'MACD: медленная', min: 3, max: 200, integer: true },
+  { key: 'macdSignal', label: 'MACD: сигнал', min: 2, max: 100, integer: true },
+  { key: 'stochK', label: 'Stoch: период %K', min: 2, max: 100, integer: true },
+  { key: 'stochSmooth', label: 'Stoch: сглаживание %K', min: 1, max: 20, integer: true },
+  { key: 'stochD', label: 'Stoch: период %D', min: 1, max: 20, integer: true },
+];
+
+/** MACD needs fast < slow; an impossible pair falls back to the defaults together. */
+export function normalizeParams(params: IndicatorParams): IndicatorParams {
+  return params.macdFast < params.macdSlow ? params : { ...params, macdFast: DEFAULT_PARAMS.macdFast, macdSlow: DEFAULT_PARAMS.macdSlow };
+}
+
+export type ParamEdit = { ok: true; params: IndicatorParams } | { ok: false; message: string };
+
+/** Validates the text typed into a parameter field and returns the new parameters, or a reason it was refused. */
+export function editParam(params: IndicatorParams, key: keyof IndicatorParams, text: string): ParamEdit {
+  const spec = PARAM_SPECS.find((p) => p.key === key);
+  if (spec === undefined) return { ok: false, message: 'Неизвестный параметр' };
+  const normalized = text.trim().replace(',', '.');
+  if (!/^\d+(\.\d+)?$/.test(normalized)) return { ok: false, message: 'Введите число' };
+  const value = Number(normalized);
+  if (spec.integer && !Number.isInteger(value)) return { ok: false, message: 'Нужно целое число' };
+  if (!(value >= spec.min && value <= spec.max)) return { ok: false, message: `От ${spec.min} до ${spec.max}` };
+  const next = { ...params, [key]: value };
+  if (next.macdFast >= next.macdSlow) return { ok: false, message: 'Быстрая MACD должна быть меньше медленной' };
+  return { ok: true, params: next };
+}
+
 export interface ParseResult {
   settings: ChartSettings;
   /** true = the stored text was unreadable / of an unknown version and defaults were used. */
@@ -91,8 +145,8 @@ export function parseSettings(raw: string | null): ParseResult {
   } catch {
     return { settings: defaults, recovered: true };
   }
-  // Only the current version is understood; a future/unknown one is not guessed at (older app after a downgrade).
-  if (!isObject(data) || data.version !== CHART_SETTINGS_VERSION) return { settings: defaults, recovered: true };
+  // v1 is migrated (missing fields take defaults); a future/unknown version is not guessed at (older app after a downgrade).
+  if (!isObject(data) || (data.version !== CHART_SETTINGS_VERSION && data.version !== 1)) return { settings: defaults, recovered: true };
   const settings = defaultSettings();
   if ((INTERVAL_VALUES as readonly unknown[]).includes(data.interval)) settings.interval = data.interval as CandleInterval;
   if (isObject(data.indicators)) {
@@ -110,7 +164,14 @@ export function parseSettings(raw: string | null): ParseResult {
       rsiPeriod: intIn(p.rsiPeriod, 2, 100, DEFAULT_PARAMS.rsiPeriod),
       bbPeriod: intIn(p.bbPeriod, 2, 100, DEFAULT_PARAMS.bbPeriod),
       bbWidth: isNum(p.bbWidth) && p.bbWidth >= 0.5 && p.bbWidth <= 4 ? p.bbWidth : DEFAULT_PARAMS.bbWidth,
+      macdFast: intIn(p.macdFast, 2, 100, DEFAULT_PARAMS.macdFast),
+      macdSlow: intIn(p.macdSlow, 3, 200, DEFAULT_PARAMS.macdSlow),
+      macdSignal: intIn(p.macdSignal, 2, 100, DEFAULT_PARAMS.macdSignal),
+      stochK: intIn(p.stochK, 2, 100, DEFAULT_PARAMS.stochK),
+      stochSmooth: intIn(p.stochSmooth, 1, 20, DEFAULT_PARAMS.stochSmooth),
+      stochD: intIn(p.stochD, 1, 20, DEFAULT_PARAMS.stochD),
     };
+    settings.params = normalizeParams(settings.params);
   }
   let recovered = false;
   if (isObject(data.drawings)) {

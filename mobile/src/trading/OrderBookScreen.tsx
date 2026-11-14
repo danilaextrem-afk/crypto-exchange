@@ -45,7 +45,7 @@ const TRADES_REFRESH_MS = 3_000;
 
 /** Public trades at the exchange, newest first. Never contains VeltriX DEMO orders. */
 export function TradeTape({ symbol, baseAsset, dense = false, limit }: { symbol: string; baseAsset: string; dense?: boolean; limit?: number }) {
-  const remote = useRemote<MarketTrades>(() => api.marketTrades(symbol), [symbol]);
+  const remote = useRemote<MarketTrades>(() => api.marketTrades(symbol), [symbol], symbol);
   const now = useNow();
   const reload = remote.reload;
   useEffect(() => {
