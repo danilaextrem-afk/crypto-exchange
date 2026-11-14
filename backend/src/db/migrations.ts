@@ -644,4 +644,27 @@ CREATE TABLE webauthn_challenges (
 CREATE INDEX webauthn_challenges_expires ON webauthn_challenges(expires_at);
 `,
   },
+  {
+    // 18 futures, 19 community; 22 passkeys; 25 community reactions (18, 19, 22, 23, 24 belong to other work).
+    version: 25,
+    name: 'Community: reactions on posts and comments',
+    sql: `
+-- One row per (user, target, kind): the primary key makes toggling idempotent and one-reaction-per-kind structural.
+-- target_id is a post or comment id (polymorphic, so no foreign key); triggers below remove the rows with their target.
+CREATE TABLE community_reactions (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  target_type TEXT NOT NULL CHECK (target_type IN ('post', 'comment')),
+  target_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('like', 'useful', 'question')),
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, target_type, target_id, kind)
+) WITHOUT ROWID;
+-- Count queries: all reactions of one target, grouped by kind.
+CREATE INDEX community_reactions_target ON community_reactions(target_type, target_id, kind);
+CREATE TRIGGER community_reactions_post_gone AFTER DELETE ON community_posts
+BEGIN DELETE FROM community_reactions WHERE target_type = 'post' AND target_id = OLD.id; END;
+CREATE TRIGGER community_reactions_comment_gone AFTER DELETE ON community_comments
+BEGIN DELETE FROM community_reactions WHERE target_type = 'comment' AND target_id = OLD.id; END;
+`,
+  },
 ];

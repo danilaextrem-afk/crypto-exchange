@@ -8,8 +8,8 @@ import { badRequest, cursorParam, intParam } from '../common/validate.ts';
 import type { BodyReader } from '../common/validate.ts';
 import type { FeatureFlags } from '../admin/feature-flags.ts';
 import type { Permission } from '../admin/admin-service.ts';
-import type { CommunityService, ReportReason, TargetType } from './community-service.ts';
-import { REPORT_REASONS, TARGET_TYPES } from './community-service.ts';
+import type { CommunityService, ReactionKind, ReportReason, TargetType } from './community-service.ts';
+import { REACTION_KINDS, REPORT_REASONS, TARGET_TYPES } from './community-service.ts';
 import { COMMUNITY_RULES, LIMITS, RULES_VERSION } from './text.ts';
 
 interface RouteCtx {
@@ -100,6 +100,20 @@ export function communityRoutes(deps: { community: CommunityService; flags?: Fea
       reader.finish();
       return ok(community.createComment(auth.userId, idOf(params, 'cpo'), t), 201);
     }),
+    route('POST', `/posts/${ID}/reactions`, async ({ auth, params, body }) => {
+      const reader = await body();
+      const kind = reader.oneOf('kind', REACTION_KINDS) as ReactionKind;
+      const active = reader.optionalBoolean('active');
+      reader.finish();
+      return ok(community.setReaction(auth.userId, 'post', idOf(params, 'cpo'), kind, active ?? true));
+    }),
+    route('POST', `/comments/${ID}/reactions`, async ({ auth, params, body }) => {
+      const reader = await body();
+      const kind = reader.oneOf('kind', REACTION_KINDS) as ReactionKind;
+      const active = reader.optionalBoolean('active');
+      reader.finish();
+      return ok(community.setReaction(auth.userId, 'comment', idOf(params, 'ccm'), kind, active ?? true));
+    }),
     route('PATCH', `/comments/${ID}`, async ({ auth, params, body }) => {
       const reader = await body();
       const t = text(reader);
@@ -133,8 +147,9 @@ export function communityRoutes(deps: { community: CommunityService; flags?: Fea
       const targetType = reader.string('targetType', { max: 10, pattern: /^(post|comment)$/, hint: 'targetType: post or comment' }) as 'post' | 'comment';
       const targetId = reader.string('targetId', { max: 80, pattern: /^[a-z]{3}_[A-Za-z0-9-]{8,64}$/ });
       const reason = reasonText(reader);
+      const purgeReactions = reader.optionalBoolean('purgeReactions') ?? false;
       reader.finish();
-      community.hide(auth.userId, ip, { targetType, targetId, reason });
+      community.hide(auth.userId, ip, { targetType, targetId, reason, purgeReactions });
       return ok({ hidden: true });
     }),
     moderate('POST', '/restore', async ({ auth, ip, body }) => {
@@ -153,6 +168,13 @@ export function communityRoutes(deps: { community: CommunityService; flags?: Fea
       reader.finish();
       const hours = Number(hoursText);
       return ok(community.mute(auth.userId, ip, { profileId, hours, reason }));
+    }),
+    moderate('POST', '/reactions/remove', async ({ auth, ip, body }) => {
+      const reader = await body();
+      const profileId = reader.string('profileId', { max: 80, pattern: /^mbr_[A-Za-z0-9-]{8,64}$/ });
+      const reason = reasonText(reader);
+      reader.finish();
+      return ok(community.removeUserReactions(auth.userId, ip, { profileId, reason }));
     }),
     moderate('POST', '/unmute', async ({ auth, ip, body }) => {
       const reader = await body();

@@ -8,8 +8,8 @@ import { colors, radius, spacing, typography } from '../theme';
 import { Banner, Card, Chip, Pill, SectionLabel, Tabs, TextField } from '../ui/kit';
 import { readable, useLayout } from '../ui/layout';
 import { community } from './communityApi';
-import { initial, isModerator, MUTE_CHOICES, mergePage, REPORT_REASON_LABEL, REPORT_REASONS, reasonMessage, TARGET_LABEL, textState, timeAgo, untilLabel } from './communityModel';
-import type { CommentView, CommunityMe, CommunityRules, MemberView, PostView, ProfileView, ReportItem, ReportReason, ReportTarget } from './types';
+import { applyReaction, initial, isModerator, MUTE_CHOICES, mergePage, REACTION_META, reactionA11y, REPORT_REASON_LABEL, REPORT_REASONS, reasonMessage, TARGET_LABEL, textState, timeAgo, untilLabel } from './communityModel';
+import type { CommentView, CommunityMe, CommunityRules, MemberView, PostView, ProfileView, ReactionKind, ReactionSummary, ReportItem, ReportReason, ReportTarget } from './types';
 
 /**
  * «Сообщество»: feed, composer, post with comments, profiles, reports, rules and the moderation queue.
@@ -46,6 +46,43 @@ function Author({ member, at, edited, onOpen }: { member: MemberView; at: number
       </View>
       {member.staff ? <Pill label="Команда" tone="accent" /> : null}
     </Pressable>
+  );
+}
+
+/**
+ * Reaction buttons with counts. A tap updates the screen at once (optimistic) and is sent as an explicit
+ * on/off state; on an error the previous numbers come back and the reason is shown. Only the newest answer wins.
+ */
+function ReactionBar({ initialSummary, send }: { initialSummary: ReactionSummary; send: (kind: ReactionKind, active: boolean) => Promise<ReactionSummary> }) {
+  const [summary, setSummary] = useState(initialSummary);
+  const [error, setError] = useState<string | null>(null);
+  const seq = useRef(0);
+  const toggle = (kind: ReactionKind) => {
+    const before = summary;
+    const next = applyReaction(before, kind, !before.mine.includes(kind));
+    const mine = ++seq.current;
+    setError(null);
+    setSummary(next);
+    send(kind, next.mine.includes(kind)).then(
+      (server) => { if (seq.current === mine) setSummary(server); },
+      (e: unknown) => { if (seq.current === mine) { setSummary(before); setError(explain(e)); } },
+    );
+  };
+  return (
+    <View style={styles.gap}>
+      <View style={styles.wrap} accessibilityRole="toolbar" accessibilityLabel="Реакции">
+        {REACTION_META.map((m) => {
+          const selected = summary.mine.includes(m.kind);
+          const count = summary.counts[m.kind];
+          return (
+            <Pressable key={m.kind} accessibilityRole="button" accessibilityLabel={reactionA11y(m.label, count, selected)} accessibilityState={{ selected }} onPress={() => toggle(m.kind)} style={[styles.reaction, selected && styles.reactionOn]}>
+              <Text style={[typography.caption, selected ? styles.reactionTextOn : styles.muted]}>{count > 0 ? `${m.label} · ${count}` : m.label}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
+      {error !== null ? <Text accessibilityLiveRegion="polite" style={[typography.caption, styles.errorText]}>{error}</Text> : null}
+    </View>
   );
 }
 
@@ -148,6 +185,7 @@ function PostCard({ post, onOpen, onOpenMember }: { post: PostView; onOpen: () =
       <Pressable accessibilityRole="button" accessibilityLabel="Открыть публикацию" onPress={onOpen}>
         <Text style={[typography.body, styles.text]}>{post.text}</Text>
       </Pressable>
+      <ReactionBar initialSummary={post.reactions} send={(kind, active) => community.reactToPost(post.id, kind, active)} />
       <Pressable accessibilityRole="button" onPress={onOpen}>
         <Text style={[typography.caption, styles.link]}>{post.commentCount === 0 ? 'Ответить' : `Комментарии: ${post.commentCount}`}</Text>
       </Pressable>
@@ -259,6 +297,7 @@ function PostDetail({ id, me, onBack, onOpenMember }: { id: string; me: Communit
       <Card style={styles.gap}>
         <Author member={post.author} at={post.createdAt} edited={post.editedAt !== null} onOpen={() => onOpenMember(post.author.id)} />
         <Text selectable style={[typography.body, styles.text]}>{post.text}</Text>
+        <ReactionBar initialSummary={post.reactions} send={(kind, active) => community.reactToPost(post.id, kind, active)} />
         <View style={styles.row}>
           {post.mine ? <Button label="Удалить" variant="danger" compact onPress={() => void guard(async () => { await community.deletePost(post.id); onBack(); })} /> : <Button label="Пожаловаться" variant="ghost" compact onPress={() => setReporting({ type: 'post', id: post.id })} />}
         </View>
@@ -271,6 +310,7 @@ function PostDetail({ id, me, onBack, onOpenMember }: { id: string; me: Communit
         <Card key={c.id} style={styles.gap}>
           <Author member={c.author} at={c.createdAt} edited={c.editedAt !== null} onOpen={() => onOpenMember(c.author.id)} />
           <Text selectable style={[typography.body, styles.text]}>{c.text}</Text>
+          <ReactionBar initialSummary={c.reactions} send={(kind, active) => community.reactToComment(c.id, kind, active)} />
           <View style={styles.row}>
             {c.mine ? <Button label="Удалить" variant="ghost" compact onPress={() => void guard(async () => { await community.deleteComment(c.id); setComments((cur) => cur.filter((x) => x.id !== c.id)); })} /> : <Button label="Пожаловаться" variant="ghost" compact onPress={() => setReporting({ type: 'comment', id: c.id })} />}
           </View>
@@ -512,4 +552,8 @@ const styles = StyleSheet.create({
   text: { color: colors.textPrimary },
   muted: { color: colors.textSecondary },
   link: { color: colors.accent },
+  errorText: { color: colors.negative },
+  reaction: { minHeight: 44, paddingHorizontal: spacing.md, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.border, alignItems: 'center', justifyContent: 'center' },
+  reactionOn: { backgroundColor: colors.accentMuted, borderColor: colors.accentBorder },
+  reactionTextOn: { color: colors.accent, fontWeight: '700' },
 });
