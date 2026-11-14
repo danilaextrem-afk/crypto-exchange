@@ -160,7 +160,7 @@ declare module 'react-native-safe-area-context' {
   export function useSafeAreaInsets(): { top: number; bottom: number; left: number; right: number };
 }
 declare module '@react-native-async-storage/async-storage' {
-  const AsyncStorage: { getItem(k: string): Promise<string | null>; setItem(k: string, v: string): Promise<void>; removeItem(k: string): Promise<void> };
+  const AsyncStorage: { getItem(k: string): Promise<string | null>; setItem(k: string, v: string): Promise<void>; removeItem(k: string): Promise<void>; getAllKeys(): Promise<readonly string[]> };
   export default AsyncStorage;
 }
 declare module 'expo-secure-store' {
