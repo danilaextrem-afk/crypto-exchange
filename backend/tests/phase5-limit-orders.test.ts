@@ -34,6 +34,9 @@ function demoConfig(overrides: Partial<DemoConfig> = {}): DemoConfig {
     maxOpenOrders: 50,
     limitPriceBandPercent: D('50'),
     limitCheckMs: 1000,
+    futuresMaxOpenPositions: 20,
+    futuresMaxMarginSharePercent: D('90'),
+    futuresMaxLeverageByPair: {},
     ...overrides,
   };
 }

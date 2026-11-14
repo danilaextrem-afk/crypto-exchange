@@ -116,3 +116,37 @@ export function settleClose(input: { marginReturned: Decimal; rawPnl: Decimal; f
   const fee = input.fee.gt(payout) ? payout : input.fee;
   return { marginReturned, pnl, fee, net: payout.sub(fee), rawPnl };
 }
+
+// ------------------------------------------------------------------ stop loss / take profit
+
+/** The price a position would close at now: LONG at the bid, SHORT at the ask. */
+export type ProtectionKind = 'STOP_LOSS' | 'TAKE_PROFIT';
+
+/**
+ * LONG: liquidation < stop loss < mark. SHORT: mark < stop loss < liquidation. A stop loss on the far side of
+ * the liquidation price could never fire (the liquidation comes first), so it is refused.
+ */
+export function stopLossValid(side: FuturesSide, liq: Decimal, mark: Decimal, stopLoss: Decimal): boolean {
+  return side === 'LONG' ? stopLoss.gt(liq) && stopLoss.lt(mark) : stopLoss.lt(liq) && stopLoss.gt(mark);
+}
+
+/** LONG: take profit above the mark. SHORT: below the mark (and above zero). */
+export function takeProfitValid(side: FuturesSide, mark: Decimal, takeProfit: Decimal): boolean {
+  return takeProfit.isPositive() && (side === 'LONG' ? takeProfit.gt(mark) : takeProfit.lt(mark));
+}
+
+/** The close price (bid for LONG, ask for SHORT) has reached the stop loss. */
+export function isStopLossHit(side: FuturesSide, closePrice: Decimal, stopLoss: Decimal): boolean {
+  return side === 'LONG' ? closePrice.lte(stopLoss) : closePrice.gte(stopLoss);
+}
+
+/** The close price has reached the take profit. */
+export function isTakeProfitHit(side: FuturesSide, closePrice: Decimal, takeProfit: Decimal): boolean {
+  return side === 'LONG' ? closePrice.gte(takeProfit) : closePrice.lte(takeProfit);
+}
+
+/** Margin as a share of the equity in %, 2 decimals rounded up; 0 for an empty account. */
+export function marginSharePercent(totalMargin: Decimal, equity: Decimal): Decimal {
+  if (!equity.isPositive()) return totalMargin.isPositive() ? Decimal.HUNDRED : Decimal.ZERO;
+  return totalMargin.mul(Decimal.HUNDRED).div(equity, 2, 'ceil');
+}

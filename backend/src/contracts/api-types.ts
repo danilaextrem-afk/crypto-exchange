@@ -89,6 +89,10 @@ export type ApiErrorCode =
   | 'WEAK_PASSWORD'
   | 'UNKNOWN_SYMBOL'
   | 'LIMIT_REACHED'
+  | 'INVALID_STOP_LOSS'
+  | 'INVALID_TAKE_PROFIT'
+  | 'LEVERAGE_LIMIT_EXCEEDED'
+  | 'MARGIN_SHARE_LIMIT_EXCEEDED'
   | 'INSUFFICIENT_FUNDS'
   | 'UPSTREAM_UNAVAILABLE'
   | 'AI_UNAVAILABLE'
@@ -1207,6 +1211,7 @@ export interface SecurityEventView {
 export type FuturesSide = 'LONG' | 'SHORT';
 export type FuturesStatus = 'OPEN' | 'CLOSED' | 'LIQUIDATED';
 export type FuturesRisk = 'LOW' | 'MEDIUM' | 'HIGH';
+export type FuturesCloseReason = 'USER' | 'LIQUIDATION' | 'STOP_LOSS' | 'TAKE_PROFIT';
 
 export interface FuturesPosition {
   readonly positionId: string;
@@ -1236,7 +1241,13 @@ export interface FuturesPosition {
   /** Open and close fees paid so far. */
   readonly fees: string;
   readonly closePrice: string | null;
-  readonly closeReason: 'USER' | 'LIQUIDATION' | null;
+  readonly closeReason: FuturesCloseReason | null;
+  /** Stop loss / take profit prices (decimal strings); null = not set. Kept on the closed position for the history. */
+  readonly stopLoss: string | null;
+  readonly takeProfit: string | null;
+  /** Estimated result (PnL after the close fee, loss capped at the margin) if an OPEN position closes at its stop loss / take profit; null without one. */
+  readonly stopLossPnl: string | null;
+  readonly takeProfitPnl: string | null;
   readonly openedAt: number;
   readonly closedAt: number | null;
 }
@@ -1249,6 +1260,10 @@ export interface FuturesLimits {
   readonly minNotional: string;
   readonly maxNotional: string;
   readonly maxOpenPositions: number;
+  /** Total margin of the open positions may be at most this share (%) of the account's DEMO equity. */
+  readonly maxMarginSharePercent: string;
+  /** A maximum leverage below `maxLeverage` for some pairs (symbol → leverage). */
+  readonly maxLeverageByPair: Readonly<Record<string, number>>;
   readonly quoteAsset: string;
 }
 
@@ -1267,6 +1282,11 @@ export interface FuturesPreview {
   readonly required: string;
   readonly available: string;
   readonly enoughFunds: boolean;
+  /** The requested stop loss / take profit (echoed, null when not given) and the estimated result at each (PnL after the close fee). */
+  readonly stopLoss: string | null;
+  readonly takeProfit: string | null;
+  readonly stopLossPnl: string | null;
+  readonly takeProfitPnl: string | null;
 }
 
 export interface FuturesOpenRequest {
@@ -1276,6 +1296,21 @@ export interface FuturesOpenRequest {
   readonly leverage: number;
   /** Margin to commit, in the quote asset (decimal string). */
   readonly margin: string;
+  /** Optional protective prices (decimal strings on the tick grid). */
+  readonly stopLoss?: string;
+  readonly takeProfit?: string;
+}
+
+/** Set / change / remove the stop loss and take profit of an open position. An omitted field stays as it is; null removes it. At least one field is required. */
+export interface FuturesProtectRequest {
+  readonly clientRequestId: string;
+  readonly stopLoss?: string | null;
+  readonly takeProfit?: string | null;
+}
+
+export interface FuturesProtectResponse {
+  readonly position: FuturesPosition;
+  readonly replayed: boolean;
 }
 
 export interface FuturesCloseRequest {
@@ -1301,6 +1336,8 @@ export interface FuturesCloseResponse {
   /** Credited to the free balance by this close. */
   readonly net: string;
   readonly liquidated: boolean;
+  /** Why the position was closed when this close finished it (a partial close: null). */
+  readonly closeReason: FuturesCloseReason | null;
   readonly available: string;
   readonly replayed: boolean;
 }

@@ -3,7 +3,7 @@
  * Money is only ever shown or passed on as decimal strings; the server does all the arithmetic
  * (the only calculation here is splitting a quantity by a percent, done on integers).
  */
-import type { FuturesPosition, FuturesRisk, FuturesSide } from '../api/contracts';
+import type { FuturesCloseReason, FuturesPosition, FuturesRisk, FuturesSide } from '../api/contracts';
 
 export const LEVERAGE_PRESETS: readonly number[] = [1, 2, 3, 5, 10, 15, 20];
 export const CLOSE_PERCENTS: readonly number[] = [25, 50, 75, 100];
@@ -12,6 +12,7 @@ export const RISK_NOTE = 'Демо-режим: средства виртуаль
 
 export const SIDE_LABEL: Record<FuturesSide, string> = { LONG: 'Лонг', SHORT: 'Шорт' };
 export const STATUS_LABEL: Record<FuturesPosition['status'], string> = { OPEN: 'Открыта', CLOSED: 'Закрыта', LIQUIDATED: 'Ликвидирована' };
+export const CLOSE_REASON_LABEL: Record<FuturesCloseReason, string> = { USER: 'закрыта вручную', LIQUIDATION: 'ликвидация', STOP_LOSS: 'сработал стоп-лосс', TAKE_PROFIT: 'сработал тейк-профит' };
 export const RISK_LABEL: Record<FuturesRisk, string> = { LOW: 'Низкий риск', MEDIUM: 'Средний риск', HIGH: 'Высокий риск' };
 
 /** The server's `features.futures`; older servers without the field keep the section (as the other flags do). */
@@ -64,7 +65,7 @@ export function openFormIssue(input: { margin: string; leverage: number | null; 
 }
 
 /** A request key the server accepts (8–64 of letters, digits, _ and -). One per user action. */
-export function newRequestId(prefix: 'open' | 'close', random: () => number = Math.random, now: () => number = Date.now): string {
+export function newRequestId(prefix: 'open' | 'close' | 'protect', random: () => number = Math.random, now: () => number = Date.now): string {
   const noise = Array.from({ length: 3 }, () => Math.floor(random() * 36 ** 4).toString(36).padStart(4, '0')).join('');
   return `${prefix}-${now().toString(36)}-${noise}`;
 }
@@ -110,7 +111,8 @@ export function riskBarPercent(ratio: string | null): number {
   return Math.max(0, Math.min(100, Math.round(Number(ratio))));
 }
 
-export function closeSummary(r: { liquidated: boolean; closedQuantity: string; pnl: string }, base: string): string {
+export function closeSummary(r: { liquidated: boolean; closedQuantity: string; pnl: string; closeReason?: FuturesCloseReason | null }, base: string): string {
+  if (r.closeReason === 'STOP_LOSS' || r.closeReason === 'TAKE_PROFIT') return `${r.closeReason === 'STOP_LOSS' ? 'Сработал стоп-лосс' : 'Сработал тейк-профит'}: закрыто ${r.closedQuantity} ${base} (демо).`;
   if (r.liquidated) return `Позиция ликвидирована: маржа списана (демо). Закрыто ${r.closedQuantity} ${base}.`;
   return `Закрыто ${r.closedQuantity} ${base}. Результат: ${r.pnl.startsWith('-') ? '−' + r.pnl.slice(1) : r.pnl} USDT (демо).`;
 }
@@ -118,4 +120,35 @@ export function closeSummary(r: { liquidated: boolean; closedQuantity: string; p
 /** The entry (profile menu, side navigation): shown while the flag is on, or while closing positions is still needed. */
 export function futuresEntryVisible(flagOn: boolean, openPositions: number): boolean {
   return flagOn || openPositions > 0;
+}
+
+export interface ProtectionIssue {
+  readonly field: 'stopLoss' | 'takeProfit';
+  readonly message: string;
+}
+
+/**
+ * A quick local check of a stop loss / take profit against the prices the server sent (the server stays the judge and
+ * also checks the tick grid): LONG — liquidation < stop loss < mark < take profit; SHORT — the mirror image.
+ * Empty text means «not set». Without a mark price nothing can be said.
+ */
+export function protectionIssue(input: { side: FuturesSide; stopLoss: string; takeProfit: string; mark: string | null; liquidation: string | null }): ProtectionIssue | null {
+  const { side, stopLoss, takeProfit, mark, liquidation } = input;
+  const long = side === 'LONG';
+  if (stopLoss !== '') {
+    if (!isPositiveAmount(stopLoss)) return { field: 'stopLoss', message: 'Стоп-лосс — число больше нуля' };
+    if (mark !== null && compareDecimal(stopLoss, mark) !== (long ? -1 : 1)) return { field: 'stopLoss', message: long ? 'Стоп-лосс лонга должен быть ниже текущей цены' : 'Стоп-лосс шорта должен быть выше текущей цены' };
+    if (liquidation !== null && compareDecimal(stopLoss, liquidation) !== (long ? 1 : -1)) return { field: 'stopLoss', message: long ? 'Стоп-лосс должен быть выше цены ликвидации' : 'Стоп-лосс должен быть ниже цены ликвидации' };
+  }
+  if (takeProfit !== '') {
+    if (!isPositiveAmount(takeProfit)) return { field: 'takeProfit', message: 'Тейк-профит — число больше нуля' };
+    if (mark !== null && compareDecimal(takeProfit, mark) !== (long ? 1 : -1)) return { field: 'takeProfit', message: long ? 'Тейк-профит лонга должен быть выше текущей цены' : 'Тейк-профит шорта должен быть ниже текущей цены' };
+  }
+  return null;
+}
+
+/** «+12,3 USDT» → the estimate line shown next to a level; null estimate = nothing to show. */
+export function levelEstimate(label: string, pnl: string | null): string | null {
+  if (pnl === null) return null;
+  return `${label}: ${pnl.startsWith('-') ? '−' + pnl.slice(1) : pnl} USDT после комиссии`;
 }

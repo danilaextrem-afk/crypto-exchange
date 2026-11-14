@@ -327,27 +327,33 @@ Phase 11. Отдаёт `MarketIntelligence` по всем парам VeltriX. Ц
 `text/csv` (UTF-8 с BOM) со всеми записями. Ячейки, которые начинаются с `= + - @`, экранируются против формул в таблицах; числа остаются числами.
 
 ## Симулятор фьючерсов (DEMO)
-Виртуальные средства демо-счёта, подробности — `docs/final/FUTURES-SIMULATOR.md`. Флаг `futures` выключен — открытие и расчёт (`preview`) отвечают `403 FEATURE_DISABLED`; чтение своих позиций, история и закрытие (только уменьшение позиции) работают. Чужая позиция — `404`.
+Виртуальные средства демо-счёта, подробности — `docs/final/FUTURES-SIMULATOR.md`. Флаг `futures` выключен — открытие и расчёт (`preview`) отвечают `403 FEATURE_DISABLED`; чтение своих позиций, история, закрытие (только уменьшение позиции) и установка / изменение / снятие стоп-лосса и тейк-профита (снижают риск) работают. Чужая позиция — `404`.
 
 ### `GET /v1/futures/limits` 🔒
-Пределы: плечо, комиссия, поддерживающая маржа, минимальный и максимальный объём, число позиций.
+Пределы: плечо (`maxLeverageByPair` — более низкое плечо для отдельных пар), комиссия, поддерживающая маржа, минимальный и максимальный объём, число позиций, доля капитала под маржой (`maxMarginSharePercent`).
 
 ### `GET /v1/futures/preview` 🔒
-`?symbol=&side=LONG|SHORT&leverage=1..20&margin=` → расчёт того же открытия без записи: цена входа, размер, маржа, комиссия, цена ликвидации, хватает ли средств.
+`?symbol=&side=LONG|SHORT&leverage=1..20&margin=&stopLoss=&takeProfit=` → расчёт того же открытия без записи: цена входа, размер, маржа, комиссия, цена ликвидации, хватает ли средств; при заданных `stopLoss` / `takeProfit` — проверка значений и оценка результата в каждой точке (`stopLossPnl`, `takeProfitPnl`: PnL после комиссии закрытия, убыток не больше маржи).
 
 ### `GET /v1/futures/positions` 🔒
-Открытые позиции с живой ценой закрытия, нереализованным результатом и индикатором риска (`null` без живой цены).
+Открытые позиции с живой ценой закрытия, нереализованным результатом и индикатором риска (`null` без живой цены), стоп-лоссом, тейк-профитом и оценкой результата в них.
 
 ### `POST /v1/futures/positions` 🔒
-`FuturesOpenRequest`: `{ clientRequestId, symbol, side, leverage, margin }` → `201 { position, fee, available, replayed }`.
+`FuturesOpenRequest`: `{ clientRequestId, symbol, side, leverage, margin, stopLoss?, takeProfit? }` → `201 { position, fee, available, replayed }`.
 - Повтор с тем же `clientRequestId` — `200` с первым результатом и `replayed: true`; другие параметры — `409 IDEMPOTENCY_CONFLICT`.
-- Не хватает свободных средств — `409 INSUFFICIENT_FUNDS`; устаревшая котировка — `503 MARKET_DATA_UNAVAILABLE`; больше 20 позиций — `409 LIMIT_REACHED`.
+- Не хватает свободных средств — `409 INSUFFICIENT_FUNDS`; устаревшая котировка — `503 MARKET_DATA_UNAVAILABLE`; слишком много позиций — `409 LIMIT_REACHED`; плечо выше предела пары — `400 LEVERAGE_LIMIT_EXCEEDED`; вся маржа выше допустимой доли капитала — `409 MARGIN_SHARE_LIMIT_EXCEEDED`.
+- `stopLoss` / `takeProfit` — десятичные строки на сетке шага цены. Лонг: `цена ликвидации < stopLoss < цена закрытия` и `takeProfit > цена закрытия`; шорт — зеркально (цена закрытия — bid для лонга, ask для шорта). Иначе `400 INVALID_STOP_LOSS` / `400 INVALID_TAKE_PROFIT` (неверная сторона, за ценой ликвидации, не на сетке, NaN, не положительное число).
 
 ### `GET /v1/futures/positions/{id}` 🔒
 `{ position }`.
 
 ### `POST /v1/futures/positions/{id}/close` 🔒
 `FuturesCloseRequest`: `{ clientRequestId, quantity? }` (без `quantity` — вся позиция) → `201 FuturesCloseResponse`. Цена за ценой ликвидации даёт ликвидацию (`liquidated: true`). Повтор ключа — `200` с первым результатом.
+
+### `POST /v1/futures/positions/{id}/protection` 🔒
+`FuturesProtectRequest`: `{ clientRequestId, stopLoss?, takeProfit? }` → `201 { position, replayed }`. Отсутствующее поле остаётся как есть, `null` снимает уровень, цена — устанавливает или меняет; нужно хотя бы одно поле. Значения проверяются так же, как при открытии, относительно текущей цены закрытия и цены ликвидации (`400 INVALID_STOP_LOSS` / `INVALID_TAKE_PROFIT`; нет живой цены — `503`). Закрытая позиция — `409`, чужая — `404`. Повтор ключа — `200` с первым результатом, другие параметры — `409 IDEMPOTENCY_CONFLICT`. Работает при выключенном флаге `futures`. Событие аудита `futures.protection_changed`.
+
+Сработавший уровень закрывает позицию по цене закрытия такта проверки (`closeReason: "STOP_LOSS"` / `"TAKE_PROFIT"`), с комиссией закрытия, проводками и уведомлением пользователю; при нескольких условиях на одном такте порядок: ликвидация, стоп-лосс, тейк-профит. Частичное закрытие сохраняет уровни. `closeReason` в истории: `USER`, `LIQUIDATION`, `STOP_LOSS`, `TAKE_PROFIT`.
 
 ### `GET /v1/futures/history` 🔒
 `?limit=1..200&cursor=` → страница закрытых и ликвидированных позиций, новые первыми.

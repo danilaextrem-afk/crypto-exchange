@@ -84,6 +84,22 @@ export interface SpreadSettings {
   readonly maxRawSpreadPercent: Decimal;
 }
 
+/** FUTURES_MAX_LEVERAGE_BY_PAIR="BTCUSDT:20,ETHUSDT:10": per-pair maximum leverage (1–20, a configured pair only). */
+function futuresLeverageByPair(r: Reader, symbols: readonly string[]): Record<string, number> {
+  const text = r.str('FUTURES_MAX_LEVERAGE_BY_PAIR', '', /^([A-Z0-9]{4,20}:\d{1,2})?(,[A-Z0-9]{4,20}:\d{1,2})*$/);
+  const out: Record<string, number> = {};
+  for (const part of text === '' ? [] : text.split(',')) {
+    const [symbol = '', value = ''] = part.split(':');
+    const leverage = Number(value);
+    if (!symbols.includes(symbol) || !Number.isInteger(leverage) || leverage < 1 || leverage > 20) {
+      r.problems.push(`FUTURES_MAX_LEVERAGE_BY_PAIR entry "${part}" must be a configured pair with leverage 1–20`);
+      continue;
+    }
+    out[symbol] = leverage;
+  }
+  return out;
+}
+
 export interface DemoConfig {
   readonly feePercent: Decimal;
   readonly initialQuoteBalance: Decimal;
@@ -99,6 +115,12 @@ export interface DemoConfig {
   readonly limitPriceBandPercent: Decimal;
   /** Phase 5: how often open limit orders are checked against the live price, ms. */
   readonly limitCheckMs: number;
+  /** Futures simulator risk limits (virtual funds): open positions per account. */
+  readonly futuresMaxOpenPositions: number;
+  /** Futures simulator: total isolated margin may be at most this share (%) of the account's DEMO equity. */
+  readonly futuresMaxMarginSharePercent: Decimal;
+  /** Futures simulator: a lower maximum leverage for some pairs (symbol → leverage); other pairs use the global maximum. */
+  readonly futuresMaxLeverageByPair: Readonly<Record<string, number>>;
 }
 
 export interface ApiConfig {
@@ -557,6 +579,9 @@ export function loadConfig(env: Env): AppConfig {
     maxOpenOrders: r.int('DEMO_MAX_OPEN_ORDERS', 50, 1, 500),
     limitPriceBandPercent: r.dec('DEMO_LIMIT_PRICE_BAND_PERCENT', '50', '0', '95', { exclusiveMin: true }),
     limitCheckMs: r.int('DEMO_LIMIT_CHECK_MS', 1_000, 100, 60_000),
+    futuresMaxOpenPositions: r.int('FUTURES_MAX_OPEN_POSITIONS', 20, 1, 100),
+    futuresMaxMarginSharePercent: r.dec('FUTURES_MAX_MARGIN_SHARE_PERCENT', '90', '0', '100', { exclusiveMin: true }),
+    futuresMaxLeverageByPair: futuresLeverageByPair(r, pairs.map((p) => p.symbol)),
   };
   if (demo.defaultMaxSlippagePercent.gt(demo.maxSlippagePercentLimit)) {
     r.problems.push('DEMO_DEFAULT_MAX_SLIPPAGE_PERCENT must not exceed DEMO_MAX_SLIPPAGE_PERCENT_LIMIT');

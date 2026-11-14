@@ -1,5 +1,5 @@
 import type { FuturesPosition } from '../../api/contracts';
-import { futuresEntryVisible, closeSummary, compareDecimal, futuresEnabled, isPositiveAmount, mergePage, newRequestId, openFormIssue, parseLeverage, quantityForPercent, riskBarPercent, sanitizeAmount } from '../futuresModel';
+import { CLOSE_REASON_LABEL, futuresEntryVisible, closeSummary, levelEstimate, protectionIssue, compareDecimal, futuresEnabled, isPositiveAmount, mergePage, newRequestId, openFormIssue, parseLeverage, quantityForPercent, riskBarPercent, sanitizeAmount } from '../futuresModel';
 
 const pos = (id: string) => ({ positionId: id }) as unknown as FuturesPosition;
 
@@ -77,5 +77,48 @@ describe('futures simulator: helpers of the screen', () => {
 
   it('the entry stays while positions remain open even if the flag is off', () => {
     expect([futuresEntryVisible(true, 0), futuresEntryVisible(false, 0), futuresEntryVisible(false, 2)]).toEqual([true, false, true]);
+  });
+});
+
+describe('futures simulator: stop loss / take profit helpers', () => {
+  const base = { stopLoss: '', takeProfit: '', mark: '60000', liquidation: '54000' };
+
+  it('LONG: liquidation < stop loss < mark < take profit; empty means not set', () => {
+    expect(protectionIssue({ ...base, side: 'LONG' })).toBeNull();
+    expect(protectionIssue({ ...base, side: 'LONG', stopLoss: '58000', takeProfit: '62000' })).toBeNull();
+    expect(protectionIssue({ ...base, side: 'LONG', stopLoss: '61000' })?.field).toBe('stopLoss');
+    expect(protectionIssue({ ...base, side: 'LONG', stopLoss: '60000' })?.field).toBe('stopLoss');
+    expect(protectionIssue({ ...base, side: 'LONG', stopLoss: '54000' })?.field).toBe('stopLoss');
+    expect(protectionIssue({ ...base, side: 'LONG', stopLoss: '50000' })?.message).toContain('ликвидации');
+    expect(protectionIssue({ ...base, side: 'LONG', takeProfit: '59000' })?.field).toBe('takeProfit');
+  });
+
+  it('SHORT is the mirror image', () => {
+    const short = { ...base, side: 'SHORT' as const, liquidation: '66000' };
+    expect(protectionIssue({ ...short, stopLoss: '62000', takeProfit: '58000' })).toBeNull();
+    expect(protectionIssue({ ...short, stopLoss: '59000' })?.field).toBe('stopLoss');
+    expect(protectionIssue({ ...short, stopLoss: '66000' })?.field).toBe('stopLoss');
+    expect(protectionIssue({ ...short, takeProfit: '61000' })?.field).toBe('takeProfit');
+  });
+
+  it('rejects zero / garbage; without a price nothing else can be said', () => {
+    expect(protectionIssue({ ...base, side: 'LONG', stopLoss: '0' })?.field).toBe('stopLoss');
+    expect(protectionIssue({ ...base, side: 'LONG', takeProfit: '0.00' })?.field).toBe('takeProfit');
+    expect(protectionIssue({ ...base, side: 'LONG', stopLoss: '70000', mark: null, liquidation: null })).toBeNull();
+  });
+
+  it('close reasons are shown in Russian and a trigger has its own summary', () => {
+    expect(CLOSE_REASON_LABEL.STOP_LOSS).toBe('сработал стоп-лосс');
+    expect(CLOSE_REASON_LABEL.TAKE_PROFIT).toBe('сработал тейк-профит');
+    expect(CLOSE_REASON_LABEL.LIQUIDATION).toBe('ликвидация');
+    expect(closeSummary({ liquidated: false, closedQuantity: '0.1', pnl: '-5', closeReason: 'STOP_LOSS' }, 'BTC')).toContain('стоп-лосс');
+    expect(closeSummary({ liquidated: false, closedQuantity: '0.1', pnl: '5', closeReason: 'TAKE_PROFIT' }, 'BTC')).toContain('тейк-профит');
+    expect(closeSummary({ liquidated: false, closedQuantity: '0.1', pnl: '5' }, 'BTC')).toContain('Результат');
+  });
+
+  it('estimate line and the protect request key', () => {
+    expect(levelEstimate('Результат', null)).toBeNull();
+    expect(levelEstimate('Результат', '-12.5')).toBe('Результат: −12.5 USDT после комиссии');
+    expect(/^[A-Za-z0-9_-]{8,64}$/.test(newRequestId('protect'))).toBe(true);
   });
 });

@@ -40,6 +40,8 @@ import type {
   FuturesOpenResponse,
   FuturesPosition,
   FuturesPreview,
+  FuturesProtectRequest,
+  FuturesProtectResponse,
   FuturesSide,
   FeatureFlagView,
   HelpArticle,
@@ -433,8 +435,8 @@ export class VeltrixApi {
     return this.call<FuturesLimits>('GET', '/v1/futures/limits');
   }
 
-  futuresPreview(q: { symbol: string; side: FuturesSide; leverage: number; margin: string }): Promise<FuturesPreview> {
-    return this.call<FuturesPreview>('GET', `/v1/futures/preview${query({ symbol: q.symbol, side: q.side, leverage: q.leverage, margin: q.margin })}`);
+  futuresPreview(q: { symbol: string; side: FuturesSide; leverage: number; margin: string; stopLoss?: string; takeProfit?: string }): Promise<FuturesPreview> {
+    return this.call<FuturesPreview>('GET', `/v1/futures/preview${query({ symbol: q.symbol, side: q.side, leverage: q.leverage, margin: q.margin, stopLoss: q.stopLoss, takeProfit: q.takeProfit })}`);
   }
 
   async futuresPositions(): Promise<FuturesPosition[]> {
@@ -447,6 +449,10 @@ export class VeltrixApi {
 
   futuresOpen(request: FuturesOpenRequest): Promise<FuturesOpenResponse> {
     return this.call<FuturesOpenResponse>('POST', '/v1/futures/positions', { body: request });
+  }
+
+  futuresProtect(positionId: string, request: FuturesProtectRequest): Promise<FuturesProtectResponse> {
+    return this.call<FuturesProtectResponse>('POST', `/v1/futures/positions/${encodeURIComponent(positionId)}/protection`, { body: request });
   }
 
   futuresClose(positionId: string, request: FuturesCloseRequest): Promise<FuturesCloseResponse> {

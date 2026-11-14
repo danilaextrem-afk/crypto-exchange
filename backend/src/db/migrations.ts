@@ -644,4 +644,57 @@ CREATE TABLE webauthn_challenges (
 CREATE INDEX webauthn_challenges_expires ON webauthn_challenges(expires_at);
 `,
   },
+  {
+    // 23 is taken by parallel work; 24 adds futures stop loss / take profit.
+    version: 24,
+    name: 'Futures: stop loss / take profit per position, close reasons STOP_LOSS / TAKE_PROFIT',
+    sql: `
+-- close_reason has a CHECK that cannot be altered in place, so the table is rebuilt (migration 18 stays untouched).
+-- Nothing references futures_positions; rows keep their seq, so history cursors stay valid.
+DROP INDEX futures_positions_user_status;
+DROP INDEX futures_positions_history;
+DROP INDEX futures_positions_wake;
+ALTER TABLE futures_positions RENAME TO futures_positions_old;
+CREATE TABLE futures_positions (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  position_id TEXT NOT NULL UNIQUE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  symbol TEXT NOT NULL,
+  quote_asset TEXT NOT NULL,
+  side TEXT NOT NULL CHECK (side IN ('LONG', 'SHORT')),
+  leverage INTEGER NOT NULL CHECK (leverage BETWEEN 1 AND 20),
+  status TEXT NOT NULL CHECK (status IN ('OPEN', 'CLOSED', 'LIQUIDATED')),
+  quantity TEXT NOT NULL,
+  initial_quantity TEXT NOT NULL,
+  entry_price TEXT NOT NULL,
+  margin TEXT NOT NULL,
+  initial_margin TEXT NOT NULL,
+  liq_price TEXT NOT NULL,
+  liq_wake REAL NOT NULL,
+  realized_pnl TEXT NOT NULL DEFAULT '0',
+  fees TEXT NOT NULL DEFAULT '0',
+  close_price TEXT,
+  close_reason TEXT CHECK (close_reason IN ('USER', 'LIQUIDATION', 'STOP_LOSS', 'TAKE_PROFIT')),
+  opened_at INTEGER NOT NULL,
+  closed_at INTEGER,
+  updated_at INTEGER NOT NULL,
+  -- Optional protective prices (decimal strings); NULL = not set. Checked with the liquidation price on every tick.
+  stop_loss TEXT,
+  take_profit TEXT,
+  -- The same values as REAL: the wake-up index of the price checker (the decision itself is exact decimal).
+  stop_wake REAL,
+  take_wake REAL
+);
+INSERT INTO futures_positions (seq, position_id, user_id, symbol, quote_asset, side, leverage, status, quantity, initial_quantity, entry_price, margin, initial_margin,
+    liq_price, liq_wake, realized_pnl, fees, close_price, close_reason, opened_at, closed_at, updated_at)
+  SELECT seq, position_id, user_id, symbol, quote_asset, side, leverage, status, quantity, initial_quantity, entry_price, margin, initial_margin,
+    liq_price, liq_wake, realized_pnl, fees, close_price, close_reason, opened_at, closed_at, updated_at FROM futures_positions_old;
+DROP TABLE futures_positions_old;
+CREATE INDEX futures_positions_user_status ON futures_positions(user_id, status, seq);
+CREATE INDEX futures_positions_history ON futures_positions(user_id, seq) WHERE status != 'OPEN';
+CREATE INDEX futures_positions_wake ON futures_positions(symbol, side, liq_wake) WHERE status = 'OPEN';
+CREATE INDEX futures_positions_stop ON futures_positions(symbol, side, stop_wake) WHERE status = 'OPEN' AND stop_wake IS NOT NULL;
+CREATE INDEX futures_positions_take ON futures_positions(symbol, side, take_wake) WHERE status = 'OPEN' AND take_wake IS NOT NULL;
+`,
+  },
 ];
