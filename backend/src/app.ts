@@ -234,6 +234,11 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
     onLiquidated: (userId, position) => {
       audit.record('futures.liquidated', { userId, details: { positionId: position.positionId, symbol: position.symbol, side: position.side, leverage: position.leverage } });
       notifications.create(userId, { kind: 'system', title: `Демо-позиция ликвидирована: ${position.symbol}`, body: `${position.side === 'LONG' ? 'Лонг' : 'Шорт'} ${position.leverage}x достиг цены ликвидации, вся маржа позиции списана. Средства виртуальные (DEMO).`, data: { symbol: position.symbol } });
+    },
+    onTriggered: (userId, position, reason) => {
+      const stop = reason === 'STOP_LOSS';
+      audit.record(stop ? 'futures.stop_loss' : 'futures.take_profit', { userId, details: { positionId: position.positionId, symbol: position.symbol, side: position.side, closePrice: position.closePrice, realizedPnl: position.realizedPnl } });
+      notifications.create(userId, { kind: 'system', title: `${stop ? 'Сработал стоп-лосс' : 'Сработал тейк-профит'}: ${position.symbol}`, body: `${position.side === 'LONG' ? 'Лонг' : 'Шорт'} ${position.leverage}x закрыт по цене ${position.closePrice ?? '—'}, результат ${position.realizedPnl} ${config.markets.quoteAsset}. Средства виртуальные (DEMO).`, data: { symbol: position.symbol } });
     }, ...ids });
   const portfolio = new PortfolioService({ futures, ledger, marks, config: config.demo, quoteAsset: config.markets.quoteAsset, db, clock });
   const journal = new JournalService({ db, clock, events: (userId) => portfolio.events(userId), precision: config.demo.quotePrecision });
@@ -634,9 +639,9 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
           logger.warn('Limit order matching failed', { error });
         }
         try {
-          futures.checkLiquidations();
+          futures.checkTriggers();
         } catch (error) {
-          logger.warn('Futures liquidation check failed', { error });
+          logger.warn('Futures trigger check failed', { error });
         }
       }, config.demo.limitCheckMs);
       await new Promise<void>((resolve, reject) => {

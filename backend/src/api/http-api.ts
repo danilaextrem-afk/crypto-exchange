@@ -42,7 +42,7 @@ import { loadIntelligence } from '../market-data/intelligence.ts';
 import { JournalService, parseJournalUpdate } from '../journal/journal-service.ts';
 import { parsePlaceOco, parsePlaceOrder } from './order-request.ts';
 import type { FuturesService } from '../futures/futures-service.ts';
-import { parseFuturesClose, parseFuturesOpen, parseFuturesPreview } from '../futures/futures-request.ts';
+import { parseFuturesClose, parseFuturesOpen, parseFuturesPreview, parseFuturesProtect } from '../futures/futures-request.ts';
 import { toBookView, toPublicConfig, toQuoteView, toStatusView } from './presenters.ts';
 import type { PasskeyService } from '../security/webauthn/passkey-service.ts';
 import { passkeyRoutes } from './passkey-routes.ts';
@@ -878,7 +878,7 @@ function symbolFilter(url: URL): string | null {
         const input = parseFuturesOpen(await readJson(req, config.api.bodyLimitBytes));
         priceCheck(input.symbol, auth.userId);
         const outcome = futures.open(auth.userId, input);
-        if (!outcome.replayed) audit?.record('futures.opened', { userId: auth.userId, ip, details: { positionId: outcome.position.positionId, symbol: outcome.position.symbol, side: outcome.position.side, leverage: outcome.position.leverage } });
+        if (!outcome.replayed) audit?.record('futures.opened', { userId: auth.userId, ip, details: { positionId: outcome.position.positionId, symbol: outcome.position.symbol, side: outcome.position.side, leverage: outcome.position.leverage, stopLoss: outcome.position.stopLoss, takeProfit: outcome.position.takeProfit } });
         return demoOk(outcome, outcome.replayed ? 200 : 201);
       },
     },
@@ -895,6 +895,23 @@ function symbolFilter(url: URL): string | null {
         const input = parseFuturesClose(await readJson(req, config.api.bodyLimitBytes), positionId);
         const outcome = futures.close(auth.userId, input);
         if (!outcome.replayed) audit?.record('futures.closed', { userId: auth.userId, ip, details: { positionId, liquidated: outcome.liquidated, closedQuantity: outcome.closedQuantity } });
+        return demoOk(outcome, outcome.replayed ? 200 : 201);
+      },
+    },
+    {
+      // Risk-reducing, so it stays allowed while the `futures` flag is off (like closing).
+      method: 'POST',
+      pattern: /^\/v1\/futures\/positions\/([^/]+)\/protection$/,
+      auth: true,
+      handler: async ({ auth, req, params, ip }) => {
+        const futures = requireFutures(true);
+        const decision = orderLimiter.take(`user:${auth.userId}`);
+        if (!decision.allowed) throw new AppError(ErrorCodes.RATE_LIMITED, 'Too many orders, slow down', 429, { retryAfterMs: decision.retryAfterMs });
+        const positionId = params[0] ?? '';
+        if (!FUTURES_ID_RE.test(positionId)) throw new AppError(ErrorCodes.NOT_FOUND, 'Позиция не найдена', 404);
+        const input = parseFuturesProtect(await readJson(req, config.api.bodyLimitBytes), positionId);
+        const outcome = futures.protect(auth.userId, input);
+        if (!outcome.replayed) audit?.record('futures.protection_changed', { userId: auth.userId, ip, details: { positionId, stopLoss: outcome.position.stopLoss, takeProfit: outcome.position.takeProfit } });
         return demoOk(outcome, outcome.replayed ? 200 : 201);
       },
     },

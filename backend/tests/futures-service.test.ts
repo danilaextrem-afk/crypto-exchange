@@ -71,7 +71,7 @@ describe('futures service: opening', () => {
   });
 
   it('refuses when the free balance does not cover margin and fee; the balance never goes negative', () => {
-    const { futures, free, books } = rig();
+    const { futures, free, books } = rig({ futuresMaxMarginSharePercent: D('100') }); // the margin-share cap is tested on its own below
     const err = expectAppError(() => futures.open('acc-1', open('LONG', '10000', 5)), 'INSUFFICIENT_FUNDS');
     assert.equal(err.httpStatus, 409);
     // 9990 margin + its fee does not fit either: margin alone fits, margin + fee does not.

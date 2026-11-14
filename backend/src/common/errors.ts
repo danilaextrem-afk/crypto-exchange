@@ -24,6 +24,14 @@ export const ErrorCodes = {
   WEAK_PASSWORD: 'WEAK_PASSWORD',
   UNKNOWN_SYMBOL: 'UNKNOWN_SYMBOL',
   LIMIT_REACHED: 'LIMIT_REACHED',
+  /** Futures: the stop loss is on the wrong side of the price, beyond the liquidation price, or off the tick grid. */
+  INVALID_STOP_LOSS: 'INVALID_STOP_LOSS',
+  /** Futures: the take profit is on the wrong side of the price or off the tick grid. */
+  INVALID_TAKE_PROFIT: 'INVALID_TAKE_PROFIT',
+  /** Futures risk limit: the leverage is above the maximum allowed for the pair. */
+  LEVERAGE_LIMIT_EXCEEDED: 'LEVERAGE_LIMIT_EXCEEDED',
+  /** Futures risk limit: the total margin would exceed the allowed share of the DEMO equity. */
+  MARGIN_SHARE_LIMIT_EXCEEDED: 'MARGIN_SHARE_LIMIT_EXCEEDED',
   UPSTREAM_UNAVAILABLE: 'UPSTREAM_UNAVAILABLE',
   AI_UNAVAILABLE: 'AI_UNAVAILABLE',
   AI_LIMIT_REACHED: 'AI_LIMIT_REACHED',
