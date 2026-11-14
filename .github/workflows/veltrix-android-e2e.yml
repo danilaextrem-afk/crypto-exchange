@@ -6,15 +6,17 @@ name: VeltriX — Android E2E (APK on an emulator, every screen)
 on:
   workflow_dispatch:
   push:
-    branches: [veltrix-design, veltrix-ai-phase9]
-    paths: [".github/workflows/veltrix-android-e2e.yml", "tools/android-e2e/**"]
+    branches: [veltrix-design, veltrix-ai-phase9, veltrix-final-release]
+    # Same ignore list as the build workflow, so that for every built commit there is also an E2E run
+    # (the final release checks that both ran green on the same commit).
+    paths-ignore: ["**.md", "docs/**", ".github/workflows/veltrix-release.yml", ".github/workflows/veltrix-final-release.yml", ".github/workflows/veltrix-ai-live.yml", "RELEASE_VERSION"]
 
 concurrency:
   group: veltrix-android-e2e-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
-  contents: write   # the screenshots are committed back to this branch (docs/design/android-390)
+  contents: write   # the screenshots are committed back to veltrix-design / veltrix-ai-phase9 only (never to veltrix-final-release)
 
 jobs:
   e2e:

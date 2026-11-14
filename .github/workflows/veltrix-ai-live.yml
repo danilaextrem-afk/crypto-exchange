@@ -12,6 +12,9 @@ on:
     branches: [veltrix, veltrix-ai-phase9]
     paths: [".github/workflows/veltrix-ai-live.yml", "backend/src/ai/**", "backend/tests-live/**"]
 
+permissions:
+  contents: read
+
 jobs:
   ai-live:
     runs-on: ubuntu-latest

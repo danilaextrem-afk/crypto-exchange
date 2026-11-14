@@ -10,9 +10,13 @@ name: VeltriX — tests, Android APK/AAB, emulator smoke test
 
 on:
   push:
-    branches: [veltrix]
-    paths-ignore: ["**.md", "docs/**", ".github/workflows/veltrix-release.yml", ".github/workflows/veltrix-ai-live.yml", "RELEASE_VERSION"]
+    branches: [veltrix, veltrix-final-release]
+    paths-ignore: ["**.md", "docs/**", ".github/workflows/veltrix-release.yml", ".github/workflows/veltrix-final-release.yml", ".github/workflows/veltrix-ai-live.yml", "RELEASE_VERSION"]
   workflow_dispatch:
+
+# Least privilege: nothing here writes to the repository. The docker job adds packages: write itself.
+permissions:
+  contents: read
 
 concurrency:
   group: veltrix-${{ github.ref }}
