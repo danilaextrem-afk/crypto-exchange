@@ -364,6 +364,49 @@ try {
     await shot('15-converter');
     await page.getByRole('button', { name: 'Назад' }).click();
   });
+  await step('futures simulator (DEMO): preview with liquidation price, open a LONG, margin is reserved, close, funds come back', async () => {
+    await page.locator('.tab', { hasText: 'Профиль' }).click();
+    await button('Фьючерсы (демо)').click();
+    await text('Фьючерсы · ДЕМО').waitFor({ timeout: 10_000 });
+    await text('Виртуальные средства, не деньги').waitFor();
+    const available = async () => {
+      const label = await page.getByLabel(/^Свободные виртуальные средства/).first().getAttribute('aria-label');
+      const num = Number((label ?? '').split(':')[1].replace(/[^\d,.-]/g, '').replace(',', '.'));
+      if (!Number.isFinite(num)) throw new Error(`cannot read the free balance: ${label}`);
+      return num;
+    };
+    const before = await available();
+    await page.getByLabel('Плечо 5x').click();
+    await page.getByLabel(/^Маржа, /).fill('100');
+    // The estimate appears only with a LIVE quote: liquidation price, fee and the position size.
+    await text('Цена ликвидации').waitFor({ timeout: 15_000 });
+    await text('Комиссия открытия').waitFor();
+    await shot('50-futures-preview');
+    await button('Открыть лонг (демо)').click();
+    await text('открыт: 5x').waitFor({ timeout: 15_000 });
+    await text('Результат сейчас').waitFor({ timeout: 10_000 });
+    await shot('51-futures-open-position');
+    const reserved = await available();
+    if (!(before - reserved >= 99 && before - reserved < 102)) throw new Error(`margin not reserved: before ${before}, after open ${reserved}`);
+    await button('Закрыть позицию').click();
+    await text('Результат сейчас').waitFor({ state: 'hidden', timeout: 15_000 });
+    await page.getByText(/Закрыто .* Результат/).first().waitFor({ timeout: 10_000 });
+    await text('Открытых позиций нет').waitFor();
+    await shot('52-futures-closed');
+    // The closed position is in the history with its reason.
+    await page.getByText('История', { exact: true }).first().click();
+    await text('Лонг').waitFor({ timeout: 10_000 });
+    await text('Закрыта').waitFor({ timeout: 10_000 });
+    await shot('53-futures-history');
+    const after = await available();
+    // The ledger identity, read off the screen: free after = free before − fees + the result shown in the banner.
+    // Fees: 0.1 % of the notional (margin 100 × 5x = 500) at opening and at closing = 1.0 USDT.
+    const banner = await page.getByText(/Закрыто .* Результат/).first().innerText();
+    const shown = Number((banner.match(/Результат:\s*([−-]?[\d.]+)/)?.[1] ?? 'NaN').replace('−', '-'));
+    if (!Number.isFinite(shown)) throw new Error(`no result in the banner: ${banner}`);
+    if (Math.abs(after - (before - 1.0 + shown)) > 0.05) throw new Error(`balance does not match: before ${before}, after ${after}, shown result ${shown} (expected ${before - 1.0 + shown})`);
+    await page.getByRole('button', { name: 'Назад' }).click();
+  });
   await step('settings change real behaviour (hide amounts)', async () => {
     await page.locator('.tab', { hasText: 'Профиль' }).click();
     await text(email).waitFor({ timeout: 10_000 });

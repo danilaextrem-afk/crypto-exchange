@@ -34,6 +34,9 @@ import AssistantRoute from '../../mobile/app/assistant';
 import CompareRoute from '../../mobile/app/compare';
 import SupportRoute from '../../mobile/app/support';
 import AboutRoute from '../../mobile/app/about';
+import CommunityRoute from '../../mobile/app/community';
+import EducationRoute from '../../mobile/app/education';
+import FuturesRoute from '../../mobile/app/futures';
 
 const ReactDOM = (globalThis as unknown as { ReactDOM: { createRoot(el: Element): { render(node: unknown): void } } }).ReactDOM;
 
@@ -62,6 +65,9 @@ const ROUTES: RouteTable = {
   compare: CompareRoute,
   support: SupportRoute,
   about: AboutRoute,
+  community: CommunityRoute,
+  education: EducationRoute,
+  futures: FuturesRoute,
 };
 
 function NotificationBanner() {
