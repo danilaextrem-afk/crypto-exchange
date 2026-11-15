@@ -427,11 +427,11 @@ try {
     await button('У меня есть аккаунт').click();
     await page.getByLabel('Почта').fill(email);
     await page.getByLabel('Пароль', { exact: true }).fill('wrong-pass-1');
-    await page.getByRole('button', { name: 'Войти' }).click();
+    await page.getByRole('button', { name: 'Войти', exact: true }).click();
     await text('Неверная почта или пароль').waitFor({ timeout: 10_000 });
     await shot('23-login-error');
     await page.getByLabel('Пароль', { exact: true }).fill(password);
-    await page.getByRole('button', { name: 'Войти' }).click();
+    await page.getByRole('button', { name: 'Войти', exact: true }).click();
     // Signed in = the tab bar and the dashboard are there («Демо-счёт» alone also appears on the
     // login screen's subtitle).
     await page.locator('.tab', { hasText: 'Главная' }).waitFor({ timeout: 15_000 });
@@ -448,7 +448,7 @@ try {
     await button('У меня есть аккаунт').click();
     await page.getByLabel('Почта').fill(email);
     await page.getByLabel('Пароль', { exact: true }).fill(password);
-    await page.getByRole('button', { name: 'Войти' }).click();
+    await page.getByRole('button', { name: 'Войти', exact: true }).click();
     await page.locator('.tab', { hasText: 'Главная' }).waitFor({ timeout: 15_000 });
   };
   const ask = async (question) => {
@@ -700,7 +700,9 @@ try {
     const keyLabel = await page.getByLabel(/^Ключ: /).first().getAttribute('aria-label', { timeout: 10_000 });
     const secret = (keyLabel ?? '').replace('Ключ: ', '').replace(/\s/g, '');
     if (!/^[A-Z2-7]{32}$/.test(secret)) throw new Error(`no key on the screen: ${keyLabel}`);
-    await page.getByLabel('Код', { exact: true }).fill(totp(secret));
+    // One code string for setup AND the replay below: independent of where the 30 s step boundary falls.
+    const setupCode = totp(secret);
+    await page.getByLabel('Код', { exact: true }).fill(setupCode);
     await shot('47-mfa-setup');
     await page.getByRole('button', { name: 'Включить', exact: true }).click();
     await text('Сохраните коды восстановления').waitFor({ timeout: 10_000 });
@@ -714,16 +716,16 @@ try {
     await button('У меня есть аккаунт').click();
     await page.getByLabel('Почта').fill(email);
     await page.getByLabel('Пароль', { exact: true }).fill(password);
-    await page.getByRole('button', { name: 'Войти' }).click();
+    await page.getByRole('button', { name: 'Войти', exact: true }).click();
     // The password alone is not enough now.
     await text('Код входа').waitFor({ timeout: 10_000 });
-    await page.getByLabel('Код из приложения').fill(totp(secret));
-    await page.getByRole('button', { name: 'Войти' }).click();
+    await page.getByLabel('Код из приложения').fill(setupCode);
+    await page.getByRole('button', { name: 'Войти', exact: true }).click();
     // The code used to switch it on is spent (same 30 s step): refused. The next one is accepted.
     await text('уже использован').waitFor({ timeout: 10_000 });
     await shot('49-mfa-code-step');
     await page.getByLabel('Код из приложения').fill(totp(secret, 1));
-    await page.getByRole('button', { name: 'Войти' }).click();
+    await page.getByRole('button', { name: 'Войти', exact: true }).click();
     await page.locator('.tab', { hasText: 'Главная' }).waitFor({ timeout: 15_000 });
   });
   await step('final release: admin panel — role from ADMIN_EMAILS, overview, users, maintenance switched on and off with the password, security trail', async () => {
