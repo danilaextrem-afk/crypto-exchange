@@ -112,6 +112,7 @@ export function Segmented<T extends string>({ options, value, onChange, accessib
             key={option.value}
             accessibilityRole="tab"
             accessibilityState={{ selected: active }}
+            aria-selected={active}
             onPress={() => onChange(option.value)}
             hitSlop={{ top: 2, bottom: 2 }}
             style={[styles.segment, active && (desktop ? styles.segmentActiveDesk : styles.segmentActive)]}
@@ -305,7 +306,7 @@ export function Tabs<T extends string>({ options, value, onChange, accessibility
       {options.map((option) => {
         const active = option.value === value;
         return (
-          <Pressable key={option.value} accessibilityRole="tab" accessibilityState={{ selected: active }} onPress={() => onChange(option.value)} style={({ hovered }: { pressed: boolean; hovered?: boolean }) => [styles.tab, hovered && !active && styles.tabHover]}>
+          <Pressable key={option.value} accessibilityRole="tab" accessibilityState={{ selected: active }} aria-selected={active} onPress={() => onChange(option.value)} style={({ hovered }: { pressed: boolean; hovered?: boolean }) => [styles.tab, hovered && !active && styles.tabHover]}>
             <Text style={[typography.caption, styles.tabText, { color: active ? colors.textPrimary : colors.textTertiary }]}>
               {option.label}
               {option.count !== undefined ? <Text style={{ color: active ? colors.accent : colors.textTertiary }}>{`  ${option.count}`}</Text> : null}
