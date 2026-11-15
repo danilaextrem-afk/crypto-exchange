@@ -175,6 +175,8 @@ export function passkeyRoutes<R>(deps: PasskeyRouteDeps<R>): Array<PasskeyRoute<
         reader.finish();
         await accounts.confirmPassword(auth.userId, password, ip);
         passkeys.remove(auth.userId, id, ip);
+        // Same as after a password change: other devices sign in again.
+        accounts.revokeOtherSessions(auth, ip);
         return ok({ passkeys: passkeys.list(auth.userId) });
       },
     },

@@ -1415,3 +1415,23 @@ export type ComplianceErrorReason =
 
 /** The reason a staff member gives for a case decision: a code, never free text. */
 export type ComplianceDecisionReasonCode = 'FALSE_POSITIVE' | 'WITHIN_EXPECTED_ACTIVITY' | 'VERIFIED_BY_OTHER_MEANS' | 'CONFIRMED_SANCTIONS_MATCH' | 'SUSPICIOUS_ACTIVITY' | 'POLICY_VIOLATION' | 'OTHER';
+
+/** `error.details.reason` values returned by the community routes (code INVALID_REQUEST, FORBIDDEN or RATE_LIMITED). */
+export type CommunityErrorReason =
+  | 'PROFILE_REQUIRED'
+  | 'NAME_TAKEN'
+  | 'NAME_RESERVED'
+  | 'DUPLICATE_CONTENT'
+  | 'ALREADY_REPORTED'
+  | 'ALREADY_RESOLVED'
+  | 'SELF'
+  | 'STAFF'
+  | 'MUTED'
+  | 'NEW_ACCOUNT'
+  | 'NOT_OWNER'
+  | 'TOO_MANY_LINKS'
+  | 'RULES_PROFIT_PROMISE'
+  | 'RULES_SIGNALS'
+  | 'RULES_SOLICITATION'
+  | 'DAILY_LIMIT'
+  | 'RATE_LIMITED';

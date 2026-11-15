@@ -71,6 +71,7 @@ export type AuditEvent =
   | 'live.reconciliation_issue'
   /** Compliance (KYC/AML readiness). */
   | 'compliance.kyc_started'
+  | 'compliance.kyc_refused'
   | 'compliance.kyc_status'
   | 'compliance.webhook_rejected'
   | 'compliance.screening'

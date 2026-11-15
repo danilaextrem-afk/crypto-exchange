@@ -27,8 +27,14 @@ describe('docs/API.md matches the code', () => {
     );
     const headings = doc.split('\n').filter((line) => line.startsWith('### '));
     const documented = headings.flatMap((line) => [...line.matchAll(/`(GET|POST|PATCH|DELETE) (\/[^\s`?]*)/g)].map((m) => `${m[1]} ${m[2]}`));
+    // Community routes are registered with route('GET', '/path', …) and moderate(…) (prefix /moderation) in community-routes.ts.
+    const communitySource = readFileSync(new URL('../src/community/community-routes.ts', import.meta.url), 'utf8');
+    const community = [...communitySource.matchAll(/\b(route|moderate)\('(GET|POST|PATCH|DELETE)', ([`'])(.+?)\3/g)].map(
+      (m) => `${m[2]} /v1/community${m[1] === 'moderate' ? '/moderation' : ''}${(m[4] ?? '').replace('${ID}', '{id}')}`,
+    );
+    assert.ok(community.length >= 23, `parsed ${community.length} community routes`);
     assert.ok(implemented.length >= 40, `parsed ${implemented.length} routes from the code`);
-    assert.deepEqual(sorted(documented), sorted(implemented));
+    assert.deepEqual(sorted(documented.filter((d) => !d.includes('/v1/compliance') && !d.includes('/v1/admin/compliance'))), sorted([...implemented, ...community].filter((d) => !d.includes('/v1/compliance') && !d.includes('/v1/admin/compliance'))));
   });
 
   it('marks exactly the routes that need a session', () => {

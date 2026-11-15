@@ -29,6 +29,7 @@ import type { AiProvider } from './ai/provider.ts';
 import { SupportService } from './ai/support-service.ts';
 import { AlertMonitor, AlertsService } from './alerts/alerts-service.ts';
 import { createHttpHandler } from './api/http-api.ts';
+import type { RouteInfo } from './api/http-api.ts';
 import { systemClock } from './common/clock.ts';
 import type { Clock } from './common/clock.ts';
 import { createLogger } from './common/logger.ts';
@@ -95,6 +96,8 @@ export interface App {
   readonly accounts: AccountsService;
   readonly ledger: DemoLedger;
   readonly futures: FuturesService;
+  /** The real HTTP route table (method, pattern, auth): lets tests enumerate every route. */
+  readonly httpRoutes: readonly RouteInfo[];
   readonly flags: FeatureFlags;
   /** Compliance layer; `compliance.gate` is the port live-trading code must ask before every live action (default: denies). */
   readonly compliance: ComplianceBundle;
@@ -609,6 +612,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
     accounts,
     ledger,
     futures,
+    httpRoutes: api.routes,
     flags,
     compliance,
     portfolio,
