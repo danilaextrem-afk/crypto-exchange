@@ -216,8 +216,18 @@ async function withPercentTarget(input: AlertInput, gateway: CoinGeckoGateway): 
   return { ...input, targetPrice: target, basePrice: price };
 }
 
+/** One entry of the real route table (also those mounted from community-routes, compliance-routes and passkey-routes). */
+export interface RouteInfo {
+  readonly method: string;
+  readonly pattern: RegExp;
+  readonly auth: boolean;
+}
+
+/** The request handler plus a read-only view of the real route table (used by the route-wide security matrix tests). */
+export type HttpHandler = ((req: IncomingMessage, res: ServerResponse) => void) & { readonly routes: readonly RouteInfo[] };
+
 /** Builds the request handler for node:http. No framework, no runtime dependencies. */
-export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessage, res: ServerResponse) => void {
+export function createHttpHandler(options: HttpApiOptions): HttpHandler {
   const { config, clock, logger, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist } = options;
   const requireJournal = () => requireJournalOf(options.journal);
   /** The futures simulator behind its admin flag: off answers 403 FEATURE_DISABLED (same shape as the AI flag). */
@@ -665,7 +675,10 @@ function symbolFilter(url: URL): string | null {
         const reader = await body();
         const code = reader.string('code', MFA_CODE_FIELD);
         reader.finish();
-        return ok(requireMfa().enable(auth.userId, code, ip));
+        const enabled = requireMfa().enable(auth.userId, code, ip);
+        // A session stolen before the second factor was switched on must not outlive the change.
+        accounts.revokeOtherSessions(auth, ip);
+        return ok(enabled);
       },
     },
     {
@@ -680,6 +693,7 @@ function symbolFilter(url: URL): string | null {
         const mfa = requireMfa();
         await accounts.confirmPassword(auth.userId, password, ip);
         mfa.disable(auth.userId, code, ip);
+        accounts.revokeOtherSessions(auth, ip);
         return ok(mfa.status(auth.userId));
       },
     },
@@ -1563,11 +1577,12 @@ function symbolFilter(url: URL): string | null {
     }
   }
 
-  return (req, res) => {
+  const handler = (req: IncomingMessage, res: ServerResponse): void => {
     handle(req, res).catch((error: unknown) => {
       logger.error('HTTP handler crashed', { error });
       if (!res.headersSent) send(res, 500, JSON.stringify({ ok: false, error: { code: ErrorCodes.INTERNAL_ERROR, message: 'Internal error' } }), {});
       else res.destroy();
     });
   };
+  return Object.assign(handler, { routes: routes.map((r): RouteInfo => ({ method: r.method, pattern: r.pattern, auth: r.auth })) });
 }

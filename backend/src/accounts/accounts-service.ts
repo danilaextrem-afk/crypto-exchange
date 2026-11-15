@@ -82,6 +82,14 @@ export function hashToken(token: string): string {
   return createHash('sha256').update(token, 'utf8').digest('hex');
 }
 
+/**
+ * The account name is plain text: control, invisible and bidirectional-override characters are removed
+ * (they are used to spoof names in staff lists and notices). Markup is NOT escaped here: every client renders it as text.
+ */
+export function cleanAccountName(raw: string): string {
+  return raw.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, '').trim();
+}
+
 const USER_COLUMNS = 'id, email, display_name, password_hash, created_at, email_verified_at';
 
 /**
@@ -163,7 +171,7 @@ export class AccountsService {
     const problem = passwordProblem(input.password, email);
     if (problem !== null) throw new AppError(ErrorCodes.WEAK_PASSWORD, problem, 400, { field: 'password' });
     if (this.findByEmail(email) !== undefined) throw this.emailTaken();
-    const displayName = (input.displayName ?? email.split('@')[0] ?? 'Пользователь').trim().slice(0, 40) || 'Пользователь';
+    const displayName = cleanAccountName(input.displayName ?? email.split('@')[0] ?? 'Пользователь').slice(0, 40) || 'Пользователь';
     const passwordHash = await hashPassword(input.password, this.config.scryptCost);
     const now = this.clock.now();
     const userId = `usr_${this.newId()}`;
@@ -331,6 +339,16 @@ export class AccountsService {
     this.audit('auth.logout', { userId, ip });
   }
 
+  /**
+   * Ends every session of the account except the one making the request. Called after a change of the
+   * second factor or the removal of a passkey: a session that was stolen earlier must not survive it.
+   */
+  revokeOtherSessions(auth: AuthContext, ip: string | null = null): number {
+    const changes = this.db.run('DELETE FROM sessions WHERE user_id = ? AND id <> ?', auth.userId, auth.sessionId).changes;
+    this.audit('auth.logout_all', { userId: auth.userId, ip, details: { sessions: changes, reason: 'security_change' } });
+    return changes;
+  }
+
   logoutAll(userId: string, ip: string | null = null): number {
     const changes = this.db.run('DELETE FROM sessions WHERE user_id = ?', userId).changes;
     this.audit('auth.logout_all', { userId, ip, details: { sessions: changes } });
@@ -448,7 +466,9 @@ export class AccountsService {
   }
 
   updateProfile(userId: string, patch: { displayName: string }): UserView {
-    this.db.run('UPDATE users SET display_name = ?, updated_at = ? WHERE id = ?', patch.displayName, this.clock.now(), userId);
+    const displayName = cleanAccountName(patch.displayName);
+    if (displayName === '') throw new AppError(ErrorCodes.INVALID_REQUEST, 'displayName must not be empty', 400, { field: 'displayName' });
+    this.db.run('UPDATE users SET display_name = ?, updated_at = ? WHERE id = ?', displayName, this.clock.now(), userId);
     return this.getUser(userId);
   }
 

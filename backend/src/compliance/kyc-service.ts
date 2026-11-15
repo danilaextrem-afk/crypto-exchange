@@ -54,6 +54,19 @@ export type WebhookOutcome =
 /** Called after a verification is APPROVED (the screening runs on approval). Errors are caught here. */
 export type OnApproved = (userId: string) => Promise<void>;
 
+/** null (the provider needs no page) or an absolute https URL: no credentials, no control characters or spaces, at most 2000 characters. */
+export function isSafeRedirectUrl(value: string | null): boolean {
+  if (value === null) return true;
+  if (value.length > 2000 || /[\u0000-\u0020\u007F-\u009F\\]/.test(value)) return false;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  return url.protocol === 'https:' && url.hostname !== '' && url.username === '' && url.password === '' && /^https:\/\/[^/?#]/.test(value);
+}
+
 export const LEVEL_RANK: Readonly<Record<KycLevel, number>> = { L1: 1, L2: 2 };
 
 function toRecord(row: KycRow): KycRecord {
@@ -131,6 +144,11 @@ export class KycService {
       throw new AppError(ErrorCodes.UPSTREAM_UNAVAILABLE, 'Identity verification is temporarily unavailable', 503);
     }
     if (!/^[A-Za-z0-9_.:-]{8,100}$/.test(session.providerRef)) throw new AppError(ErrorCodes.UPSTREAM_UNAVAILABLE, 'Identity verification is temporarily unavailable', 503);
+    if (!isSafeRedirectUrl(session.redirectUrl)) {
+      // A link we would hand to the app must be a plain https URL: never a script, data or relative address, never one that carries credentials.
+      audit('compliance.kyc_refused', { userId, ip, details: { reason: 'UNSAFE_REDIRECT_URL' } });
+      throw new AppError(ErrorCodes.UPSTREAM_UNAVAILABLE, 'Identity verification is temporarily unavailable', 503);
+    }
     const now = clock.now();
     db.transaction(() => {
       db.run(
