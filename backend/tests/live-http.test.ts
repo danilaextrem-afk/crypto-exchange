@@ -201,6 +201,22 @@ describe('LIVE with every gate open (test configuration, mock venue)', () => {
     assert.ok(res.body.error.details.reasons.some((r: { code: string }) => r.code === 'STRONG_AUTH_REQUIRED'));
   });
 
+  it('a session opened with a RECOVERY code does not satisfy the second-factor requirement', async () => {
+    const carol = await register(stack);
+    const setup = await http(stack, '/v1/me/mfa/setup', jsonPost({ password: carol.password }, carol.auth));
+    const enabled = await http(stack, '/v1/me/mfa/enable', jsonPost({ code: hotp(base32Decode(setup.body.data.secret as string), totpStep(Date.now()) - 1) }, carol.auth));
+    const recovery = (enabled.body.data.recoveryCodes as string[])[0];
+    const login = await http(stack, '/v1/auth/login', jsonPost({ email: carol.email, password: carol.password }));
+    const done = await http(stack, '/v1/auth/mfa', jsonPost({ challenge: login.body.error.details.challenge, code: recovery }));
+    assert.equal(done.status, 200, JSON.stringify(done.body));
+    const viaRecovery = { ...carol, auth: { authorization: `Bearer ${done.body.data.session.token as string}` } };
+    const res = await call('GET', '/v1/live/orders', viaRecovery);
+    assert.ok(res.body.error.details.reasons.some((r: { code: string }) => r.code === 'STRONG_AUTH_REQUIRED'));
+    const viaTotp = await mfaSession(stack, carol, setup.body.data.secret as string);
+    const ok = await call('GET', '/v1/live/orders', viaTotp);
+    assert.ok(!ok.body.error.details.reasons.some((r: { code: string }) => r.code === 'STRONG_AUTH_REQUIRED'));
+  });
+
   it('per-user gate: without two-factor sign-in or passkey the account stays closed', async () => {
     const res = await call('GET', '/v1/live/orders', alice);
     assert.equal(res.status, 403);

@@ -237,8 +237,9 @@ export class AccountsService {
   /** Final release: the second step of a sign-in with two-factor protection. */
   completeMfaLogin(challenge: string, code: string, ip: string | null): AuthResult {
     if (this.mfa === null) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
-    const { userId, client } = this.mfa.complete(challenge, code, ip);
-    return this.signIn(this.requireRow(userId), client, ip, 'totp');
+    const { userId, client, method } = this.mfa.complete(challenge, code, ip);
+    // A recovery code is an account-recovery path: the session does NOT count as second-factor authenticated.
+    return this.signIn(this.requireRow(userId), client, ip, method === 'totp' ? 'totp' : null);
   }
 
   /** Final release: the password check of a sensitive action (two-factor on/off), with the re-check lockout. */
