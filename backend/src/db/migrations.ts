@@ -644,4 +644,170 @@ CREATE TABLE webauthn_challenges (
 CREATE INDEX webauthn_challenges_expires ON webauthn_challenges(expires_at);
 `,
   },
+  {
+    // 26 is reserved for the LIVE trading infrastructure (18, 19, 22-25 and 27 belong to other work).
+    version: 26,
+    name: 'LIVE trading: venue links (sealed credentials), orders, append-only order events, executions, venue-reported balances/positions, reconciliation issues',
+    sql: `
+-- Everything LIVE lives in live_* tables; nothing here is ever written by the DEMO engine and the DEMO
+-- tables are never written by LIVE code (tests/live-guard.test.ts). VeltriX holds NO client funds:
+-- balances and positions below are copies of what the venue reported, with the time it was read.
+CREATE TABLE live_venue_links (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  venue TEXT NOT NULL CHECK (venue IN ('bybit')),
+  venue_env TEXT NOT NULL CHECK (venue_env IN ('mainnet', 'testnet')),
+  method TEXT NOT NULL CHECK (method IN ('api_key', 'broker_oauth')),
+  -- Last 4 characters of the API key, for the user to recognise it. Never the key or the secret.
+  key_hint TEXT NOT NULL,
+  -- AES-256-GCM (ServerSecrets.seal), purpose bound to the link id. NULL after unlink (wiped).
+  sealed_credentials TEXT,
+  permissions TEXT NOT NULL,
+  can_trade INTEGER NOT NULL CHECK (can_trade IN (0, 1)),
+  status TEXT NOT NULL CHECK (status IN ('ACTIVE', 'UNLINKED')),
+  created_at INTEGER NOT NULL,
+  validated_at INTEGER NOT NULL,
+  unlinked_at INTEGER,
+  CHECK ((status = 'ACTIVE') = (sealed_credentials IS NOT NULL))
+);
+CREATE UNIQUE INDEX live_venue_links_one_active ON live_venue_links(user_id, venue) WHERE status = 'ACTIVE';
+
+-- Retained trading records: no foreign key to users (the retention period is a Legal-gate decision).
+CREATE TABLE live_orders (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  link_id TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL,
+  request_hash TEXT NOT NULL,
+  -- Generated server-side, persisted BEFORE the order is sent; the venue's client order id.
+  order_link_id TEXT NOT NULL UNIQUE,
+  venue_order_id TEXT,
+  category TEXT NOT NULL CHECK (category IN ('spot', 'linear')),
+  symbol TEXT NOT NULL,
+  side TEXT NOT NULL CHECK (side IN ('BUY', 'SELL')),
+  order_type TEXT NOT NULL CHECK (order_type IN ('MARKET', 'LIMIT')),
+  qty TEXT NOT NULL,
+  price TEXT,
+  time_in_force TEXT NOT NULL,
+  notional_estimate TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('CREATED', 'SENT', 'ACKED', 'REJECTED', 'UNKNOWN', 'PARTIALLY_FILLED', 'FILLED', 'CANCELLED')),
+  venue_status TEXT,
+  cum_exec_qty TEXT NOT NULL DEFAULT '0',
+  cum_exec_value TEXT NOT NULL DEFAULT '0',
+  avg_price TEXT,
+  reject_code TEXT,
+  reject_reason TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  sent_at INTEGER,
+  venue_updated_at INTEGER,
+  UNIQUE (user_id, idempotency_key)
+);
+CREATE INDEX live_orders_user ON live_orders(user_id, created_at);
+CREATE INDEX live_orders_pending ON live_orders(state) WHERE state IN ('CREATED', 'SENT', 'UNKNOWN', 'ACKED', 'PARTIALLY_FILLED');
+
+-- Append-only audit trail of every state transition (and every amend/cancel request).
+CREATE TABLE live_order_events (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  order_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  from_state TEXT,
+  to_state TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  source TEXT NOT NULL CHECK (source IN ('api', 'venue_rest', 'venue_ws', 'recovery', 'reconciliation')),
+  details TEXT NOT NULL DEFAULT '{}',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX live_order_events_order ON live_order_events(order_id, seq);
+CREATE TRIGGER live_order_events_no_update BEFORE UPDATE ON live_order_events BEGIN SELECT RAISE(ABORT, 'live_order_events is append-only'); END;
+CREATE TRIGGER live_order_events_no_delete BEFORE DELETE ON live_order_events BEGIN SELECT RAISE(ABORT, 'live_order_events is append-only'); END;
+
+-- Fills as the venue reported them; one row per venue execution id (duplicates from REST and WS are ignored).
+CREATE TABLE live_executions (
+  venue TEXT NOT NULL,
+  exec_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  order_id TEXT,
+  order_link_id TEXT NOT NULL,
+  venue_order_id TEXT NOT NULL,
+  category TEXT NOT NULL,
+  symbol TEXT NOT NULL,
+  side TEXT NOT NULL,
+  exec_price TEXT NOT NULL,
+  exec_qty TEXT NOT NULL,
+  exec_value TEXT NOT NULL,
+  exec_fee TEXT NOT NULL,
+  fee_currency TEXT,
+  exec_type TEXT NOT NULL,
+  exec_time INTEGER NOT NULL,
+  is_maker INTEGER NOT NULL,
+  source TEXT NOT NULL CHECK (source IN ('venue_rest', 'venue_ws')),
+  recorded_at INTEGER NOT NULL,
+  PRIMARY KEY (venue, exec_id)
+) WITHOUT ROWID;
+CREATE INDEX live_executions_order ON live_executions(order_id);
+CREATE INDEX live_executions_user ON live_executions(user_id, exec_time);
+CREATE TRIGGER live_executions_no_update BEFORE UPDATE ON live_executions BEGIN SELECT RAISE(ABORT, 'live_executions is append-only'); END;
+CREATE TRIGGER live_executions_no_delete BEFORE DELETE ON live_executions BEGIN SELECT RAISE(ABORT, 'live_executions is append-only'); END;
+
+-- Venue-reported copies. Replaced on every read; never edited by VeltriX.
+CREATE TABLE live_balance_snapshots (
+  link_id TEXT NOT NULL REFERENCES live_venue_links(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL,
+  coin TEXT NOT NULL,
+  wallet_balance TEXT NOT NULL,
+  locked TEXT NOT NULL,
+  equity TEXT NOT NULL,
+  usd_value TEXT,
+  venue_reported_at INTEGER NOT NULL,
+  fetched_at INTEGER NOT NULL,
+  PRIMARY KEY (link_id, coin)
+) WITHOUT ROWID;
+CREATE TABLE live_position_snapshots (
+  link_id TEXT NOT NULL REFERENCES live_venue_links(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL,
+  category TEXT NOT NULL,
+  symbol TEXT NOT NULL,
+  position_idx INTEGER NOT NULL,
+  side TEXT NOT NULL,
+  size TEXT NOT NULL,
+  avg_price TEXT NOT NULL,
+  mark_price TEXT NOT NULL,
+  unrealised_pnl TEXT NOT NULL,
+  venue_updated_at INTEGER NOT NULL,
+  fetched_at INTEGER NOT NULL,
+  PRIMARY KEY (link_id, category, symbol, position_idx)
+) WITHOUT ROWID;
+
+CREATE TABLE live_stream_state (
+  link_id TEXT PRIMARY KEY REFERENCES live_venue_links(id) ON DELETE CASCADE,
+  last_exec_time INTEGER,
+  last_resync_at INTEGER,
+  resyncs INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
+
+-- Differences between the local records and the venue. Flagged for a human; never silently "fixed".
+CREATE TABLE live_reconciliation_issues (
+  id TEXT PRIMARY KEY,
+  user_id TEXT,
+  order_id TEXT,
+  kind TEXT NOT NULL,
+  local_value TEXT,
+  venue_value TEXT,
+  details TEXT NOT NULL DEFAULT '{}',
+  detected_at INTEGER NOT NULL,
+  resolved_at INTEGER,
+  resolved_by TEXT,
+  resolution TEXT
+);
+CREATE INDEX live_reconciliation_open ON live_reconciliation_issues(resolved_at, detected_at);
+
+-- Broker OAuth: single-use state values (hash only).
+CREATE TABLE live_oauth_states (
+  state_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at INTEGER NOT NULL
+) WITHOUT ROWID;
+`,
+  },
 ];

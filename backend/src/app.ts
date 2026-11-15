@@ -61,6 +61,8 @@ import { PortfolioService } from './portfolio/portfolio-service.ts';
 import { WsApiServer } from './websocket/ws-api-server.ts';
 import { PasskeyService } from './security/webauthn/passkey-service.ts';
 import { readPasskeyConfig } from './security/webauthn/passkey-config.ts';
+import { createLiveMode } from './api/mode-router.ts';
+import type { LiveTradingDeps, LiveTradingModule } from './api/mode-router.ts';
 
 export interface AppDeps {
   readonly clock?: Clock;
@@ -73,6 +75,8 @@ export interface AppDeps {
   readonly aiProvider?: AiProvider | null;
   /** Overrides the off-site snapshot store built from REMOTE_BACKUP (tests use an in-memory one). */
   readonly snapshotStore?: SnapshotStore;
+  /** LIVE trading test hooks (transport spy, mock venue, gates file, compliance). Production uses none. */
+  readonly live?: Partial<Pick<LiveTradingDeps, 'transport' | 'venue' | 'wsFactory' | 'compliance' | 'readFile' | 'sleep' | 'priceReference' | 'venueTimeoutMs' | 'streamTiming'>>;
 }
 
 export interface App {
@@ -105,6 +109,8 @@ export interface App {
   readonly reconciliation: ReconciliationService;
   /** Off-site snapshots (REMOTE_BACKUP=github), or null when off. */
   readonly remoteBackup: RemoteBackup | null;
+  /** LIVE trading (closed unless every release gate holds). */
+  readonly live: LiveTradingModule;
   /** Starts market feeds, background jobs and the HTTP/WebSocket server. Resolves with the bound port. */
   start(): Promise<{ port: number; host: string }>;
   stop(): Promise<void>;
@@ -468,8 +474,26 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
     return out;
   };
 
+  // LIVE trading: built by the mode router; every gate defaults to closed (docs/live/RELEASE-GATES.md).
+  const live = createLiveMode({
+    config: config.live,
+    db,
+    clock,
+    logger,
+    secrets,
+    flags,
+    strongAuth: (userId) => (accounts.mfaService?.enabledFor(userId) ?? false) || passkeys.hasUsable(userId),
+    priceReference: (symbol) => {
+      const result = hub.pairs.find((p) => p.symbol === symbol)?.quotes.getQuote();
+      return result !== undefined && result.ok ? result.quote.ask.toString() : null;
+    },
+    audit: (event, context) => audit.record(event, context),
+    ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+    ...(deps.idFactory ? { idFactory: deps.idFactory } : {}),
+    ...deps.live,
+  });
   const httpLog = logger.child({ component: 'http-api' });
-  const api = createHttpHandler({ config, clock, logger: httpLog, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist, candles, marketStats, metrics, securityMonitor, gauges, dbPing, integrity: () => checkIntegrity(db, () => clock.now()), journal, liquidity, reconciliation, admin, flags, futures, community, passkeys, adminStatus: () => ({
+  const api = createHttpHandler({ config, clock, logger: httpLog, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist, candles, marketStats, metrics, securityMonitor, gauges, dbPing, integrity: () => checkIntegrity(db, () => clock.now()), journal, liquidity, reconciliation, admin, flags, futures, community, passkeys, live, adminStatus: () => ({
     markets: hub.pairs.map((p) => ({ symbol: p.symbol, status: p.market.getState().status })),
     liquidity: liquidity.enabled ? liquidity.views().map((v) => ({ symbol: v.symbol, quality: v.quality, sources: v.consensus.sources })) : [],
     books: reconciliation.lastReport === null ? null : { ok: reconciliation.lastReport.ok, checkedAt: reconciliation.lastReport.checkedAt },
@@ -563,6 +587,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
     remoteBackup,
     liquidity,
     reconciliation,
+    live,
     async start() {
       if (started) throw new Error('App already started');
       started = true;
@@ -576,6 +601,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
       if (config.ops.reconcileIntervalMs > 0) reconciliation.start(config.ops.reconcileIntervalMs, config.ops.reconcileSampleUsers);
       support.start();
       ai.start();
+      live.start();
       loopDelay.enable();
       // Housekeeping: audit trail past its retention, expired sessions of everybody, finished lockout counters.
       const housekeeping = (): void => {
@@ -655,6 +681,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
       stopped = true;
       support.stop();
       ai.stop();
+      live.stop();
       loopDelay.disable();
       if (watchTimer !== null) clock.clearInterval(watchTimer);
       if (auditTimer !== null) clock.clearInterval(auditTimer);

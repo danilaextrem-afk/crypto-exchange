@@ -58,7 +58,14 @@ export type AuditEvent =
   | 'auth.passkey_renamed'
   | 'auth.passkey_login'
   | 'auth.passkey_failed'
-  | 'auth.passkey_counter_regression';
+  | 'auth.passkey_counter_regression'
+  /** LIVE trading (src/live-trading). */
+  | 'live.link_added'
+  | 'live.link_removed'
+  | 'live.order_placed'
+  | 'live.order_amend_requested'
+  | 'live.order_cancel_requested'
+  | 'live.reconciliation_issue';
 
 export interface AuditEntry {
   readonly seq: number;
