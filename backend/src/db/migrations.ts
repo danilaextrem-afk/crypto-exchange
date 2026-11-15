@@ -888,6 +888,10 @@ CREATE TABLE live_reconciliation_issues (
 );
 CREATE INDEX live_reconciliation_open ON live_reconciliation_issues(resolved_at, detected_at);
 
+-- LIVE needs to know whether THIS session was authenticated with a second factor (not only whether one
+-- is enrolled): 'totp' or 'passkey', NULL for password-only sessions (and every session older than this).
+ALTER TABLE sessions ADD COLUMN second_factor TEXT CHECK (second_factor IS NULL OR second_factor IN ('totp', 'passkey'));
+
 -- Broker OAuth: single-use state values (hash only).
 CREATE TABLE live_oauth_states (
   state_hash TEXT PRIMARY KEY,

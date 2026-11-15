@@ -11,6 +11,7 @@
  *  - Strict response validation (parse.ts); retCode → typed VenueError (errors.ts).
  *  - Hosts: mainnet or testnet only. A 403 is surfaced as UNAVAILABLE_REGION; no alternate hosts, no proxies.
  */
+import { createHash } from 'node:crypto';
 import { backoffDelay } from '../../common/backoff.ts';
 import type { Clock } from '../../common/clock.ts';
 import type { Logger } from '../../common/logger.ts';
@@ -69,6 +70,7 @@ export class BybitV5Venue implements ExecutionVenue {
   private readonly instruments = new Map<string, { rules: InstrumentRules; at: number }>();
   private lastError: string | null = null;
   private lastOkAt: number | null = null;
+  private ipBlockedUntil = 0;
 
   constructor(options: BybitVenueOptions) {
     this.o = options;
@@ -98,11 +100,15 @@ export class BybitV5Venue implements ExecutionVenue {
     return this.o.clock.now() + (this.offsetMs ?? 0);
   }
 
-  private bucketKey(path: string): string {
-    return path;
+  /**
+   * API rate limits are per UID and per endpoint (docs v5/rate-limit, "rolling one-second window per UID"):
+   * one bucket per (API key, path). A key stands for one UID; only a hash of it is kept.
+   */
+  private bucketKey(path: string, creds: VenueCredentials | null): string {
+    return `${creds === null ? 'public' : createHash('sha256').update(creds.apiKey).digest('hex').slice(0, 16)}|${path}`;
   }
 
-  private noteLimits(path: string, header: (name: string) => string | null): void {
+  private noteLimits(path: string, creds: VenueCredentials | null, header: (name: string) => string | null): void {
     const num = (name: string): number | null => {
       const v = header(name);
       return v !== null && /^\d{1,16}$/.test(v) ? Number(v) : null;
@@ -111,14 +117,20 @@ export class BybitV5Venue implements ExecutionVenue {
     const limit = num('x-bapi-limit');
     const resetAt = num('x-bapi-limit-reset-timestamp');
     if (remaining === null && limit === null && resetAt === null) return;
-    this.buckets.set(this.bucketKey(path), { remaining, limit, resetAt });
+    this.buckets.set(this.bucketKey(path, creds), { remaining, limit, resetAt });
   }
 
-  /** ms to wait before this path may be called again (0 = go). */
-  private rateWait(path: string): number {
-    const b = this.buckets.get(this.bucketKey(path));
-    if (b === undefined || b.remaining === null || b.remaining > 0 || b.resetAt === null) return 0;
-    return Math.max(0, b.resetAt - this.venueNow());
+  /** ms to wait before this key may call this path again (0 = go). The IP ban window applies to everybody. */
+  private rateWait(path: string, creds: VenueCredentials | null): number {
+    const ipWait = Math.max(0, this.ipBlockedUntil - this.o.clock.now());
+    const b = this.buckets.get(this.bucketKey(path, creds));
+    const keyWait = b === undefined || b.remaining === null || b.remaining > 0 || b.resetAt === null ? 0 : Math.max(0, b.resetAt - this.venueNow());
+    return Math.max(ipWait, keyWait);
+  }
+
+  /** For callers: how long a write of this kind must wait (0 = may be sent now). Nothing is sent. */
+  sendWait(creds: VenueCredentials, op: 'create' | 'amend' | 'cancel'): number {
+    return this.rateWait(`/v5/order/${op}`, creds);
   }
 
   private async signed(method: 'GET' | 'POST', path: string, creds: VenueCredentials, params: Record<string, string | number | undefined>): Promise<Envelope> {
@@ -129,8 +141,8 @@ export class BybitV5Venue implements ExecutionVenue {
       const cause = isVenueError(error) ? error : new VenueError('NETWORK', 'Venue clock sync failed', { definitive: false });
       throw new VenueError(cause.kind, `Venue clock sync failed; request not sent (${cause.message})`, { definitive: true, retCode: cause.retCode, httpStatus: cause.httpStatus });
     }
-    const wait = this.rateWait(path);
-    if (wait > 0) throw new VenueError('RATE_LIMITED', 'Venue rate limit exhausted for this endpoint; not sent', { definitive: true, retryAt: this.o.clock.now() + wait });
+    const wait = this.rateWait(path, creds);
+    if (wait > 0) throw new VenueError('LOCAL_RATE_LIMITED', 'Rate limit window open for this key and endpoint; not sent', { definitive: true, retryAt: this.o.clock.now() + wait });
     const timestamp = this.venueNow();
     const payload = method === 'GET' ? queryString(params) : JSON.stringify(Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined)));
     const headers: Record<string, string> = {
@@ -150,9 +162,11 @@ export class BybitV5Venue implements ExecutionVenue {
       this.lastError = isVenueError(error) ? error.kind : 'NETWORK';
       throw isVenueError(error) ? error : new VenueError('NETWORK', 'Venue request failed', { definitive: false });
     }
-    this.noteLimits(path, response.header);
+    this.noteLimits(path, creds, response.header);
     if (response.status !== 200) {
       const error = fromHttpStatus(response.status, response.text.slice(0, 500));
+      // IP limit (docs: 403 "access too frequent" → stop and wait at least 10 minutes): applies to every key.
+      if (error.kind === 'RATE_LIMITED' && error.httpStatus === 403) this.ipBlockedUntil = this.o.clock.now() + 600_000;
       this.lastError = error.kind;
       throw error;
     }
@@ -161,7 +175,7 @@ export class BybitV5Venue implements ExecutionVenue {
       const resetHeader = response.header('x-bapi-limit-reset-timestamp');
       const retryAt = resetHeader !== null && /^\d{1,16}$/.test(resetHeader) ? Number(resetHeader) : null;
       const error = fromRetCode(envelope.retCode, envelope.retMsg, retryAt);
-      if (error.kind === 'RATE_LIMITED') this.buckets.set(path, { remaining: 0, limit: null, resetAt: retryAt ?? this.venueNow() + 1_000 });
+      if (error.kind === 'RATE_LIMITED') this.buckets.set(this.bucketKey(path, creds), { remaining: 0, limit: null, resetAt: retryAt ?? this.venueNow() + 1_000 });
       if (error.kind === 'CLOCK_SKEW') this.offsetMs = null;
       this.lastError = error.kind;
       throw error;
@@ -176,9 +190,9 @@ export class BybitV5Venue implements ExecutionVenue {
     const max = this.o.maxReadRetries ?? 2;
     for (let attempt = 0; ; attempt++) {
       try {
-        const wait = this.rateWait(path);
+        const wait = this.rateWait(path, creds);
         if (wait > 0) {
-          if (wait > (this.o.maxRateWaitMs ?? 2_000)) throw new VenueError('RATE_LIMITED', 'Venue rate limit exhausted', { definitive: true, retryAt: this.o.clock.now() + wait });
+          if (wait > (this.o.maxRateWaitMs ?? 2_000)) throw new VenueError('LOCAL_RATE_LIMITED', 'Rate limit window open; not sent', { definitive: true, retryAt: this.o.clock.now() + wait });
           await this.sleep(wait);
         }
         return creds === null ? await this.publicGet(path, params) : await this.signed('GET', path, creds, params);

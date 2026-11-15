@@ -22,6 +22,10 @@ export type VenueErrorKind =
   | 'TIMEOUT'
   | 'NETWORK'
   | 'MALFORMED_RESPONSE'
+  /** A retCode not on the verified allow-list: the outcome is unknown (never treated as a refusal). */
+  | 'UNKNOWN_RETCODE'
+  /** Refused by THIS process before sending (rate-limit bucket, IP ban window): nothing left, retry later. */
+  | 'LOCAL_RATE_LIMITED'
   | 'REJECTED';
 
 export class VenueError extends Error {
@@ -47,27 +51,37 @@ export function isVenueError(value: unknown): value is VenueError {
   return value instanceof VenueError;
 }
 
-const RET_CODES: ReadonlyArray<[readonly number[], VenueErrorKind]> = [
+/**
+ * Explicit allow-list of DEFINITIVE refusals: each code was read on the official error-code page
+ * https://bybit-exchange.github.io/docs/v5/error (2026-11-15) and means "request refused, not processed".
+ * Every other code — including 10000 "Server Timeout", 10016 "Server error" and 170007 "Timeout waiting
+ * for response from backend server" — is an UNKNOWN outcome: a write is resolved by querying orderLinkId.
+ */
+const DEFINITIVE: ReadonlyArray<[readonly number[], VenueErrorKind]> = [
   [[10003, 10004, 10007, 33004], 'AUTH'],
   [[10005], 'PERMISSION'],
   [[10010], 'IP_NOT_ALLOWED'],
-  [[10006, 10018], 'RATE_LIMITED'],
+  [[10006], 'RATE_LIMITED'],
   [[10002], 'CLOCK_SKEW'],
   [[10024, 10027], 'COMPLIANCE'],
   [[110004, 110007, 110012, 170131], 'INSUFFICIENT_BALANCE'],
   [[10001, 110003, 110009, 110017, 170121, 170130, 170133, 170134, 170136, 170137, 170140, 170193, 170194], 'INVALID_ORDER'],
+  // For amend/cancel/status only: the order does not exist / is already closed.
   [[110001, 170213], 'ORDER_NOT_FOUND'],
   [[110008, 170142], 'ORDER_NOT_OPEN'],
+];
+/** Documented but NOT definitive: the venue may already hold the order. */
+const NOT_DEFINITIVE: ReadonlyArray<[readonly number[], VenueErrorKind]> = [
   [[110072, 170141], 'DUPLICATE_ORDER_LINK_ID'],
-  [[10016], 'SERVER_ERROR'],
+  [[10000, 10016, 170007], 'SERVER_ERROR'],
 ];
 
-/** Maps a non-zero retCode. Unknown codes are a definitive refusal of that request (the venue answered "no"). */
+/** Maps a non-zero retCode. Only allow-listed codes are definitive; unknown codes are an unknown outcome. */
 export function fromRetCode(retCode: number, retMsg: string, retryAt: number | null = null): VenueError {
-  const kind = RET_CODES.find(([codes]) => codes.includes(retCode))?.[1] ?? 'REJECTED';
-  // A server error inside a 200 envelope does not say whether the request was processed.
-  const definitive = kind !== 'SERVER_ERROR' && kind !== 'DUPLICATE_ORDER_LINK_ID';
-  return new VenueError(kind, `Venue refused the request (retCode ${retCode}): ${retMsg.slice(0, 200)}`, { definitive, retCode, retryAt });
+  const definitive = DEFINITIVE.find(([codes]) => codes.includes(retCode))?.[1];
+  if (definitive !== undefined) return new VenueError(definitive, `Venue refused the request (retCode ${retCode}): ${retMsg.slice(0, 200)}`, { definitive: true, retCode, retryAt });
+  const kind = NOT_DEFINITIVE.find(([codes]) => codes.includes(retCode))?.[1] ?? 'UNKNOWN_RETCODE';
+  return new VenueError(kind, `Venue answered retCode ${retCode} (outcome unknown): ${retMsg.slice(0, 200)}`, { definitive: false, retCode, retryAt });
 }
 
 /** Maps an HTTP status that is not 200. 403 is a regional refusal or an IP ban — never worked around. */
@@ -84,5 +98,5 @@ export function fromHttpStatus(status: number, body: string): VenueError {
 
 /** True for errors where repeating an idempotent READ may help. */
 export function isRetryableRead(error: VenueError): boolean {
-  return error.kind === 'TIMEOUT' || error.kind === 'NETWORK' || error.kind === 'SERVER_ERROR' || (error.kind === 'RATE_LIMITED' && error.httpStatus !== 403) || error.kind === 'CLOCK_SKEW';
+  return error.kind === 'TIMEOUT' || error.kind === 'NETWORK' || error.kind === 'SERVER_ERROR' || (error.kind === 'RATE_LIMITED' && error.httpStatus !== 403) || error.kind === 'LOCAL_RATE_LIMITED' || error.kind === 'CLOCK_SKEW';
 }

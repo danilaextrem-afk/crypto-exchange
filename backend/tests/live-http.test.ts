@@ -15,16 +15,32 @@ import type { VenueTransport } from '../src/live-trading/bybit/transport.ts';
 import { base32Decode, hotp, totpStep } from '../src/security/totp.ts';
 import type { Stack, TestUser } from './e2e-support.ts';
 import { http, jsonPost, register, startStack, waitLive } from './e2e-support.ts';
-import { GATES_PATH, gatesDoc, KEY } from './live-support.ts';
+import { GATES_PATH, GATES_PUBLIC_KEY, gatesDoc, gatesReader, KEY } from './live-support.ts';
 import { MockBybitV5 } from './mock-bybit-v5.ts';
 
 const req = (stack: Stack, method: string, path: string, user: TestUser | null, body?: unknown) =>
   http(stack, path, { method, headers: { ...(user?.auth ?? {}), 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
 
-async function withMfa(stack: Stack, user: TestUser): Promise<void> {
+/** Enrols TOTP (the current session stays password-only), returns the seed. */
+async function enrolMfa(stack: Stack, user: TestUser): Promise<string> {
   const setup = await http(stack, '/v1/me/mfa/setup', jsonPost({ password: user.password }, user.auth));
   const res = await http(stack, '/v1/me/mfa/enable', jsonPost({ code: hotp(base32Decode(setup.body.data.secret as string), totpStep(Date.now()) - 1) }, user.auth));
   assert.equal(res.status, 200, JSON.stringify(res.body));
+  return setup.body.data.secret as string;
+}
+
+/** Signs in again with password + TOTP: a session that itself carries the second factor. */
+async function mfaSession(stack: Stack, user: TestUser, seed: string): Promise<TestUser> {
+  const login = await http(stack, '/v1/auth/login', jsonPost({ email: user.email, password: user.password }));
+  assert.equal(login.body.error.code, 'MFA_REQUIRED');
+  const done = await http(stack, '/v1/auth/mfa', jsonPost({ challenge: login.body.error.details.challenge, code: hotp(base32Decode(seed), totpStep(Date.now())) }));
+  assert.equal(done.status, 200, JSON.stringify(done.body));
+  const token = done.body.data.session.token as string;
+  return { ...user, token, auth: { authorization: `Bearer ${token}` } };
+}
+
+async function withMfa(stack: Stack, user: TestUser): Promise<TestUser> {
+  return mfaSession(stack, user, await enrolMfa(stack, user));
 }
 
 const ORDER_ID = 'live_ord_00000000-0000-0000-0000-000000000000';
@@ -40,7 +56,6 @@ const LIVE_ROUTES: Array<[string, string, unknown?]> = [
   ['POST', '/v1/live/orders', { idempotencyKey: 'idem-closed-01', symbol: 'BTCUSDT', side: 'BUY', type: 'LIMIT', qty: '0.001', price: '50000' }],
   ['GET', `/v1/live/orders/${ORDER_ID}`],
   ['PATCH', `/v1/live/orders/${ORDER_ID}`, { price: '1' }],
-  ['POST', `/v1/live/orders/${ORDER_ID}/cancel`],
   ['GET', '/v1/live/executions'],
 ];
 
@@ -96,7 +111,10 @@ describe('LIVE with the default configuration: closed, nothing sent', () => {
   });
 
   it('unlinking an unknown link is 404 (and sends nothing)', async () => {
-    assert.equal((await req(stack, 'DELETE', `/v1/live/links/${LINK_ID}`, user)).status, 404);
+    assert.equal((await req(stack, 'DELETE', `/v1/live/links/${LINK_ID}`, user, { password: user.password })).status, 404);
+    // Cancel is risk-reducing and not gated, but only for an order that exists and is one's own.
+    assert.equal((await req(stack, 'POST', `/v1/live/orders/${ORDER_ID}/cancel`, user)).status, 404);
+    assert.equal((await req(stack, 'POST', `/v1/live/links/${LINK_ID}/cancel-all`, user)).status, 404);
     assert.deepEqual(transportCalls, []);
   });
 
@@ -111,7 +129,11 @@ describe('LIVE with the default configuration: closed, nothing sent', () => {
     // A non-staff account is refused like on every admin route (the admin API is not revealed to it).
     assert.ok([403, 404].includes((await req(stack, 'PATCH', '/v1/admin/live/flags/live_trading', user, { enabled: true, password: user.password })).status));
     assert.equal((await req(stack, 'PATCH', '/v1/admin/live/flags/live_trading', admin, { enabled: true, password: admin.password })).body.error.code, 'MFA_SETUP_REQUIRED');
-    await withMfa(stack, admin);
+    const seed = await enrolMfa(stack, admin);
+    // Enrolled but this session is password-only: refused.
+    assert.equal((await req(stack, 'PATCH', '/v1/admin/live/flags/live_trading', admin, { enabled: true, password: admin.password })).body.error.details.reasons[0].code, 'STRONG_AUTH_REQUIRED');
+    const strongAdmin = await mfaSession(stack, admin, seed);
+    Object.assign(admin, strongAdmin);
     assert.equal((await req(stack, 'PATCH', '/v1/admin/live/flags/live_trading', admin, { enabled: true })).status, 400);
     assert.notEqual((await req(stack, 'PATCH', '/v1/admin/live/flags/live_trading', admin, { enabled: true, password: 'wrong-password' })).status, 200);
     assert.equal((await req(stack, 'GET', '/v1/admin/live/flags', admin)).body.data.items.find((f: { key: string }) => f.key === 'live_trading').enabled, false);
@@ -138,6 +160,9 @@ describe('LIVE with every gate open (test configuration, mock venue)', () => {
   const logs: string[] = [];
   const bodies: string[] = [];
   const compliance = { allowed: true };
+  const gatesState: { text: string | null } = { text: gatesDoc() };
+  let admin: TestUser;
+  let bobSeed = '';
   before(async () => {
     bybit = new FakeBybitServer({ deltaIntervalMs: 100 });
     mock = new MockBybitV5();
@@ -148,13 +173,12 @@ describe('LIVE with every gate open (test configuration, mock venue)', () => {
     mock.addKey({ apiKey: 'EARNKEY123456789', apiSecret: 'EARNSECRET12345678901', permissions: { Spot: ['SpotTrade'], Earn: ['Earn'] } });
     stack = await startStack(
       await bybit.start(),
-      { ADMIN_EMAILS: 'gate.admin@example.com', LIVE_TRADING_ENABLED: 'true', LIVE_BYBIT_REST_URL: mock.url, LIVE_BYBIT_WS_URL: mock.wsUrl, LIVE_GATES_FILE: GATES_PATH, LIVE_ALLOWED_SYMBOLS: 'BTCUSDT' },
+      { ADMIN_EMAILS: 'gate.admin@example.com', SERVER_SECRET: 'test-server-secret-'.padEnd(48, 'z'), LIVE_GATES_PUBLIC_KEY: GATES_PUBLIC_KEY, LIVE_TRADING_ENABLED: 'true', LIVE_BYBIT_REST_URL: mock.url, LIVE_BYBIT_WS_URL: mock.wsUrl, LIVE_GATES_FILE: GATES_PATH, LIVE_ALLOWED_SYMBOLS: 'BTCUSDT' },
       createLogger({ level: 'debug', sink: (line) => logs.push(line) }),
-      { live: { readFile: (p) => (p === GATES_PATH ? gatesDoc() : null), compliance: { evaluate: (_u: string, action: 'live.link_account' | 'live.trade_spot' | 'live.trade_derivatives') => (compliance.allowed ? { allowed: true as const, action, evaluatedAt: Date.now() } : { allowed: false as const, action, evaluatedAt: Date.now(), reasons: ['KYC_NOT_STARTED' as const, 'SANCTIONS_MATCH' as const] }) }, venueTimeoutMs: 1_000, streamTiming: { reconnect: { baseMs: 50, maxMs: 200 } } } },
+      { live: { readFile: gatesReader(gatesState), compliance: { evaluate: (_u: string, action: 'live.link_account' | 'live.trade_spot' | 'live.trade_derivatives') => (compliance.allowed ? { allowed: true as const, action, evaluatedAt: Date.now() } : { allowed: false as const, action, evaluatedAt: Date.now(), reasons: ['KYC_NOT_STARTED' as const, 'SANCTIONS_MATCH' as const] }) }, venueTimeoutMs: 1_000, streamTiming: { reconnect: { baseMs: 50, maxMs: 200 } } } },
     );
     await waitLive(stack);
-    const admin = await register(stack, { email: 'gate.admin@example.com' });
-    await withMfa(stack, admin);
+    admin = await withMfa(stack, await register(stack, { email: 'gate.admin@example.com' }));
     assert.equal((await req(stack, 'PATCH', '/v1/admin/live/flags/live_trading', admin, { enabled: true, password: admin.password })).status, 200);
     alice = await register(stack);
     bob = await register(stack);
@@ -171,6 +195,12 @@ describe('LIVE with every gate open (test configuration, mock venue)', () => {
     return res;
   };
 
+  it('per-user gate: a session without a second factor stays closed, even with TOTP enrolled', async () => {
+    bobSeed = await enrolMfa(stack, bob);
+    const res = await call('GET', '/v1/live/orders', bob);
+    assert.ok(res.body.error.details.reasons.some((r: { code: string }) => r.code === 'STRONG_AUTH_REQUIRED'));
+  });
+
   it('per-user gate: without two-factor sign-in or passkey the account stays closed', async () => {
     const res = await call('GET', '/v1/live/orders', alice);
     assert.equal(res.status, 403);
@@ -178,8 +208,8 @@ describe('LIVE with every gate open (test configuration, mock venue)', () => {
   });
 
   it('keys with withdrawal/transfer permission, without IP restriction or with non-trading permissions are rejected', async () => {
-    await withMfa(stack, alice);
-    await withMfa(stack, bob);
+    alice = await withMfa(stack, alice);
+    bob = await mfaSession(stack, bob, bobSeed);
     const w = await call('POST', '/v1/live/links', alice, { apiKey: 'WITHDRAWKEY12345', apiSecret: 'WITHDRAWSECRET1234567890', password: alice.password });
     assert.equal(w.status, 422);
     assert.equal(w.body.error.code, 'VENUE_KEY_REJECTED');
@@ -221,7 +251,8 @@ describe('LIVE with every gate open (test configuration, mock venue)', () => {
     assert.equal((await call('PATCH', `/v1/live/orders/${id}`, bob, { price: '49000' })).status, 404);
     assert.equal((await call('GET', '/v1/live/orders', bob)).body.data.items.length, 0);
     const aliceLink = (await call('GET', '/v1/live/links', alice)).body.data.items[0].linkId as string;
-    assert.equal((await call('DELETE', `/v1/live/links/${aliceLink}`, bob)).status, 404);
+    assert.equal((await call('DELETE', `/v1/live/links/${aliceLink}`, bob, { password: bob.password })).status, 404);
+    assert.equal((await call('POST', `/v1/live/links/${aliceLink}/cancel-all`, bob)).status, 404);
     const own = await call('GET', `/v1/live/orders/${id}`, alice);
     assert.equal(own.status, 200);
     assert.deepEqual(own.body.data.events.map((e: { to_state: string }) => e.to_state).slice(0, 3), ['CREATED', 'SENT', 'ACKED']);
@@ -261,7 +292,15 @@ describe('LIVE with every gate open (test configuration, mock venue)', () => {
     const link = (await call('GET', '/v1/live/links', alice)).body.data.items[0];
     const sealed = stack.app.db.get<{ sealed_credentials: string }>('SELECT sealed_credentials FROM live_venue_links WHERE id = ?', link.linkId)?.sealed_credentials;
     assert.match(sealed ?? '', /^v1\./);
-    assert.equal((await call('DELETE', `/v1/live/links/${link.linkId}`, alice)).status, 200);
+    // Open orders block unlinking (their fills would be lost); cancel all, then unlink.
+    const blocked = await call('DELETE', `/v1/live/links/${link.linkId}`, alice, { password: alice.password });
+    assert.equal(blocked.status, 409);
+    assert.equal(blocked.body.error.code, 'LIVE_OPEN_ORDERS');
+    assert.ok(blocked.body.error.details.orders.length >= 1);
+    const cancelled = await call('POST', `/v1/live/links/${link.linkId}/cancel-all`, alice);
+    assert.equal(cancelled.status, 200, JSON.stringify(cancelled.body));
+    assert.ok(cancelled.body.data.results.every((r: { state: string }) => r.state === 'CANCELLED'));
+    assert.equal((await call('DELETE', `/v1/live/links/${link.linkId}`, alice, { password: alice.password })).status, 200);
     const row = stack.app.db.get<{ sealed_credentials: string | null; status: string }>('SELECT sealed_credentials, status FROM live_venue_links WHERE id = ?', link.linkId);
     assert.equal(row?.sealed_credentials, null);
     assert.equal(row?.status, 'UNLINKED');

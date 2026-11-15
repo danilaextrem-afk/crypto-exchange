@@ -84,8 +84,12 @@ export interface LiveOrderServiceOptions {
   readonly clock: Clock;
   readonly logger: Logger;
   readonly risk: RiskSettings;
-  /** Reference price for MARKET orders (conservative, e.g. best ask of the public book); null = unknown. */
-  readonly priceReference: (symbol: string) => string | null;
+  /**
+   * FRESH reference price of the symbol (e.g. best ask of the live public book) with the time it was
+   * observed; null = none. Prices older than `referenceMaxAgeMs` are refused (never estimated from a cache).
+   */
+  readonly priceReference: (symbol: string) => { readonly price: string; readonly observedAt: number } | null;
+  readonly referenceMaxAgeMs?: number;
   readonly unknownGraceMs: number;
   readonly onIssue?: (kind: string, userId: string | null) => void;
 }
@@ -135,6 +139,14 @@ export class LiveOrderService {
     };
   }
 
+  /** Credentials of the link the ORDER was placed with (never of a newer link). */
+  private credsForOrder(row: OrderRow): VenueCredentials {
+    const link = this.store.linkById(row.link_id);
+    const opened = link === undefined || link.user_id !== row.user_id || link.status !== 'ACTIVE' ? null : this.o.links.open(link);
+    if (opened === null) throw new AppError(ErrorCodes.LIVE_TRADING_CLOSED, 'The venue link of this order is not active', 403, { reasons: [{ code: 'ACCOUNT_NOT_LINKED' }] });
+    return opened.creds;
+  }
+
   private creds(userId: string): { link: LinkRow; creds: VenueCredentials } {
     const opened = this.o.links.credentials(userId);
     if (opened === null) throw new AppError(ErrorCodes.LIVE_TRADING_CLOSED, 'No linked venue account', 403, { reasons: [{ code: 'ACCOUNT_NOT_LINKED' }] });
@@ -160,10 +172,23 @@ export class LiveOrderService {
     }
   }
 
-  private notional(input: PlaceInput, qty: Decimal, price: Decimal | null): Decimal {
-    if (input.type === 'LIMIT' && price !== null) return qty.mul(price);
-    const ref = Decimal.tryParse(this.o.priceReference(input.symbol));
-    if (ref === null || !ref.isPositive()) throw riskError('PRICE_REFERENCE', 'No reference price for a MARKET order right now; use a LIMIT order or retry');
+  /** A fresh reference price, or a refusal. */
+  private reference(symbol: string): Decimal {
+    const ref = this.o.priceReference(symbol);
+    const price = ref === null ? null : Decimal.tryParse(ref.price);
+    if (ref === null || price === null || !price.isPositive() || this.o.clock.now() - ref.observedAt > (this.o.referenceMaxAgeMs ?? 5_000)) {
+      throw riskError('PRICE_REFERENCE', 'No fresh reference price for this symbol right now; the order was not sent');
+    }
+    return price;
+  }
+
+  /**
+   * Notional used by every limit: qty x max(limit price, fresh reference) for LIMIT orders of either side
+   * (a SELL far below the market still moves qty x market value), qty x reference x (1 + buffer) for MARKET.
+   */
+  notionalOf(symbol: string, type: LiveOrderType, qty: Decimal, price: Decimal | null): Decimal {
+    const ref = this.reference(symbol);
+    if (type === 'LIMIT' && price !== null) return qty.mul(price.gt(ref) ? price : ref);
     return qty.mul(ref).add(qty.mul(ref).percentOf(this.o.risk.marketPriceBufferPercent));
   }
 
@@ -195,7 +220,10 @@ export class LiveOrderService {
       throw toAppError(error);
     }
     this.validateAgainstRules(rules, qty, price);
-    const notional = this.notional(input, qty, price);
+    const notional = this.notionalOf(input.symbol, input.type, qty, price);
+    // A rate-limit window of this key is "not sent, retry later" — never a recorded refusal.
+    const wait = this.o.venue.sendWait(creds, 'create');
+    if (wait > 0) throw new AppError(ErrorCodes.RATE_LIMITED, 'Venue rate limit window for this account; not sent, retry later', 429, { retryAfterMs: Math.max(1_000, wait) });
     const orderLinkId = `vx-${randomBytes(16).toString('hex')}`;
     let row: OrderRow;
     try {
@@ -238,6 +266,9 @@ export class LiveOrderService {
       const current = fresh();
       if (current.state !== 'SENT') return current;
       if (error instanceof LiveClosedError) return this.store.transition(current, 'REJECTED', 'live_closed_before_send', 'api', { reject_code: 'LIVE_TRADING_CLOSED', reject_reason: 'Activation gates closed; not sent' });
+      if (isVenueError(error) && error.kind === 'LOCAL_RATE_LIMITED') {
+        return this.store.transition(current, 'REJECTED', 'not_sent_local_rate_limit', 'api', { reject_code: 'NOT_SENT_RATE_LIMITED', reject_reason: 'Not sent (rate-limit window of this account); retry with a new idempotencyKey' });
+      }
       if (isVenueError(error) && error.definitive) {
         return this.store.transition(current, 'REJECTED', 'venue_refused', 'venue_rest', { reject_code: `VENUE_${error.kind}`, reject_reason: error.message.slice(0, 300) }, { retCode: error.retCode, httpStatus: error.httpStatus });
       }
@@ -259,7 +290,7 @@ export class LiveOrderService {
       return this.store.order(row.user_id, row.id) ?? row;
     }
     if (found !== null) {
-      this.applyVenueOrder(found, source);
+      this.applyVenueOrder(found, source, row.link_id);
       return this.store.order(row.user_id, row.id) ?? row;
     }
     const current = this.store.order(row.user_id, row.id) ?? row;
@@ -279,32 +310,39 @@ export class LiveOrderService {
     if (row === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
     if (row.state !== 'ACKED' && row.state !== 'PARTIALLY_FILLED') throw new AppError(ErrorCodes.ORDER_NOT_OPEN, 'Only open orders can be amended', 409);
     if (row.order_type !== 'LIMIT') throw new AppError(ErrorCodes.INVALID_REQUEST, 'Only LIMIT orders can be amended', 400);
-    const { creds } = this.creds(userId);
+    const creds = this.credsForOrder(row);
     const rules = await this.o.venue.getInstrument(row.category, row.symbol).catch((error: unknown) => {
       throw error instanceof LiveClosedError ? error : toAppError(error);
     });
     const qty = Decimal.parse(change.qty ?? row.qty);
     const price = Decimal.parse(change.price ?? row.price ?? '0');
     this.validateAgainstRules(rules, qty, price);
-    const notional = qty.mul(price);
+    const notional = this.notionalOf(row.symbol, 'LIMIT', qty, price);
     if (notional.gt(this.o.risk.maxOrderNotional)) throw riskError('ORDER_NOTIONAL', 'Order value exceeds the LIVE limit per order');
-    const increase = notional.gt(Decimal.parse(row.notional_estimate)) ? notional.sub(Decimal.parse(row.notional_estimate)) : Decimal.ZERO;
-    if (increase.isPositive()) this.checkLimits(userId, increase);
-    this.store.event(row.id, userId, row.state, row.state, 'amend_requested', 'api', { qty: change.qty, price: change.price });
+    if (this.o.venue.sendWait(creds, 'amend') > 0) throw new AppError(ErrorCodes.RATE_LIMITED, 'Venue rate limit window for this account; not sent, retry later', 429, { retryAfterMs: Math.max(1_000, this.o.venue.sendWait(creds, 'amend')) });
+    const before = Decimal.parse(row.notional_estimate);
+    // Check and reserve atomically: the LARGER notional stays reserved until the venue's answer is known.
+    this.store.db.transaction(() => {
+      const increase = notional.gt(before) ? notional.sub(before) : Decimal.ZERO;
+      if (increase.isPositive()) this.checkLimits(userId, increase);
+      this.store.setNotional(row.id, (notional.gt(before) ? notional : before).toString());
+      this.store.event(row.id, userId, row.state, row.state, 'amend_requested', 'api', { qty: change.qty, price: change.price, reserved: (notional.gt(before) ? notional : before).toString() });
+    });
     try {
       await this.o.venue.amendOrder(creds, { category: row.category, symbol: row.symbol, orderLinkId: row.order_link_id, qty: change.qty, price: change.price });
     } catch (error) {
-      if (error instanceof LiveClosedError) throw error;
-      if (isVenueError(error) && error.definitive) {
-        this.store.event(row.id, userId, row.state, row.state, 'amend_refused', 'venue_rest', { kind: error.kind, retCode: error.retCode });
-        throw toAppError(error);
+      if (error instanceof LiveClosedError || (isVenueError(error) && error.definitive)) {
+        this.store.setNotional(row.id, before.toString());
+        this.store.event(row.id, userId, row.state, row.state, 'amend_refused', 'venue_rest', { kind: isVenueError(error) ? error.kind : 'LIVE_TRADING_CLOSED', retCode: isVenueError(error) ? error.retCode : null });
+        throw error instanceof LiveClosedError ? error : toAppError(error);
       }
+      // Unknown outcome: the larger reservation stays.
       this.store.event(row.id, userId, row.state, row.state, 'amend_outcome_unknown', 'venue_rest', { kind: isVenueError(error) ? error.kind : 'UNEXPECTED' });
-      return this.view(await this.resolve(row, creds, 'venue_rest'));
+      return this.view(await this.resolve(this.store.order(userId, orderId) ?? row, creds, 'venue_rest'));
     }
     const current = this.store.order(userId, orderId) ?? row;
     this.store.event(row.id, userId, current.state, current.state, 'amend_acked', 'venue_rest');
-    if (increase.isPositive()) this.store.db.run('UPDATE live_orders SET notional_estimate = ? WHERE id = ?', notional.toString(), row.id);
+    this.store.setNotional(row.id, notional.toString());
     return this.view(await this.resolve(this.store.order(userId, orderId) ?? current, creds, 'venue_rest'));
   }
 
@@ -312,7 +350,9 @@ export class LiveOrderService {
     const row = this.store.order(userId, orderId);
     if (row === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
     if (TERMINAL_STATES.has(row.state)) throw new AppError(ErrorCodes.ORDER_NOT_OPEN, 'The order is not open', 409);
-    const { creds } = this.creds(userId);
+    const creds = this.credsForOrder(row);
+    const wait = this.o.venue.sendWait(creds, 'cancel');
+    if (wait > 0) throw new AppError(ErrorCodes.RATE_LIMITED, 'Venue rate limit window for this account; not sent, retry later', 429, { retryAfterMs: Math.max(1_000, wait) });
     this.store.event(row.id, userId, row.state, row.state, 'cancel_requested', 'api');
     try {
       await this.o.venue.cancelOrder(creds, { category: row.category, symbol: row.symbol, orderLinkId: row.order_link_id });
@@ -320,7 +360,7 @@ export class LiveOrderService {
     } catch (error) {
       if (error instanceof LiveClosedError) throw error;
       if (isVenueError(error) && error.definitive && error.kind !== 'ORDER_NOT_FOUND' && error.kind !== 'ORDER_NOT_OPEN') {
-        this.store.event(row.id, userId, row.state, row.state, 'cancel_refused', 'venue_rest', { kind: error.kind, retCode: error.retCode });
+        this.store.event(row.id, userId, row.state, row.state, error.kind === 'LOCAL_RATE_LIMITED' ? 'cancel_not_sent' : 'cancel_refused', 'venue_rest', { kind: error.kind, retCode: error.retCode });
         throw toAppError(error);
       }
       this.store.event(row.id, userId, row.state, row.state, 'cancel_outcome_check', 'venue_rest', { kind: isVenueError(error) ? error.kind : 'UNEXPECTED' });
@@ -338,9 +378,13 @@ export class LiveOrderService {
   }
 
   /** Applies the venue's view of one order. Returns what happened (for tests and metrics). */
-  applyVenueOrder(vo: VenueOrder, source: EventSource): 'external' | 'stale' | 'unchanged' | 'applied' | 'conflict' {
+  applyVenueOrder(vo: VenueOrder, source: EventSource, linkId: string): 'external' | 'stale' | 'unchanged' | 'applied' | 'conflict' {
     const local = this.store.orderByLinkId(vo.orderLinkId);
-    if (local === undefined) return 'external';
+    // Matched by (link, orderLinkId): an event of one venue account never moves an order of another.
+    if (local === undefined || local.link_id !== linkId) {
+      if (vo.orderLinkId.startsWith('vx-')) this.flag('UNKNOWN_ORDER_FOR_LINK', local?.user_id ?? null, local?.id ?? null, local?.link_id ?? null, linkId, { orderLinkId: vo.orderLinkId });
+      return local === undefined ? 'external' : 'conflict';
+    }
     if (local.venue_order_id !== null && local.venue_order_id !== vo.venueOrderId) {
       this.flag('VENUE_ORDER_ID_MISMATCH', local.user_id, local.id, local.venue_order_id, vo.venueOrderId);
       return 'conflict';
@@ -383,11 +427,14 @@ export class LiveOrderService {
   }
 
   /** Records fills once per venue execution id. Returns how many were new. */
-  applyExecutions(executions: readonly VenueExecution[], source: 'venue_rest' | 'venue_ws'): number {
+  applyExecutions(executions: readonly VenueExecution[], source: 'venue_rest' | 'venue_ws', linkId: string): number {
     let added = 0;
     for (const e of executions) {
       const local = this.store.orderByLinkId(e.orderLinkId);
-      if (local === undefined) continue;
+      if (local === undefined || local.link_id !== linkId) {
+        if (e.orderLinkId.startsWith('vx-')) this.flag('UNKNOWN_EXECUTION_FOR_LINK', local?.user_id ?? null, local?.id ?? null, local?.link_id ?? null, linkId, { execId: e.execId });
+        continue;
+      }
       if (this.store.insertExecution(local.user_id, local.id, e, source)) {
         added += 1;
         this.store.noteExecTime(local.link_id, e.execTime);
@@ -409,7 +456,7 @@ export class LiveOrderService {
       const seen = new Set<string>();
       for (const vo of open) {
         seen.add(vo.orderLinkId);
-        this.applyVenueOrder(vo, 'venue_rest');
+        this.applyVenueOrder(vo, 'venue_rest', link.id);
       }
       for (const pending of this.store.pendingOrders(link.id).filter((o) => o.category === category && !seen.has(o.order_link_id))) {
         const resolved = await this.resolve(pending, creds, 'venue_rest');
@@ -420,7 +467,7 @@ export class LiveOrderService {
       }
       const last = this.store.streamState(link.id)?.last_exec_time ?? link.created_at;
       const start = Math.max(last - 60_000, now - SEVEN_DAYS + 60_000);
-      this.applyExecutions(await this.o.venue.getExecutions(creds, { category, startTime: start, endTime: now }), 'venue_rest');
+      this.applyExecutions(await this.o.venue.getExecutions(creds, { category, startTime: start, endTime: now }), 'venue_rest', link.id);
       if (category !== 'spot') this.store.replacePositions(link.id, link.user_id, category, await this.o.venue.getPositions(creds, category));
     }
     this.store.replaceBalances(link.id, link.user_id, await this.o.venue.getBalances(creds), now);

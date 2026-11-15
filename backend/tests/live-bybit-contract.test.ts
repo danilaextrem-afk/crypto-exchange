@@ -242,11 +242,11 @@ describe('LIVE order pipeline (open gates, mock venue)', () => {
     h.mock.fill(order.orderLinkId, '0.0004', '50000', { fee: '0.0000004' });
     h.mock.fill(order.orderLinkId, '0.0002', '50000', { fee: '0.0000002' });
     const executions = await h.live.venue.getExecutions(opened.creds, { category: 'spot', orderLinkId: order.orderLinkId });
-    assert.equal(h.live.orders.applyExecutions(executions, 'venue_rest'), 2);
-    assert.equal(h.live.orders.applyExecutions([...executions, ...executions], 'venue_ws'), 0, 'duplicates ignored');
+    assert.equal(h.live.orders.applyExecutions(executions, 'venue_rest', h.live.store.activeLink(user)!.id), 2);
+    assert.equal(h.live.orders.applyExecutions([...executions, ...executions], 'venue_ws', h.live.store.activeLink(user)!.id), 0, 'duplicates ignored');
     const status = await h.live.venue.getOrderStatus(opened.creds, { category: 'spot', symbol: 'BTCUSDT', orderLinkId: order.orderLinkId });
     assert.ok(status);
-    h.live.orders.applyVenueOrder(status, 'venue_rest');
+    h.live.orders.applyVenueOrder(status, 'venue_rest', h.live.store.activeLink(user)!.id);
     let view = h.live.orders.view(h.live.store.order(user, order.orderId) as never);
     assert.equal(view.state, 'PARTIALLY_FILLED');
     assert.equal(view.filledQty, '0.0006');
@@ -270,9 +270,9 @@ describe('LIVE order pipeline (open gates, mock venue)', () => {
     h.mock.fill(order.orderLinkId, '0.001', '50000');
     const filled = await h.live.venue.getOrderStatus(opened.creds, { category: 'spot', symbol: 'BTCUSDT', orderLinkId: order.orderLinkId });
     assert.ok(filled);
-    assert.equal(h.live.orders.applyVenueOrder(filled, 'venue_rest'), 'applied');
-    assert.equal(h.live.orders.applyVenueOrder({ ...filled, updatedTime: filled.updatedTime - 1_000, state: 'ACKED', venueStatus: 'New' }, 'venue_ws'), 'stale');
-    assert.equal(h.live.orders.applyVenueOrder({ ...filled, updatedTime: filled.updatedTime + 1_000, state: 'ACKED', venueStatus: 'New' }, 'venue_ws'), 'conflict');
+    assert.equal(h.live.orders.applyVenueOrder(filled, 'venue_rest', h.live.store.activeLink(user)!.id), 'applied');
+    assert.equal(h.live.orders.applyVenueOrder({ ...filled, updatedTime: filled.updatedTime - 1_000, state: 'ACKED', venueStatus: 'New' }, 'venue_ws', h.live.store.activeLink(user)!.id), 'stale');
+    assert.equal(h.live.orders.applyVenueOrder({ ...filled, updatedTime: filled.updatedTime + 1_000, state: 'ACKED', venueStatus: 'New' }, 'venue_ws', h.live.store.activeLink(user)!.id), 'conflict');
     assert.equal(h.live.store.order(user, order.orderId)?.state, 'FILLED');
     assert.ok(h.live.store.openIssues().some((i) => i.kind === 'STATE_CONFLICT' && i.order_id === order.orderId));
   });

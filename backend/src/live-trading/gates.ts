@@ -15,7 +15,7 @@
  * When a gate is closed the caller answers 403 LIVE_TRADING_CLOSED with the reasons and sends nothing to
  * the venue. Reasons are machine-readable codes; they never contain secrets.
  */
-import { createHash } from 'node:crypto';
+import { createHash, createPublicKey, verify } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { LiveConfig } from '../config/config.ts';
 import { complianceRefusal } from './compliance.ts';
@@ -29,6 +29,9 @@ export type GateCode =
   | 'GATES_FILE_MISSING'
   | 'GATES_FILE_INVALID'
   | 'GATES_FILE_HASH_MISMATCH'
+  | 'GATES_PUBLIC_KEY_MISSING'
+  | 'GATES_SIGNATURE_MISSING'
+  | 'GATES_SIGNATURE_INVALID'
   | 'GATES_ENV_MISMATCH'
   | 'GATE_NOT_PASSED'
   | 'FLAG_LIVE_TRADING_OFF'
@@ -59,7 +62,8 @@ export interface GateDeps {
   readonly liveFlagOn: () => boolean;
   readonly hasActiveLink: (userId: string) => boolean;
   /** Two-factor sign-in (TOTP) or a usable passkey. */
-  readonly strongAuth: (userId: string) => boolean;
+  /** THIS session was authenticated with a second factor (TOTP step or passkey), not merely enrolled. */
+  readonly strongAuth: (userId: string, sessionId: string) => boolean;
   readonly compliance: ComplianceGate;
   readonly now: () => number;
   /** Tests replace the file system. */
@@ -84,6 +88,18 @@ export function readReleaseGates(config: LiveConfig, now: number, read: (path: s
   if (text === null) return closedAll('GATES_FILE_MISSING');
   if (text.length > 200_000) return closedAll('GATES_FILE_INVALID');
   if (config.gatesFileSha256 !== undefined && createHash('sha256').update(text, 'utf8').digest('hex') !== config.gatesFileSha256) return closedAll('GATES_FILE_HASH_MISMATCH');
+  // A detached Ed25519 signature over the exact file bytes, verified with the configured public key.
+  if (config.gatesPublicKey === undefined) return closedAll('GATES_PUBLIC_KEY_MISSING');
+  const signature = read(config.gatesSignatureFile ?? `${config.gatesFile}.sig`);
+  if (signature === null || !/^[A-Za-z0-9+/=_-]{40,200}\s*$/.test(signature)) return closedAll('GATES_SIGNATURE_MISSING');
+  let valid = false;
+  try {
+    const key = createPublicKey({ key: Buffer.from(config.gatesPublicKey, 'base64'), format: 'der', type: 'spki' });
+    valid = key.asymmetricKeyType === 'ed25519' && verify(null, Buffer.from(text, 'utf8'), key, Buffer.from(signature.trim(), 'base64'));
+  } catch {
+    valid = false;
+  }
+  if (!valid) return closedAll('GATES_SIGNATURE_INVALID');
   let doc: unknown;
   try {
     doc = JSON.parse(text);
@@ -139,11 +155,29 @@ export class LiveGates {
     return { open: reasons.length === 0, reasons, releaseGates: release.views };
   }
 
+  /**
+   * The narrower check for RISK-REDUCING calls on orders that already exist (cancel, and the status
+   * query that follows it): LIVE switched on in the environment and a valid signed gates file. The admin
+   * flag (kill switch) and the per-user gates do not stop a user from cancelling an order placed earlier.
+   */
+  cancelPath(): GateResult {
+    const config = this.d.config;
+    const reasons: GateReason[] = [];
+    if (config === undefined || !config.enabled) reasons.push({ code: 'LIVE_ENV_DISABLED' });
+    else reasons.push(...readReleaseGates(config, this.d.now(), this.d.readFile ?? readText).reasons);
+    return { open: reasons.length === 0, reasons };
+  }
+
+  /** Whether this session carries a second-factor / passkey authentication (step-up for critical LIVE actions). */
+  sessionStrong(userId: string, sessionId: string): boolean {
+    return this.d.strongAuth(userId, sessionId);
+  }
+
   /** Global + per-user gates for one action. `requireLink` is false only for the request that creates the link. */
-  forUser(userId: string, options: { requireLink: boolean; action: ComplianceAction; ip?: string | null }): GateResult {
+  forUser(userId: string, options: { requireLink: boolean; action: ComplianceAction; sessionId: string; ip?: string | null }): GateResult {
     const reasons: GateReason[] = [...this.global().reasons];
     if (options.requireLink && !this.d.hasActiveLink(userId)) reasons.push({ code: 'ACCOUNT_NOT_LINKED' });
-    if (!this.d.strongAuth(userId)) reasons.push({ code: 'STRONG_AUTH_REQUIRED' });
+    if (!this.d.strongAuth(userId, options.sessionId)) reasons.push({ code: 'STRONG_AUTH_REQUIRED' });
     const refused = complianceRefusal(this.d.compliance, userId, options.action, options.ip ?? null);
     if (refused !== null) reasons.push({ code: 'COMPLIANCE_DENIED', compliance: refused });
     return { open: reasons.length === 0, reasons };

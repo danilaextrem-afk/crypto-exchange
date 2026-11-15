@@ -376,6 +376,10 @@ export interface LiveConfig {
   readonly wsUrlOverride: string | undefined;
   /** Signed-off release gates (JSON). Absent = every gate closed. */
   readonly gatesFile: string | undefined;
+  /** Ed25519 public key (base64 of the SPKI DER) that must have signed the gates file. Absent = all gates closed. */
+  readonly gatesPublicKey: string | undefined;
+  /** Detached signature of the gates file (base64). Default: the gates file path + ".sig". */
+  readonly gatesSignatureFile: string | undefined;
   /** Optional SHA-256 (hex) the gates file must match. */
   readonly gatesFileSha256: string | undefined;
   /** Symbols LIVE orders may use; empty = none. */
@@ -875,6 +879,8 @@ export function loadConfig(env: Env): AppConfig {
     wsUrlOverride: liveWsOverride,
     gatesFile: r.optionalStr('LIVE_GATES_FILE'),
     gatesFileSha256: gatesSha,
+    gatesPublicKey: r.optionalStr('LIVE_GATES_PUBLIC_KEY'),
+    gatesSignatureFile: r.optionalStr('LIVE_GATES_SIGNATURE_FILE'),
     allowedSymbols: liveSymbols,
     derivativesEnabled: r.bool('LIVE_DERIVATIVES_ENABLED', false),
     maxOrderNotional: r.dec('LIVE_MAX_ORDER_NOTIONAL', '100', '0', '10000000', { exclusiveMin: true }),
@@ -889,8 +895,8 @@ export function loadConfig(env: Env): AppConfig {
   };
   if (live.maxOrderNotional.gt(live.maxDailyNotionalPerUser)) r.problems.push('LIVE_MAX_ORDER_NOTIONAL must not exceed LIVE_MAX_DAILY_NOTIONAL_PER_USER');
   if (live.maxDailyNotionalPerUser.gt(live.maxDailyNotionalGlobal)) r.problems.push('LIVE_MAX_DAILY_NOTIONAL_PER_USER must not exceed LIVE_MAX_DAILY_NOTIONAL_GLOBAL');
-  // Venue credentials are sealed with the server secret: with LIVE on in production it must live outside the database.
-  if (live.enabled && production && serverSecret === undefined) r.problems.push('LIVE_TRADING_ENABLED=true needs SERVER_SECRET in production (venue keys are encrypted with it)');
+  // Venue credentials are sealed with the server secret; it must live outside the database.
+  if (live.enabled && (production || live.venueEnv === 'mainnet') && serverSecret === undefined) r.problems.push('LIVE_TRADING_ENABLED=true needs SERVER_SECRET in production and with LIVE_VENUE_ENV=mainnet (venue keys are encrypted with it)');
   // Compliance (KYC/AML readiness): every default is the restrictive one; see src/compliance/config.ts.
   const countryList = (name: string, items: string[]): string[] => {
     const out: string[] = [];

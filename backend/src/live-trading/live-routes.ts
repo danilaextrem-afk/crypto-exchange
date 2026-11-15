@@ -78,9 +78,14 @@ export function liveRoutes<R>(deps: LiveRouteDeps<R>): Array<LiveRoute<R>> {
   const orderLimiter = new RateLimiter({ capacity: 10, refillPerSec: 1, maxKeys: 50_000, now: deps.now });
 
   /** Every gate, every request. Closed → 403 with the reasons; nothing reaches the venue. */
-  const gate = async (userId: string, ip: string, action: ComplianceAction = 'live.trade_spot', requireLink = true): Promise<void> => {
-    const result = live.gates.forUser(userId, { requireLink, action, ip });
+  const gate = async (auth: LiveCtx['auth'], ip: string, action: ComplianceAction = 'live.trade_spot', requireLink = true): Promise<void> => {
+    const result = live.gates.forUser(auth.userId, { requireLink, action, sessionId: auth.sessionId, ip });
     if (!result.open) throw new AppError(ErrorCodes.LIVE_TRADING_CLOSED, 'LIVE trading is closed for this account', 403, { reasons: result.reasons });
+  };
+  /** Critical LIVE actions: this session authenticated with a second factor, plus the password again. */
+  const stepUp = async (auth: LiveCtx['auth'], password: string, ip: string): Promise<void> => {
+    if (!live.gates.sessionStrong(auth.userId, auth.sessionId)) throw new AppError(ErrorCodes.LIVE_TRADING_CLOSED, 'Sign in with two-factor authentication or a passkey first', 403, { reasons: [{ code: 'STRONG_AUTH_REQUIRED' }] });
+    await deps.confirmPassword(auth.userId, password, ip);
   };
   /** Maps a gate closing mid-request and venue failures to the API answer. */
   const guarded = async <T>(fn: () => Promise<T>): Promise<T> => {
@@ -103,13 +108,13 @@ export function liveRoutes<R>(deps: LiveRouteDeps<R>): Array<LiveRoute<R>> {
   const liveOk = (data: unknown, status = 200): R => ok({ mode: 'LIVE', ...((data as object) ?? {}) }, status);
 
   return [
-    { method: 'GET', pattern: /^\/v1\/live\/status$/, auth: true, handler: ({ auth, ip }) => ok(live.status(auth.userId, ip)) },
+    { method: 'GET', pattern: /^\/v1\/live\/status$/, auth: true, handler: ({ auth, ip }) => ok(live.status(auth.userId, auth.sessionId, ip)) },
     {
       method: 'GET',
       pattern: /^\/v1\/live\/links$/,
       auth: true,
       handler: async ({ auth, ip }) => {
-        await gate(auth.userId, ip, 'live.link_account', false);
+        await gate(auth, ip, 'live.link_account', false);
         return liveOk({ items: live.store.links(auth.userId).map((l) => live.links.view(l)) });
       },
     },
@@ -123,8 +128,8 @@ export function liveRoutes<R>(deps: LiveRouteDeps<R>): Array<LiveRoute<R>> {
         const apiSecret = reader.string('apiSecret', { max: 128, pattern: /^[A-Za-z0-9]{8,128}$/, hint: 'apiSecret: the API secret created on the venue', trim: false });
         const password = reader.string('password', PASSWORD_FIELD);
         reader.finish();
-        await gate(auth.userId, ip, 'live.link_account', false);
-        await deps.confirmPassword(auth.userId, password, ip);
+        await gate(auth, ip, 'live.link_account', false);
+        await stepUp(auth, password, ip);
         const view = await guarded(() => live.apiKeys.link(auth.userId, { apiKey, apiSecret }));
         deps.audit('live.link_added', { userId: auth.userId, ip, details: { linkId: view.linkId, method: 'api_key', canTrade: view.canTrade } });
         return ok({ link: view }, 201);
@@ -134,12 +139,32 @@ export function liveRoutes<R>(deps: LiveRouteDeps<R>): Array<LiveRoute<R>> {
       method: 'DELETE',
       pattern: /^\/v1\/live\/links\/([^/]+)$/,
       auth: true,
-      handler: ({ auth, ip, params }) => {
+      handler: async ({ auth, ip, params, body }) => {
         const id = params[0] ?? '';
-        // Not gated: removing a key must always be possible. Sends nothing to the venue.
-        if (!LINK_ID_RE.test(id) || !live.unlink(auth.userId, id)) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
+        const reader = await body();
+        const password = reader.string('password', PASSWORD_FIELD);
+        reader.finish();
+        // Not gated by the release gates (removing a key must always be possible; sends nothing to the venue),
+        // but a critical action: second-factor session + password. Refused (409) while the link has open orders.
+        if (!LINK_ID_RE.test(id) || live.store.link(auth.userId, id) === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
+        await stepUp(auth, password, ip);
+        if (!live.unlink(auth.userId, id)) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
         deps.audit('live.link_removed', { userId: auth.userId, ip, details: { linkId: id } });
         return ok({ unlinked: true });
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/live\/links\/([^/]+)\/cancel-all$/,
+      auth: true,
+      handler: async ({ auth, ip, params }) => {
+        const id = params[0] ?? '';
+        if (!LINK_ID_RE.test(id)) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
+        // Risk-reducing: only ownership, a valid session and the link of the orders (see the cancel path in gates.ts).
+        throttle(auth.userId);
+        const results = await guarded(() => live.cancelAll(auth.userId, id));
+        for (const r of results) deps.audit('live.order_cancel_requested', { userId: auth.userId, ip, details: { orderId: r.orderId, state: r.state } });
+        return liveOk({ results });
       },
     },
     {
@@ -147,7 +172,7 @@ export function liveRoutes<R>(deps: LiveRouteDeps<R>): Array<LiveRoute<R>> {
       pattern: /^\/v1\/live\/oauth\/authorize$/,
       auth: true,
       handler: async ({ auth, ip }) => {
-        await gate(auth.userId, ip, 'live.link_account', false);
+        await gate(auth, ip, 'live.link_account', false);
         return liveOk(live.oauth.authorizeUrl(auth.userId));
       },
     },
@@ -160,7 +185,7 @@ export function liveRoutes<R>(deps: LiveRouteDeps<R>): Array<LiveRoute<R>> {
         const code = reader.string('code', { max: 512, pattern: /^[A-Za-z0-9._~-]{4,512}$/, hint: 'code from the redirect' });
         const state = reader.string('state', { max: 64, pattern: /^[A-Za-z0-9_-]{16,64}$/, hint: 'state from the redirect' });
         reader.finish();
-        await gate(auth.userId, ip, 'live.link_account', false);
+        await gate(auth, ip, 'live.link_account', false);
         const view = await guarded(() => live.oauth.callback(auth.userId, code, state));
         deps.audit('live.link_added', { userId: auth.userId, ip, details: { linkId: view.linkId, method: 'broker_oauth', canTrade: view.canTrade } });
         return ok({ link: view }, 201);
@@ -171,7 +196,7 @@ export function liveRoutes<R>(deps: LiveRouteDeps<R>): Array<LiveRoute<R>> {
       pattern: /^\/v1\/live\/balances$/,
       auth: true,
       handler: async ({ auth, ip }) => {
-        await gate(auth.userId, ip);
+        await gate(auth, ip);
         return liveOk(await guarded(() => live.orders.balances(auth.userId)));
       },
     },
@@ -180,7 +205,7 @@ export function liveRoutes<R>(deps: LiveRouteDeps<R>): Array<LiveRoute<R>> {
       pattern: /^\/v1\/live\/positions$/,
       auth: true,
       handler: async ({ auth, ip }) => {
-        await gate(auth.userId, ip);
+        await gate(auth, ip);
         return liveOk(await guarded(() => live.orders.positions(auth.userId)));
       },
     },
@@ -189,7 +214,7 @@ export function liveRoutes<R>(deps: LiveRouteDeps<R>): Array<LiveRoute<R>> {
       pattern: /^\/v1\/live\/orders$/,
       auth: true,
       handler: async ({ auth, ip, url }) => {
-        await gate(auth.userId, ip);
+        await gate(auth, ip);
         const before = url.searchParams.get('before');
         if (before !== null && !/^\d{1,16}$/.test(before)) throw badRequest('before must be a timestamp (ms)');
         const rows = live.store.orders(auth.userId, intParam(url, 'limit', 50, 1, 200), before === null ? null : Number(before));
@@ -202,7 +227,7 @@ export function liveRoutes<R>(deps: LiveRouteDeps<R>): Array<LiveRoute<R>> {
       auth: true,
       handler: async ({ auth, ip, body }) => {
         const input = parseOrder(await body());
-        await gate(auth.userId, ip, tradeAction(input.category));
+        await gate(auth, ip, tradeAction(input.category));
         throttle(auth.userId);
         const outcome = await guarded(() => live.orders.place(auth.userId, input));
         if (!outcome.replayed) deps.audit('live.order_placed', { userId: auth.userId, ip, details: { orderId: outcome.order.orderId, symbol: outcome.order.symbol, side: outcome.order.side, state: outcome.order.state } });
@@ -214,7 +239,7 @@ export function liveRoutes<R>(deps: LiveRouteDeps<R>): Array<LiveRoute<R>> {
       pattern: /^\/v1\/live\/orders\/([^/]+)$/,
       auth: true,
       handler: async ({ auth, ip, params }) => {
-        await gate(auth.userId, ip);
+        await gate(auth, ip);
         const row = live.store.order(auth.userId, orderParam(params));
         if (row === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
         return liveOk({ order: live.orders.view(row), events: live.store.events(row.id), executions: live.store.executions(auth.userId, row.id, 500) });
@@ -231,7 +256,7 @@ export function liveRoutes<R>(deps: LiveRouteDeps<R>): Array<LiveRoute<R>> {
         const price = reader.optionalString('price', { max: 42, pattern: DECIMAL_RE, hint: 'price: a decimal string' }) ?? null;
         reader.finish();
         if (qty === null && price === null) throw badRequest('qty or price is required');
-        await gate(auth.userId, ip);
+        await gate(auth, ip);
         throttle(auth.userId);
         const order = await guarded(() => live.orders.amend(auth.userId, id, { qty, price }));
         deps.audit('live.order_amend_requested', { userId: auth.userId, ip, details: { orderId: id } });
@@ -244,7 +269,9 @@ export function liveRoutes<R>(deps: LiveRouteDeps<R>): Array<LiveRoute<R>> {
       auth: true,
       handler: async ({ auth, ip, params }) => {
         const id = orderParam(params);
-        await gate(auth.userId, ip);
+        // Risk-reducing: cancelling one's OWN existing order needs only a valid session, ownership (404
+        // otherwise) and the order's link. It stays possible after the kill switch closed LIVE; the venue
+        // call is still refused when LIVE is off in the environment or the signed gates file is invalid.
         throttle(auth.userId);
         const order = await guarded(() => live.orders.cancel(auth.userId, id));
         deps.audit('live.order_cancel_requested', { userId: auth.userId, ip, details: { orderId: id } });
@@ -256,7 +283,7 @@ export function liveRoutes<R>(deps: LiveRouteDeps<R>): Array<LiveRoute<R>> {
       pattern: /^\/v1\/live\/executions$/,
       auth: true,
       handler: async ({ auth, ip, url }) => {
-        await gate(auth.userId, ip);
+        await gate(auth, ip);
         return liveOk({ items: live.store.executions(auth.userId, null, intParam(url, 'limit', 100, 1, 500)) });
       },
     },
@@ -283,8 +310,9 @@ export function liveRoutes<R>(deps: LiveRouteDeps<R>): Array<LiveRoute<R>> {
         const password = reader.string('password', PASSWORD_FIELD);
         reader.finish();
         if (enabled === undefined) throw badRequest('enabled must be true or false');
-        // The existing critical-action confirmation: password re-check (with lockout), then the audit entry.
-        await deps.confirmPassword(auth.userId, password, ip);
+        // The existing critical-action confirmation (password re-check with lockout), from a session that
+        // itself was authenticated with a second factor; then the audit entry.
+        await stepUp(auth, password, ip);
         deps.flags.setLive(key as LiveFlagKey, enabled, auth.userId);
         deps.audit('admin.flag_changed', { userId: auth.userId, ip, details: { flag: key, enabled, live: true } });
         return ok({ items: deps.flags.listLive() });

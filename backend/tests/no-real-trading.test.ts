@@ -123,7 +123,7 @@ describe('Guard 2: closed by default, nothing sent', () => {
       const g = live.gates.global();
       assert.equal(g.open, false);
       assert.deepEqual(g.reasons.map((r) => r.code), ['LIVE_ENV_DISABLED', 'GATES_FILE_MISSING', 'FLAG_LIVE_TRADING_OFF']);
-      const user = live.gates.forUser('usr_nobody', { requireLink: true, action: 'live.trade_spot' });
+      const user = live.gates.forUser('usr_nobody', { requireLink: true, action: 'live.trade_spot', sessionId: 'ses_none' });
       assert.deepEqual(user.reasons.map((r) => r.code).slice(-3), ['ACCOUNT_NOT_LINKED', 'STRONG_AUTH_REQUIRED', 'COMPLIANCE_DENIED']);
       assert.deepEqual(user.reasons.at(-1)?.compliance, ['LIVE_TRADING_DISABLED'], 'no compliance gate wired = deny everything');
       const creds = { apiKey: 'x'.repeat(16), apiSecret: 'y'.repeat(32) };
@@ -164,6 +164,29 @@ describe('Guard 2: closed by default, nothing sent', () => {
       }
       h.gateFile.text = (await import('./live-support.ts')).gatesDoc({}, 'mainnet');
       assert.deepEqual(h.live.gates.global().reasons, [{ code: 'GATES_ENV_MISMATCH' }]);
+    } finally {
+      await h.close();
+    }
+  });
+
+  it('closed admin flag (kill switch): no create or amend is ever sent; cancel reaches the venue only for an existing order', async () => {
+    const h = await liveHarness();
+    try {
+      h.mock.addKey(KEY);
+      const user = h.user();
+      await h.live.apiKeys.link(user, KEY);
+      const { order } = await h.live.orders.place(user, { idempotencyKey: 'idem-guard-kill', category: 'spot', symbol: 'BTCUSDT', side: 'BUY', type: 'LIMIT', qty: '0.001', price: '50000', timeInForce: 'GTC' });
+      h.flags.live_trading = false;
+      const writes = () => h.mock.requests.filter((r) => r.path === '/v5/order/create' || r.path === '/v5/order/amend').length;
+      const before = writes();
+      const creds = h.live.links.credentials(user)!.creds;
+      await assert.rejects(h.live.venue.placeOrder(creds, { category: 'spot', symbol: 'BTCUSDT', side: 'BUY', orderType: 'LIMIT', qty: '0.001', price: '50000', timeInForce: 'GTC', orderLinkId: 'vx-guard-closed' }), LiveClosedError);
+      await assert.rejects(h.live.venue.amendOrder(creds, { category: 'spot', symbol: 'BTCUSDT', orderLinkId: order.orderLinkId, qty: null, price: '49000' }), LiveClosedError);
+      await assert.rejects(h.live.orders.place(user, { idempotencyKey: 'idem-guard-kil2', category: 'spot', symbol: 'BTCUSDT', side: 'BUY', type: 'LIMIT', qty: '0.001', price: '50000', timeInForce: 'GTC' }), LiveClosedError);
+      assert.equal(writes(), before);
+      // The service cancels only orders it holds for this user (unknown or foreign ids are 404 before any venue call).
+      await assert.rejects(h.live.orders.cancel(h.user(), order.orderId), (e: Error & { code?: string }) => e.code === 'NOT_FOUND');
+      assert.equal((await h.live.orders.cancel(user, order.orderId)).state, 'CANCELLED');
     } finally {
       await h.close();
     }

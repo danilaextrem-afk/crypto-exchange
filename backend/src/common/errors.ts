@@ -63,6 +63,8 @@ export const ErrorCodes = {
   VENUE_UNAVAILABLE: 'VENUE_UNAVAILABLE',
   /** LIVE: the venue refuses access from this server's region (HTTP 403). Never worked around. */
   VENUE_UNAVAILABLE_REGION: 'VENUE_UNAVAILABLE_REGION',
+  /** LIVE: the link still has open orders (details.orders); cancel them first (POST /v1/live/links/{id}/cancel-all). */
+  LIVE_OPEN_ORDERS: 'LIVE_OPEN_ORDERS',
   /** LIVE: the API key can not be linked (details.problems: withdrawal/transfer permission, no IP restriction, …). */
   VENUE_KEY_REJECTED: 'VENUE_KEY_REJECTED',
 } as const;

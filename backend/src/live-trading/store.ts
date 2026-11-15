@@ -152,6 +152,16 @@ export class LiveStore {
       : this.db.all<OrderRow>("SELECT * FROM live_orders WHERE link_id = ? AND state IN ('CREATED', 'SENT', 'UNKNOWN', 'ACKED', 'PARTIALLY_FILLED') ORDER BY created_at LIMIT 5000", linkId);
   }
 
+  /** Reservation of an order (amend: the larger value while the outcome is unknown). */
+  setNotional(orderId: string, notional: string): void {
+    this.db.run('UPDATE live_orders SET notional_estimate = ? WHERE id = ?', notional, orderId);
+  }
+
+  /** Orders of a link that are not terminal (they block unlinking). */
+  openOrdersOfLink(linkId: string): OrderRow[] {
+    return this.db.all<OrderRow>("SELECT * FROM live_orders WHERE link_id = ? AND state IN ('CREATED', 'SENT', 'UNKNOWN', 'ACKED', 'PARTIALLY_FILLED') ORDER BY created_at LIMIT 500", linkId);
+  }
+
   /** Sum of the notional of today's (UTC) orders that may still trade or have traded. */
   dailyNotional(userId: string | null, dayStart: number): Decimal {
     const rows = userId === null

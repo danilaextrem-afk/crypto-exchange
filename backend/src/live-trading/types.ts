@@ -18,7 +18,7 @@ export type LiveTimeInForce = 'GTC' | 'IOC' | 'FOK' | 'POST_ONLY';
 /**
  * Persisted order state machine:
  *   CREATED → SENT → ACKED | REJECTED | UNKNOWN
- *   ACKED → PARTIALLY_FILLED → FILLED | CANCELLED
+ *   ACKED → PARTIALLY_FILLED → FILLED | CANCELLED;  ACKED → REJECTED (asynchronous venue reject)
  *   UNKNOWN → (resolved by querying orderLinkId) ACKED | PARTIALLY_FILLED | FILLED | CANCELLED | REJECTED
  */
 export const LIVE_ORDER_STATES = ['CREATED', 'SENT', 'ACKED', 'REJECTED', 'UNKNOWN', 'PARTIALLY_FILLED', 'FILLED', 'CANCELLED'] as const;
@@ -30,7 +30,8 @@ export const TRANSITIONS: Readonly<Record<LiveOrderState, readonly LiveOrderStat
   CREATED: ['SENT', 'REJECTED'],
   SENT: ['ACKED', 'REJECTED', 'UNKNOWN', 'PARTIALLY_FILLED', 'FILLED', 'CANCELLED'],
   UNKNOWN: ['ACKED', 'PARTIALLY_FILLED', 'FILLED', 'CANCELLED', 'REJECTED'],
-  ACKED: ['ACKED', 'PARTIALLY_FILLED', 'FILLED', 'CANCELLED'],
+  // An asynchronous reject after the ack (the venue's ack only means "received"); REJECTED releases the reservation.
+  ACKED: ['ACKED', 'PARTIALLY_FILLED', 'FILLED', 'CANCELLED', 'REJECTED'],
   PARTIALLY_FILLED: ['PARTIALLY_FILLED', 'FILLED', 'CANCELLED'],
   REJECTED: [],
   FILLED: [],

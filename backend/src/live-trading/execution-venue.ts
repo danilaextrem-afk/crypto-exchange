@@ -53,5 +53,7 @@ export interface ExecutionVenue {
   getKeyInfo(creds: VenueCredentials): Promise<KeyInfo>;
   /** Private event stream for one account. Events are validated before they reach `onEvent`. */
   openPrivateStream(creds: VenueCredentials, onEvent: (event: PrivateEvent) => void): PrivateStream;
+  /** ms a write must wait because of rate limits of this key/endpoint or an IP ban window (0 = may send). Sends nothing. */
+  sendWait(creds: VenueCredentials, op: 'create' | 'amend' | 'cancel'): number;
   health(): VenueHealth;
 }

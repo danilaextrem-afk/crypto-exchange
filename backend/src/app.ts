@@ -513,10 +513,15 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
     logger,
     secrets,
     flags,
-    strongAuth: (userId) => (accounts.mfaService?.enabledFor(userId) ?? false) || passkeys.hasUsable(userId),
+    // The SESSION must have been authenticated with a second factor (TOTP step or passkey), still enrolled.
+    strongAuth: (userId, sessionId) => {
+      const factor = accounts.sessionSecondFactor(sessionId);
+      return factor === 'totp' ? (accounts.mfaService?.enabledFor(userId) ?? false) : factor === 'passkey' ? passkeys.hasUsable(userId) : false;
+    },
     priceReference: (symbol) => {
       const result = hub.pairs.find((p) => p.symbol === symbol)?.quotes.getQuote();
-      return result !== undefined && result.ok ? result.quote.ask.toString() : null;
+      // The quote service refuses stale books: an ok quote is live at this moment.
+      return result !== undefined && result.ok ? { price: result.quote.ask.toString(), observedAt: clock.now() } : null;
     },
     audit: (event, context) => audit.record(event, context),
     // The compliance layer's gate (default wiring denies every live action).

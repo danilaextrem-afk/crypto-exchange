@@ -8,6 +8,7 @@
  */
 import type { Clock } from '../common/clock.ts';
 import { Decimal } from '../common/decimal.ts';
+import { AppError, ErrorCodes } from '../common/errors.ts';
 import type { Logger } from '../common/logger.ts';
 import { OutboundHttp } from '../common/outbound-http.ts';
 import type { FetchLike } from '../common/outbound-http.ts';
@@ -37,6 +38,8 @@ export const CLOSED_LIVE_CONFIG: LiveConfig = {
   wsUrlOverride: undefined,
   gatesFile: undefined,
   gatesFileSha256: undefined,
+  gatesPublicKey: undefined,
+  gatesSignatureFile: undefined,
   allowedSymbols: [],
   derivativesEnabled: false,
   maxOrderNotional: Decimal.parse('100'),
@@ -59,9 +62,11 @@ export interface LiveTradingDeps {
   /** Admin flags (read on every request). */
   readonly flags: { isLiveOn(key: 'live_trading' | 'live_derivatives'): boolean };
   /** Two-factor sign-in or a usable passkey. */
-  readonly strongAuth: (userId: string) => boolean;
+  /** THIS session carries a second-factor or passkey authentication. */
+  readonly strongAuth: (userId: string, sessionId: string) => boolean;
   readonly compliance?: ComplianceGate;
-  readonly priceReference: (symbol: string) => string | null;
+  /** FRESH reference price (e.g. best ask of the live public book) with the time it was observed. */
+  readonly priceReference: (symbol: string) => { readonly price: string; readonly observedAt: number } | null;
   /** Tests: replace the HTTP transport (a spy proves nothing is sent while closed). */
   readonly transport?: VenueTransport;
   readonly fetchImpl?: FetchLike;
@@ -129,7 +134,7 @@ export class LiveTradingModule {
         ...(deps.venueTimeoutMs !== undefined ? { timeoutMs: deps.venueTimeoutMs } : {}),
         ...(deps.streamTiming ? { stream: deps.streamTiming } : {}),
       });
-    this.venue = gatedVenue(this.rawVenue, () => this.gates.global());
+    this.venue = gatedVenue(this.rawVenue, () => this.gates.global(), () => this.gates.cancelPath());
     this.links = new LinkService({ store: this.store, secrets: deps.secrets, venue: this.venue, venueEnv: deps.config.venueEnv, clock: deps.clock, logger });
     this.apiKeys = new ApiKeyAccessProvider(this.links);
     const oauthConfigured = deps.config.oauth.clientId !== undefined && deps.config.oauth.clientSecret !== undefined && deps.config.oauth.redirectUri !== undefined;
@@ -166,9 +171,9 @@ export class LiveTradingModule {
   }
 
   /** Status for GET /v1/live/status: which gates are closed; no secrets, no venue payloads. */
-  status(userId: string, ip: string | null = null): Record<string, unknown> {
+  status(userId: string, sessionId: string, ip: string | null = null): Record<string, unknown> {
     const global = this.gates.global();
-    const user = this.gates.forUser(userId, { requireLink: true, action: 'live.trade_spot', ip });
+    const user = this.gates.forUser(userId, { requireLink: true, action: 'live.trade_spot', sessionId, ip });
     const link = this.store.activeLink(userId);
     return {
       mode: 'LIVE',
@@ -257,10 +262,10 @@ export class LiveTradingModule {
     try {
       switch (event.kind) {
         case 'order':
-          for (const o of event.orders) this.orders.applyVenueOrder(o, 'venue_ws');
+          for (const o of event.orders) this.orders.applyVenueOrder(o, 'venue_ws', link.id);
           return;
         case 'execution':
-          this.orders.applyExecutions(event.executions, 'venue_ws');
+          this.orders.applyExecutions(event.executions, 'venue_ws', link.id);
           return;
         case 'wallet':
           this.store.upsertBalances(link.id, link.user_id, event.balances, event.at);
@@ -283,13 +288,35 @@ export class LiveTradingModule {
     }
   }
 
-  /** Unlink: stop the stream, wipe the sealed secret. Sends nothing to the venue. */
+  /**
+   * Unlink: refused while orders placed with this link are not terminal (their fills would no longer be
+   * recorded); otherwise stop the stream and wipe the sealed secret. Sends nothing to the venue.
+   */
   unlink(userId: string, linkId: string): boolean {
+    const link = this.store.link(userId, linkId);
+    if (link === undefined) return false;
+    const open = this.store.openOrdersOfLink(linkId);
+    if (open.length > 0) throw new AppError(ErrorCodes.LIVE_OPEN_ORDERS, 'This venue link still has open orders: cancel them first (POST /v1/live/links/{id}/cancel-all), then unlink', 409, { orders: open.map((o) => ({ orderId: o.id, state: o.state })) });
     const entry = this.streams.get(linkId);
     if (entry !== undefined && entry.userId === userId) {
       entry.stream.stop();
       this.streams.delete(linkId);
     }
     return this.links.unlink(userId, linkId);
+  }
+
+  /** Cancels every non-terminal order of the user's link (risk-reducing; see the cancel path in gates.ts). */
+  async cancelAll(userId: string, linkId: string): Promise<Array<{ orderId: string; state: string; error: string | null }>> {
+    if (this.store.link(userId, linkId) === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
+    const out: Array<{ orderId: string; state: string; error: string | null }> = [];
+    for (const order of this.store.openOrdersOfLink(linkId)) {
+      try {
+        const view = await this.orders.cancel(userId, order.id);
+        out.push({ orderId: order.id, state: view.state, error: null });
+      } catch (error) {
+        out.push({ orderId: order.id, state: order.state, error: error instanceof AppError ? error.code : error instanceof LiveClosedError ? 'LIVE_TRADING_CLOSED' : 'VENUE_UNAVAILABLE' });
+      }
+    }
+    return out;
   }
 }

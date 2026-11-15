@@ -96,6 +96,8 @@ export class LinkService {
 
   /** Validates the key with the venue and stores it sealed. Throws VENUE_KEY_REJECTED with the problems. */
   async link(userId: string, method: AccessMethod, creds: VenueCredentials): Promise<LinkView> {
+    // Sealing with a key stored in the same database would protect nothing: SERVER_SECRET is required.
+    if (!this.o.secrets.external) throw new AppError(ErrorCodes.LIVE_NOT_AVAILABLE, 'Linking a venue account needs SERVER_SECRET set outside the database', 403, { reason: 'SERVER_SECRET_REQUIRED' });
     if (this.o.store.activeLink(userId) !== undefined) throw new AppError(ErrorCodes.INVALID_REQUEST, 'A venue account is already linked; unlink it first', 409);
     let info: KeyInfo;
     try {
@@ -248,11 +250,14 @@ export function toAppError(error: unknown): AppError {
     case 'UNAVAILABLE_REGION':
       return new AppError(ErrorCodes.VENUE_UNAVAILABLE_REGION, 'The venue refuses access from this server (regional restriction). VeltriX does not work around it.', 503, { venueKind: error.kind });
     case 'RATE_LIMITED':
+    case 'LOCAL_RATE_LIMITED':
       return new AppError(ErrorCodes.RATE_LIMITED, 'Venue rate limit reached; try again later', 429, { retryAfterMs: error.retryAt === null ? 1_000 : Math.max(1_000, error.retryAt - Date.now()), venueKind: error.kind });
     case 'TIMEOUT':
     case 'NETWORK':
     case 'SERVER_ERROR':
     case 'MALFORMED_RESPONSE':
+    case 'UNKNOWN_RETCODE':
+    case 'DUPLICATE_ORDER_LINK_ID':
       return new AppError(ErrorCodes.VENUE_UNAVAILABLE, 'The venue did not answer usably', 502, { venueKind: error.kind });
     default:
       return new AppError(ErrorCodes.VENUE_REJECTED, 'The venue refused the request', 422, { venueKind: error.kind, retCode: error.retCode });

@@ -117,7 +117,7 @@ describe('Project documents name only what exists', { skip: projectPresent ? fal
       ...[...readFileSync(new URL('../src/websocket/ws-api-server.ts', import.meta.url), 'utf8').matchAll(/'([A-Z][A-Z0-9_]+)'/g)].map((m) => m[1] ?? ''),
       ...[...(/export type AiErrorKind = ([^;]+);/.exec(readFileSync(new URL('../src/ai/provider.ts', import.meta.url), 'utf8'))?.[1] ?? '').matchAll(/'([a-z_]+)'/g)].map((m) => (m[1] ?? '').toUpperCase()),
       // LIVE gate reasons and the compliance layer's deny reasons, as the LIVE API reports them.
-      ...['gates.ts', 'access.ts', 'types.ts'].flatMap((f) => [...readFileSync(new URL(`../src/live-trading/${f}`, import.meta.url), 'utf8').matchAll(/'([A-Z][A-Z0-9_]+)'/g)].map((m) => m[1] ?? '')),
+      ...['gates.ts', 'access.ts', 'types.ts', 'orders.ts'].flatMap((f) => [...readFileSync(new URL(`../src/live-trading/${f}`, import.meta.url), 'utf8').matchAll(/'([A-Z][A-Z0-9_]+)'/g)].map((m) => m[1] ?? '')),
       ...[...readFileSync(new URL('../src/compliance/gate.ts', import.meta.url), 'utf8').matchAll(/'([A-Z][A-Z0-9_]+)'/g)].map((m) => m[1] ?? ''),
       // Switches of the development tools (dev:fake, tools/web-preview, tools/lint) and Node's own code.
       'FAKE_AI', 'FAKE_AI_DELAY_MS', 'E2E_DEBUG', 'ESBUILD', 'REACT_DIR', 'ESLINT_PATH', 'ERR_HTTP_REQUEST_TIMEOUT', 'NODE_USE_ENV_PROXY',
