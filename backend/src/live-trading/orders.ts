@@ -22,8 +22,8 @@ import { isVenueError } from './errors.ts';
 import type { ExecutionVenue } from './execution-venue.ts';
 import { LiveClosedError } from './gated-venue.ts';
 import type { EventSource, LinkRow, LiveStore, OrderRow } from './store.ts';
-import { canTransition, TERMINAL_STATES } from './types.ts';
-import type { InstrumentRules, LiveCategory, LiveOrderState, LiveOrderType, LiveSide, LiveTimeInForce, VenueCredentials, VenueExecution, VenueOrder } from './types.ts';
+import { canTransition, spotOrderFilter, TERMINAL_STATES } from './types.ts';
+import type { OrderConditions, OrderRef, InstrumentRules, LiveCategory, LiveOrderState, LiveOrderType, LiveSide, LiveTimeInForce, VenueCredentials, VenueExecution, VenueOrder } from './types.ts';
 
 export interface PlaceInput {
   readonly idempotencyKey: string;
@@ -34,6 +34,8 @@ export interface PlaceInput {
   readonly qty: string;
   readonly price: string | null;
   readonly timeInForce: LiveTimeInForce;
+  /** Trigger (conditional order) and/or attached TP/SL. */
+  readonly conditions?: OrderConditions;
 }
 
 export interface RiskSettings {
@@ -72,6 +74,8 @@ export interface LiveOrderView {
   readonly createdAt: number;
   readonly updatedAt: number;
   readonly venueUpdatedAt: number | null;
+  readonly conditions: OrderConditions;
+  readonly triggerPrice: string | null;
 }
 
 const DAY = 86_400_000;
@@ -96,6 +100,19 @@ export interface LiveOrderServiceOptions {
 
 function riskError(limit: string, message: string, details: Record<string, unknown> = {}): AppError {
   return new AppError(ErrorCodes.RISK_LIMIT, message, 422, { limit, ...details });
+}
+
+export function conditionsOf(row: Pick<OrderRow, 'conditions'>): OrderConditions {
+  try {
+    return JSON.parse(row.conditions ?? '{}') as OrderConditions;
+  } catch {
+    return {};
+  }
+}
+
+/** The venue reference of an order (spot: with the orderFilter it was placed with). */
+export function refOf(row: OrderRow): OrderRef {
+  return { category: row.category, symbol: row.symbol, orderLinkId: row.order_link_id, ...(row.category === 'spot' ? { orderFilter: spotOrderFilter(conditionsOf(row)) } : {}) };
 }
 
 export class LiveOrderService {
@@ -136,6 +153,8 @@ export class LiveOrderService {
       createdAt: row.created_at,
       updatedAt: row.updated_at,
       venueUpdatedAt: row.venue_updated_at,
+      conditions: conditionsOf(row),
+      triggerPrice: row.trigger_price,
     };
   }
 
@@ -159,11 +178,12 @@ export class LiveOrderService {
     if (!this.o.risk.allowedSymbols.includes(input.symbol)) throw riskError('SYMBOL', 'This symbol is not enabled for LIVE trading', { symbol: input.symbol });
   }
 
-  private validateAgainstRules(rules: InstrumentRules, qty: Decimal, price: Decimal | null): void {
+  private validateAgainstRules(rules: InstrumentRules, qty: Decimal, price: Decimal | null, type: LiveOrderType = price === null ? 'MARKET' : 'LIMIT'): void {
     const step = Decimal.parse(rules.qtyStep);
+    if (type === 'MARKET' && rules.maxMarketQty !== null && qty.gt(Decimal.parse(rules.maxMarketQty))) throw new AppError(ErrorCodes.INVALID_QUANTITY, `qty is above the MARKET maximum ${rules.maxMarketQty}`, 400, { maxMarketQty: rules.maxMarketQty });
     if (!qty.isPositive() || !qty.isMultipleOf(step)) throw new AppError(ErrorCodes.INVALID_QUANTITY, `qty must be a positive multiple of ${rules.qtyStep}`, 400, { qtyStep: rules.qtyStep });
     if (qty.lt(Decimal.parse(rules.minQty))) throw new AppError(ErrorCodes.INVALID_QUANTITY, `qty is below the minimum ${rules.minQty}`, 400, { minQty: rules.minQty });
-    if (rules.maxQty !== null && qty.gt(Decimal.parse(rules.maxQty))) throw new AppError(ErrorCodes.INVALID_QUANTITY, `qty is above the maximum ${rules.maxQty}`, 400, { maxQty: rules.maxQty });
+    if (type === 'LIMIT' && rules.maxQty !== null && qty.gt(Decimal.parse(rules.maxQty))) throw new AppError(ErrorCodes.INVALID_QUANTITY, `qty is above the maximum ${rules.maxQty}`, 400, { maxQty: rules.maxQty });
     if (price !== null) {
       if (!price.isPositive() || !price.isMultipleOf(Decimal.parse(rules.tickSize))) throw new AppError(ErrorCodes.INVALID_PRICE, `price must be a positive multiple of ${rules.tickSize}`, 400, { tickSize: rules.tickSize });
       const notional = qty.mul(price);
@@ -186,10 +206,44 @@ export class LiveOrderService {
    * Notional used by every limit: qty x max(limit price, fresh reference) for LIMIT orders of either side
    * (a SELL far below the market still moves qty x market value), qty x reference x (1 + buffer) for MARKET.
    */
-  notionalOf(symbol: string, type: LiveOrderType, qty: Decimal, price: Decimal | null): Decimal {
-    const ref = this.reference(symbol);
-    if (type === 'LIMIT' && price !== null) return qty.mul(price.gt(ref) ? price : ref);
-    return qty.mul(ref).add(qty.mul(ref).percentOf(this.o.risk.marketPriceBufferPercent));
+  notionalOf(symbol: string, type: LiveOrderType, qty: Decimal, price: Decimal | null, triggerPrice: Decimal | null = null): Decimal {
+    let basis = this.reference(symbol);
+    // A conditional order is accounted at the HIGHEST of trigger, limit and current market price.
+    if (triggerPrice !== null && triggerPrice.gt(basis)) basis = triggerPrice;
+    if (type === 'LIMIT' && price !== null) return qty.mul(price.gt(basis) ? price : basis);
+    return qty.mul(basis).add(qty.mul(basis).percentOf(this.o.risk.marketPriceBufferPercent));
+  }
+
+  /** Checks trigger and TP/SL against the instrument, the side and the fresh market price. */
+  private validateConditions(input: PlaceInput, rules: InstrumentRules, price: Decimal | null): void {
+    const c = input.conditions ?? {};
+    const tick = Decimal.parse(rules.tickSize);
+    const bad = (message: string): AppError => new AppError(ErrorCodes.INVALID_PRICE, message, 400);
+    const onTick = (value: string, field: string): Decimal => {
+      const d = Decimal.tryParse(value);
+      if (d === null || !d.isPositive() || !d.isMultipleOf(tick)) throw bad(`${field} must be a positive multiple of ${rules.tickSize}`);
+      return d;
+    };
+    let entry = price;
+    if (c.trigger !== undefined) {
+      if (c.trigger.kind === 'TPSL_ORDER' && input.category !== 'spot') throw bad('trigger.kind TPSL_ORDER exists for spot only');
+      const trigger = onTick(c.trigger.price, 'trigger.price');
+      const ref = this.reference(input.symbol);
+      if (c.trigger.direction === 'RISE' && !trigger.gt(ref)) throw bad('trigger.direction RISE needs a trigger price above the current market price');
+      if (c.trigger.direction === 'FALL' && !trigger.lt(ref)) throw bad('trigger.direction FALL needs a trigger price below the current market price');
+      entry = entry ?? trigger;
+    }
+    if (c.takeProfit === undefined && c.stopLoss === undefined) return;
+    // Docs: spot TP/SL can be attached to LIMIT orders (not to conditional ones).
+    if (input.category === 'spot' && (input.type !== 'LIMIT' || c.trigger !== undefined)) throw bad('spot take-profit / stop-loss can be attached to a plain LIMIT order only');
+    const basis = entry ?? this.reference(input.symbol);
+    const tp = c.takeProfit === undefined ? null : onTick(c.takeProfit.price, 'takeProfit.price');
+    const sl = c.stopLoss === undefined ? null : onTick(c.stopLoss.price, 'stopLoss.price');
+    if (c.takeProfit?.limitPrice != null) onTick(c.takeProfit.limitPrice, 'takeProfit.limitPrice');
+    if (c.stopLoss?.limitPrice != null) onTick(c.stopLoss.limitPrice, 'stopLoss.limitPrice');
+    const buy = input.side === 'BUY';
+    if (tp !== null && (buy ? !tp.gt(basis) : !tp.lt(basis))) throw bad(`takeProfit.price must be ${buy ? 'above' : 'below'} the entry price`);
+    if (sl !== null && (buy ? !sl.lt(basis) : !sl.gt(basis))) throw bad(`stopLoss.price must be ${buy ? 'below' : 'above'} the entry price`);
   }
 
   private checkLimits(userId: string, notional: Decimal): void {
@@ -204,7 +258,7 @@ export class LiveOrderService {
   async place(userId: string, input: PlaceInput): Promise<{ order: LiveOrderView; replayed: boolean }> {
     const { link, creds } = this.creds(userId);
     if (link.can_trade !== 1) throw new AppError(ErrorCodes.FORBIDDEN, 'The linked key is read-only (no SpotTrade permission)', 403);
-    const hash = requestHash({ c: input.category, s: input.symbol, side: input.side, t: input.type, q: input.qty, p: input.price, tif: input.timeInForce });
+    const hash = requestHash({ c: input.category, s: input.symbol, side: input.side, t: input.type, q: input.qty, p: input.price, tif: input.timeInForce, x: input.conditions ?? {} });
     const replay = this.replay(userId, input.idempotencyKey, hash);
     if (replay !== null) return replay;
     this.checkStatic(input);
@@ -219,8 +273,10 @@ export class LiveOrderService {
       if (error instanceof LiveClosedError) throw error;
       throw toAppError(error);
     }
-    this.validateAgainstRules(rules, qty, price);
-    const notional = this.notionalOf(input.symbol, input.type, qty, price);
+    this.validateAgainstRules(rules, qty, price, input.type);
+    this.validateConditions(input, rules, price);
+    const triggerPrice = input.conditions?.trigger === undefined ? null : Decimal.parse(input.conditions.trigger.price);
+    const notional = this.notionalOf(input.symbol, input.type, qty, price, triggerPrice);
     // A rate-limit window of this key is "not sent, retry later" — never a recorded refusal.
     const wait = this.o.venue.sendWait(creds, 'create');
     if (wait > 0) throw new AppError(ErrorCodes.RATE_LIMITED, 'Venue rate limit window for this account; not sent, retry later', 429, { retryAfterMs: Math.max(1_000, wait) });
@@ -230,7 +286,7 @@ export class LiveOrderService {
       // Synchronous transaction: limits are checked and the order is persisted atomically (no interleaving).
       row = this.store.db.transaction(() => {
         this.checkLimits(userId, notional);
-        const created = this.store.insertOrder({ userId, linkId: link.id, idempotencyKey: input.idempotencyKey, requestHash: hash, orderLinkId, category: input.category, symbol: input.symbol, side: input.side, orderType: input.type, qty: input.qty, price: input.price, timeInForce: input.type === 'MARKET' ? 'IOC' : input.timeInForce, notional: notional.toString() });
+        const created = this.store.insertOrder({ userId, linkId: link.id, idempotencyKey: input.idempotencyKey, requestHash: hash, orderLinkId, category: input.category, symbol: input.symbol, side: input.side, orderType: input.type, qty: input.qty, price: input.price, timeInForce: input.type === 'MARKET' ? 'IOC' : input.timeInForce, notional: notional.toString(), conditions: JSON.stringify(input.conditions ?? {}), triggerPrice: triggerPrice?.toString() ?? null });
         // Marked SENT before the request leaves: a crash from here on is resolved by querying orderLinkId.
         return this.store.transition(created, 'SENT', 'sending', 'api', { sent_at: this.o.clock.now() });
       });
@@ -257,9 +313,11 @@ export class LiveOrderService {
     // freshest row, and never move an order backwards.
     const fresh = (): OrderRow => this.store.order(row.user_id, row.id) ?? row;
     try {
-      const ack = await this.o.venue.placeOrder(creds, { category: row.category, symbol: row.symbol, side: row.side, orderType: row.order_type, qty: row.qty, price: row.price, timeInForce: row.time_in_force, orderLinkId: row.order_link_id });
+      const conditions = conditionsOf(row);
+      const ack = await this.o.venue.placeOrder(creds, { category: row.category, symbol: row.symbol, side: row.side, orderType: row.order_type, qty: row.qty, price: row.price, timeInForce: row.time_in_force, orderLinkId: row.order_link_id, conditions });
       const current = fresh();
-      if (current.state === 'SENT') return this.store.transition(current, 'ACKED', 'venue_ack', 'venue_rest', { venue_order_id: ack.venueOrderId });
+      // A conditional order is acknowledged as waiting for its trigger.
+      if (current.state === 'SENT') return this.store.transition(current, conditions.trigger !== undefined ? 'UNTRIGGERED' : 'ACKED', 'venue_ack', 'venue_rest', { venue_order_id: ack.venueOrderId });
       this.store.event(current.id, current.user_id, current.state, current.state, 'venue_ack_after_stream', 'venue_rest', { venueOrderId: ack.venueOrderId });
       return current;
     } catch (error) {
@@ -284,7 +342,7 @@ export class LiveOrderService {
   async resolve(row: OrderRow, creds: VenueCredentials, source: EventSource): Promise<OrderRow> {
     let found: VenueOrder | null;
     try {
-      found = await this.o.venue.getOrderStatus(creds, { category: row.category, symbol: row.symbol, orderLinkId: row.order_link_id });
+      found = await this.o.venue.getOrderStatus(creds, refOf(row));
     } catch (error) {
       if (!(error instanceof LiveClosedError)) this.o.logger.warn('LIVE order status query failed; will retry later', { orderId: row.id, kind: isVenueError(error) ? error.kind : 'UNEXPECTED' });
       return this.store.order(row.user_id, row.id) ?? row;
@@ -305,19 +363,29 @@ export class LiveOrderService {
     return current;
   }
 
-  async amend(userId: string, orderId: string, change: { qty: string | null; price: string | null }): Promise<LiveOrderView> {
+  async amend(userId: string, orderId: string, change: { qty: string | null; price: string | null; triggerPrice?: string | null }): Promise<LiveOrderView> {
     const row = this.store.order(userId, orderId);
     if (row === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
-    if (row.state !== 'ACKED' && row.state !== 'PARTIALLY_FILLED') throw new AppError(ErrorCodes.ORDER_NOT_OPEN, 'Only open orders can be amended', 409);
-    if (row.order_type !== 'LIMIT') throw new AppError(ErrorCodes.INVALID_REQUEST, 'Only LIMIT orders can be amended', 400);
+    if (row.state !== 'ACKED' && row.state !== 'PARTIALLY_FILLED' && row.state !== 'UNTRIGGERED') throw new AppError(ErrorCodes.ORDER_NOT_OPEN, 'Only open orders can be amended', 409);
+    const newTrigger = change.triggerPrice ?? null;
+    // A trigger can be moved only while the order still waits for it; a MARKET order can be amended only then.
+    if (newTrigger !== null && row.state !== 'UNTRIGGERED') throw new AppError(ErrorCodes.INVALID_REQUEST, 'triggerPrice can be changed only before the trigger', 409);
+    if (row.order_type !== 'LIMIT' && (row.state !== 'UNTRIGGERED' || change.price !== null)) throw new AppError(ErrorCodes.INVALID_REQUEST, 'Only LIMIT orders (or the qty / trigger of an untriggered order) can be amended', 400);
     const creds = this.credsForOrder(row);
     const rules = await this.o.venue.getInstrument(row.category, row.symbol).catch((error: unknown) => {
       throw error instanceof LiveClosedError ? error : toAppError(error);
     });
     const qty = Decimal.parse(change.qty ?? row.qty);
-    const price = Decimal.parse(change.price ?? row.price ?? '0');
-    this.validateAgainstRules(rules, qty, price);
-    const notional = this.notionalOf(row.symbol, 'LIMIT', qty, price);
+    const price = row.order_type === 'LIMIT' ? Decimal.parse(change.price ?? row.price ?? '0') : null;
+    this.validateAgainstRules(rules, qty, price, row.order_type);
+    const trigger = newTrigger !== null ? Decimal.tryParse(newTrigger) : row.trigger_price === null ? null : Decimal.parse(row.trigger_price);
+    if (newTrigger !== null) {
+      const dir = conditionsOf(row).trigger?.direction;
+      const ref = this.reference(row.symbol);
+      if (trigger === null || !trigger.isPositive() || !trigger.isMultipleOf(Decimal.parse(rules.tickSize))) throw new AppError(ErrorCodes.INVALID_PRICE, `triggerPrice must be a positive multiple of ${rules.tickSize}`, 400);
+      if ((dir === 'RISE' && !trigger.gt(ref)) || (dir === 'FALL' && !trigger.lt(ref))) throw new AppError(ErrorCodes.INVALID_PRICE, `triggerPrice is on the wrong side of the market for direction ${dir ?? '?'}`, 400);
+    }
+    const notional = this.notionalOf(row.symbol, row.order_type, qty, price, trigger);
     if (notional.gt(this.o.risk.maxOrderNotional)) throw riskError('ORDER_NOTIONAL', 'Order value exceeds the LIVE limit per order');
     if (this.o.venue.sendWait(creds, 'amend') > 0) throw new AppError(ErrorCodes.RATE_LIMITED, 'Venue rate limit window for this account; not sent, retry later', 429, { retryAfterMs: Math.max(1_000, this.o.venue.sendWait(creds, 'amend')) });
     const before = Decimal.parse(row.notional_estimate);
@@ -329,7 +397,7 @@ export class LiveOrderService {
       this.store.event(row.id, userId, row.state, row.state, 'amend_requested', 'api', { qty: change.qty, price: change.price, reserved: (notional.gt(before) ? notional : before).toString() });
     });
     try {
-      await this.o.venue.amendOrder(creds, { category: row.category, symbol: row.symbol, orderLinkId: row.order_link_id, qty: change.qty, price: change.price });
+      await this.o.venue.amendOrder(creds, { category: row.category, symbol: row.symbol, orderLinkId: row.order_link_id, qty: change.qty, price: change.price, triggerPrice: newTrigger });
     } catch (error) {
       if (error instanceof LiveClosedError || (isVenueError(error) && error.definitive)) {
         this.store.setNotional(row.id, before.toString());
@@ -355,7 +423,7 @@ export class LiveOrderService {
     if (wait > 0) throw new AppError(ErrorCodes.RATE_LIMITED, 'Venue rate limit window for this account; not sent, retry later', 429, { retryAfterMs: Math.max(1_000, wait) });
     this.store.event(row.id, userId, row.state, row.state, 'cancel_requested', 'api');
     try {
-      await this.o.venue.cancelOrder(creds, { category: row.category, symbol: row.symbol, orderLinkId: row.order_link_id });
+      await this.o.venue.cancelOrder(creds, refOf(row));
       this.store.event(row.id, userId, row.state, row.state, 'cancel_acked', 'venue_rest');
     } catch (error) {
       if (error instanceof LiveClosedError) throw error;
@@ -394,7 +462,7 @@ export class LiveOrderService {
       return 'conflict';
     }
     if (local.venue_updated_at !== null && vo.updatedTime < local.venue_updated_at) return 'stale';
-    const changed = local.cum_exec_qty !== vo.cumExecQty || local.venue_status !== vo.venueStatus || local.qty !== vo.qty || (local.order_type === 'LIMIT' && local.price !== vo.price) || local.venue_order_id === null;
+    const changed = local.cum_exec_qty !== vo.cumExecQty || local.venue_status !== vo.venueStatus || local.qty !== vo.qty || (local.order_type === 'LIMIT' && local.price !== vo.price) || local.venue_order_id === null || (vo.triggerPrice !== null && local.trigger_price !== vo.triggerPrice);
     if (vo.state === local.state && !changed) return 'unchanged';
     if (TERMINAL_STATES.has(local.state)) {
       if (vo.state === local.state && local.cum_exec_qty === vo.cumExecQty) return 'unchanged';
@@ -419,6 +487,7 @@ export class LiveOrderService {
         venue_updated_at: vo.updatedTime,
         qty: vo.qty,
         ...(local.order_type === 'LIMIT' ? { price: vo.price } : {}),
+        ...(vo.triggerPrice !== null ? { trigger_price: vo.triggerPrice } : {}),
         ...(vo.state === 'REJECTED' ? { reject_code: 'VENUE_REJECTED', reject_reason: vo.rejectReason ?? 'Rejected by the venue' } : {}),
       },
       { cumExecQty: vo.cumExecQty },
@@ -460,7 +529,7 @@ export class LiveOrderService {
       }
       for (const pending of this.store.pendingOrders(link.id).filter((o) => o.category === category && !seen.has(o.order_link_id))) {
         const resolved = await this.resolve(pending, creds, 'venue_rest');
-        if ((resolved.state === 'ACKED' || resolved.state === 'PARTIALLY_FILLED') && resolved.updated_at === pending.updated_at) {
+        if ((resolved.state === 'ACKED' || resolved.state === 'PARTIALLY_FILLED' || resolved.state === 'UNTRIGGERED') && resolved.updated_at === pending.updated_at) {
           // Open locally, not open at the venue, and the venue's own record did not move it: flag, never guess.
           this.flag('ORDER_MISSING_AT_VENUE', resolved.user_id, resolved.id, resolved.state, 'not open');
         }

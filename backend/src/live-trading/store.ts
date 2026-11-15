@@ -54,6 +54,9 @@ export interface OrderRow {
   readonly updated_at: number;
   readonly sent_at: number | null;
   readonly venue_updated_at: number | null;
+  /** JSON of OrderConditions (migration 28). */
+  readonly conditions: string;
+  readonly trigger_price: string | null;
 }
 
 export interface NewOrder {
@@ -70,6 +73,8 @@ export interface NewOrder {
   readonly price: string | null;
   readonly timeInForce: LiveTimeInForce;
   readonly notional: string;
+  readonly conditions?: string;
+  readonly triggerPrice?: string | null;
 }
 
 export class LiveStore {
@@ -148,8 +153,8 @@ export class LiveStore {
 
   pendingOrders(linkId?: string): OrderRow[] {
     return linkId === undefined
-      ? this.db.all<OrderRow>("SELECT * FROM live_orders WHERE state IN ('CREATED', 'SENT', 'UNKNOWN', 'ACKED', 'PARTIALLY_FILLED') ORDER BY created_at LIMIT 5000")
-      : this.db.all<OrderRow>("SELECT * FROM live_orders WHERE link_id = ? AND state IN ('CREATED', 'SENT', 'UNKNOWN', 'ACKED', 'PARTIALLY_FILLED') ORDER BY created_at LIMIT 5000", linkId);
+      ? this.db.all<OrderRow>("SELECT * FROM live_orders WHERE state IN ('CREATED', 'SENT', 'UNKNOWN', 'ACKED', 'UNTRIGGERED', 'PARTIALLY_FILLED') ORDER BY created_at LIMIT 5000")
+      : this.db.all<OrderRow>("SELECT * FROM live_orders WHERE link_id = ? AND state IN ('CREATED', 'SENT', 'UNKNOWN', 'ACKED', 'UNTRIGGERED', 'PARTIALLY_FILLED') ORDER BY created_at LIMIT 5000", linkId);
   }
 
   /** Reservation of an order (amend: the larger value while the outcome is unknown). */
@@ -159,7 +164,7 @@ export class LiveStore {
 
   /** Orders of a link that are not terminal (they block unlinking). */
   openOrdersOfLink(linkId: string): OrderRow[] {
-    return this.db.all<OrderRow>("SELECT * FROM live_orders WHERE link_id = ? AND state IN ('CREATED', 'SENT', 'UNKNOWN', 'ACKED', 'PARTIALLY_FILLED') ORDER BY created_at LIMIT 500", linkId);
+    return this.db.all<OrderRow>("SELECT * FROM live_orders WHERE link_id = ? AND state IN ('CREATED', 'SENT', 'UNKNOWN', 'ACKED', 'UNTRIGGERED', 'PARTIALLY_FILLED') ORDER BY created_at LIMIT 500", linkId);
   }
 
   /** Sum of the notional of today's (UTC) orders that may still trade or have traded. */
@@ -175,8 +180,8 @@ export class LiveStore {
     const id = this.newId('live_ord');
     const now = this.clock.now();
     this.db.run(
-      "INSERT INTO live_orders (id, user_id, link_id, idempotency_key, request_hash, order_link_id, category, symbol, side, order_type, qty, price, time_in_force, notional_estimate, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CREATED', ?, ?)",
-      id, order.userId, order.linkId, order.idempotencyKey, order.requestHash, order.orderLinkId, order.category, order.symbol, order.side, order.orderType, order.qty, order.price, order.timeInForce, order.notional, now, now,
+      "INSERT INTO live_orders (id, user_id, link_id, idempotency_key, request_hash, order_link_id, category, symbol, side, order_type, qty, price, time_in_force, notional_estimate, state, created_at, updated_at, conditions, trigger_price) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CREATED', ?, ?, ?, ?)",
+      id, order.userId, order.linkId, order.idempotencyKey, order.requestHash, order.orderLinkId, order.category, order.symbol, order.side, order.orderType, order.qty, order.price, order.timeInForce, order.notional, now, now, order.conditions ?? '{}', order.triggerPrice ?? null,
     );
     this.event(id, order.userId, null, 'CREATED', 'order_accepted', 'api', { symbol: order.symbol, side: order.side, type: order.orderType, qty: order.qty, price: order.price });
     return this.db.get<OrderRow>('SELECT * FROM live_orders WHERE id = ?', id) as OrderRow;
@@ -191,14 +196,14 @@ export class LiveStore {
   }
 
   /** Updates the order row and writes the audit event in one transaction. */
-  transition(order: OrderRow, to: LiveOrderState, reason: string, source: EventSource, patch: Partial<Pick<OrderRow, 'venue_order_id' | 'venue_status' | 'cum_exec_qty' | 'cum_exec_value' | 'avg_price' | 'reject_code' | 'reject_reason' | 'sent_at' | 'venue_updated_at' | 'notional_estimate' | 'qty' | 'price'>> = {}, details: Record<string, unknown> = {}): OrderRow {
+  transition(order: OrderRow, to: LiveOrderState, reason: string, source: EventSource, patch: Partial<Pick<OrderRow, 'venue_order_id' | 'venue_status' | 'cum_exec_qty' | 'cum_exec_value' | 'avg_price' | 'reject_code' | 'reject_reason' | 'sent_at' | 'venue_updated_at' | 'notional_estimate' | 'qty' | 'price' | 'trigger_price'>> = {}, details: Record<string, unknown> = {}): OrderRow {
     return this.db.transaction(() => {
       const now = this.clock.now();
       const m = { ...order, ...Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)) } as OrderRow;
       // Optimistic check: the row must still be in the state the caller saw.
       const changed = this.db.run(
-        'UPDATE live_orders SET state = ?, updated_at = ?, venue_order_id = ?, venue_status = ?, cum_exec_qty = ?, cum_exec_value = ?, avg_price = ?, reject_code = ?, reject_reason = ?, sent_at = ?, venue_updated_at = ?, notional_estimate = ?, qty = ?, price = ? WHERE id = ? AND state = ?',
-        to, now, m.venue_order_id, m.venue_status, m.cum_exec_qty, m.cum_exec_value, m.avg_price, m.reject_code, m.reject_reason, m.sent_at, m.venue_updated_at, m.notional_estimate, m.qty, m.price, order.id, order.state,
+        'UPDATE live_orders SET state = ?, updated_at = ?, venue_order_id = ?, venue_status = ?, cum_exec_qty = ?, cum_exec_value = ?, avg_price = ?, reject_code = ?, reject_reason = ?, sent_at = ?, venue_updated_at = ?, notional_estimate = ?, qty = ?, price = ?, trigger_price = ? WHERE id = ? AND state = ?',
+        to, now, m.venue_order_id, m.venue_status, m.cum_exec_qty, m.cum_exec_value, m.avg_price, m.reject_code, m.reject_reason, m.sent_at, m.venue_updated_at, m.notional_estimate, m.qty, m.price, m.trigger_price, order.id, order.state,
       ).changes;
       if (changed === 0) throw new Error('live order changed concurrently');
       this.event(order.id, order.user_id, order.state, to, reason, source, details);

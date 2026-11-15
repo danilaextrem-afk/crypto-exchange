@@ -996,4 +996,51 @@ CREATE TABLE compliance_profiles (
 ) WITHOUT ROWID;
 `,
   },
+  {
+    // LIVE conditional orders. 28 follows 27; the LIVE tables were created by 26.
+    version: 28,
+    name: 'LIVE conditional orders: state UNTRIGGERED and the order conditions (trigger, TP/SL) on live_orders',
+    sql: `
+-- SQLite can not change a CHECK constraint in place: the table is rebuilt with the same rows.
+CREATE TABLE live_orders_v28 (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  link_id TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL,
+  request_hash TEXT NOT NULL,
+  order_link_id TEXT NOT NULL UNIQUE,
+  venue_order_id TEXT,
+  category TEXT NOT NULL CHECK (category IN ('spot', 'linear')),
+  symbol TEXT NOT NULL,
+  side TEXT NOT NULL CHECK (side IN ('BUY', 'SELL')),
+  order_type TEXT NOT NULL CHECK (order_type IN ('MARKET', 'LIMIT')),
+  qty TEXT NOT NULL,
+  price TEXT,
+  time_in_force TEXT NOT NULL,
+  notional_estimate TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('CREATED', 'SENT', 'ACKED', 'UNTRIGGERED', 'REJECTED', 'UNKNOWN', 'PARTIALLY_FILLED', 'FILLED', 'CANCELLED')),
+  venue_status TEXT,
+  cum_exec_qty TEXT NOT NULL DEFAULT '0',
+  cum_exec_value TEXT NOT NULL DEFAULT '0',
+  avg_price TEXT,
+  reject_code TEXT,
+  reject_reason TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  sent_at INTEGER,
+  venue_updated_at INTEGER,
+  -- JSON: { trigger?: { kind, price, direction }, takeProfit?: { price, limitPrice }, stopLoss?: { … } }
+  conditions TEXT NOT NULL DEFAULT '{}',
+  trigger_price TEXT,
+  UNIQUE (user_id, idempotency_key)
+);
+INSERT INTO live_orders_v28 (id, user_id, link_id, idempotency_key, request_hash, order_link_id, venue_order_id, category, symbol, side, order_type, qty, price, time_in_force, notional_estimate, state, venue_status, cum_exec_qty, cum_exec_value, avg_price, reject_code, reject_reason, created_at, updated_at, sent_at, venue_updated_at)
+  SELECT id, user_id, link_id, idempotency_key, request_hash, order_link_id, venue_order_id, category, symbol, side, order_type, qty, price, time_in_force, notional_estimate, state, venue_status, cum_exec_qty, cum_exec_value, avg_price, reject_code, reject_reason, created_at, updated_at, sent_at, venue_updated_at FROM live_orders;
+DROP TABLE live_orders;
+ALTER TABLE live_orders_v28 RENAME TO live_orders;
+CREATE INDEX live_orders_user ON live_orders(user_id, created_at);
+CREATE INDEX live_orders_pending ON live_orders(state) WHERE state IN ('CREATED', 'SENT', 'UNKNOWN', 'ACKED', 'UNTRIGGERED', 'PARTIALLY_FILLED');
+CREATE INDEX live_orders_link_state ON live_orders(link_id, state);
+`,
+  },
 ];

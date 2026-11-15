@@ -23,7 +23,7 @@ import type { ComplianceAction } from './compliance.ts';
 import { LiveClosedError } from './gated-venue.ts';
 import type { LiveTradingModule } from './module.ts';
 import type { PlaceInput } from './orders.ts';
-import type { LiveCategory, LiveOrderType, LiveSide, LiveTimeInForce } from './types.ts';
+import type { LiveCategory, LiveOrderType, LiveSide, LiveTimeInForce, OrderConditions, TriggerKind } from './types.ts';
 
 interface LiveCtx {
   readonly req: IncomingMessage;
@@ -69,8 +69,25 @@ function parseOrder(reader: BodyReader): PlaceInput {
   const qty = reader.string('qty', { max: 42, pattern: DECIMAL_RE, hint: 'qty: a decimal string like "0.001"' });
   const price = reader.optionalString('price', { max: 42, pattern: DECIMAL_RE, hint: 'price: a decimal string like "60000.5"' }) ?? null;
   const timeInForce = (reader.optionalString('timeInForce', { max: 9, pattern: /^(GTC|IOC|FOK|POST_ONLY)$/, hint: 'timeInForce: GTC, IOC, FOK or POST_ONLY' }) ?? 'GTC') as LiveTimeInForce;
+  const conditions: { trigger?: OrderConditions['trigger']; takeProfit?: OrderConditions['takeProfit']; stopLoss?: OrderConditions['stopLoss'] } = {};
+  const trigger = reader.optionalObject('trigger');
+  if (trigger !== undefined) {
+    const kind = (trigger.optionalString('kind', { max: 10, pattern: /^(STOP|TPSL_ORDER)$/, hint: 'trigger.kind: STOP or TPSL_ORDER' }) ?? 'STOP') as TriggerKind;
+    const tPrice = trigger.string('price', { max: 42, pattern: DECIMAL_RE, hint: 'trigger.price: a decimal string' });
+    const direction = trigger.string('direction', { max: 4, pattern: /^(RISE|FALL)$/, hint: 'trigger.direction: RISE or FALL' }) as 'RISE' | 'FALL';
+    trigger.finish();
+    conditions.trigger = { kind, price: tPrice, direction };
+  }
+  for (const name of ['takeProfit', 'stopLoss'] as const) {
+    const leg = reader.optionalObject(name);
+    if (leg === undefined) continue;
+    const legPrice = leg.string('price', { max: 42, pattern: DECIMAL_RE, hint: `${name}.price: a decimal string` });
+    const limitPrice = leg.optionalString('limitPrice', { max: 42, pattern: DECIMAL_RE, hint: `${name}.limitPrice: a decimal string` }) ?? null;
+    leg.finish();
+    conditions[name] = { price: legPrice, limitPrice };
+  }
   reader.finish();
-  return { idempotencyKey, category, symbol, side, type, qty, price, timeInForce };
+  return { idempotencyKey, category, symbol, side, type, qty, price, timeInForce, ...(Object.keys(conditions).length > 0 ? { conditions } : {}) };
 }
 
 export function liveRoutes<R>(deps: LiveRouteDeps<R>): Array<LiveRoute<R>> {
@@ -254,11 +271,12 @@ export function liveRoutes<R>(deps: LiveRouteDeps<R>): Array<LiveRoute<R>> {
         const reader = await body();
         const qty = reader.optionalString('qty', { max: 42, pattern: DECIMAL_RE, hint: 'qty: a decimal string' }) ?? null;
         const price = reader.optionalString('price', { max: 42, pattern: DECIMAL_RE, hint: 'price: a decimal string' }) ?? null;
+        const triggerPrice = reader.optionalString('triggerPrice', { max: 42, pattern: DECIMAL_RE, hint: 'triggerPrice: a decimal string' }) ?? null;
         reader.finish();
-        if (qty === null && price === null) throw badRequest('qty or price is required');
+        if (qty === null && price === null && triggerPrice === null) throw badRequest('qty, price or triggerPrice is required');
         await gate(auth, ip);
         throttle(auth.userId);
-        const order = await guarded(() => live.orders.amend(auth.userId, id, { qty, price }));
+        const order = await guarded(() => live.orders.amend(auth.userId, id, { qty, price, triggerPrice }));
         deps.audit('live.order_amend_requested', { userId: auth.userId, ip, details: { orderId: id } });
         return liveOk({ order });
       },

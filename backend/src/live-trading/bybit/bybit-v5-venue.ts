@@ -17,6 +17,7 @@ import type { Clock } from '../../common/clock.ts';
 import type { Logger } from '../../common/logger.ts';
 import { fromHttpStatus, fromRetCode, isRetryableRead, isVenueError, VenueError } from '../errors.ts';
 import type { ExecutionsQuery, ExecutionVenue, PrivateStream } from '../execution-venue.ts';
+import { spotOrderFilter } from '../types.ts';
 import type { AmendOrderRequest, InstrumentRules, KeyInfo, LiveCategory, OrderRef, PlaceOrderRequest, PrivateEvent, VenueAck, VenueBalance, VenueCredentials, VenueEnv, VenueExecution, VenueHealth, VenueOrder, VenuePosition } from '../types.ts';
 import { list, malformed, obj, parseEnvelope, parseExecution, parseInstrument, parseKeyInfo, parseOrder, parsePosition, parseServerTime, parseWallet } from './parse.ts';
 import type { Envelope } from './parse.ts';
@@ -247,8 +248,14 @@ export class BybitV5Venue implements ExecutionVenue {
     return parseWallet(envelope.result.list);
   }
 
-  getOpenOrders(creds: VenueCredentials, category: LiveCategory): Promise<VenueOrder[]> {
-    return this.paged('/v5/order/realtime', creds, { category, openOnly: 0, limit: 50, ...(category === 'linear' ? { settleCoin: 'USDT' } : {}) }, (i) => parseOrder(i, category));
+  async getOpenOrders(creds: VenueCredentials, category: LiveCategory): Promise<VenueOrder[]> {
+    if (category === 'linear') return this.paged('/v5/order/realtime', creds, { category, openOnly: 0, limit: 50, settleCoin: 'USDT' }, (i) => parseOrder(i, category));
+    // Spot: plain, conditional (StopOrder) and TP/SL (tpslOrder) orders are listed per orderFilter.
+    const out = new Map<string, VenueOrder>();
+    for (const orderFilter of ['Order', 'StopOrder', 'tpslOrder'] as const) {
+      for (const o of await this.paged('/v5/order/realtime', creds, { category, openOnly: 0, limit: 50, orderFilter }, (i) => parseOrder(i, category))) out.set(o.venueOrderId, o);
+    }
+    return [...out.values()];
   }
 
   getOrderHistory(creds: VenueCredentials, category: LiveCategory, query: { startTime?: number; endTime?: number } = {}): Promise<VenueOrder[]> {
@@ -266,6 +273,37 @@ export class BybitV5Venue implements ExecutionVenue {
 
   placeOrder(creds: VenueCredentials, r: PlaceOrderRequest): Promise<VenueAck> {
     const tif = r.orderType === 'MARKET' ? 'IOC' : r.timeInForce === 'POST_ONLY' ? 'PostOnly' : r.timeInForce;
+    const c = r.conditions ?? {};
+    const tp = c.takeProfit;
+    const sl = c.stopLoss;
+    const tpsl: Record<string, string | undefined> =
+      r.category === 'spot'
+        ? {
+            takeProfit: tp?.price,
+            stopLoss: sl?.price,
+            tpOrderType: tp === undefined ? undefined : tp.limitPrice !== null ? 'Limit' : 'Market',
+            slOrderType: sl === undefined ? undefined : sl.limitPrice !== null ? 'Limit' : 'Market',
+            tpLimitPrice: tp?.limitPrice ?? undefined,
+            slLimitPrice: sl?.limitPrice ?? undefined,
+          }
+        : {
+            takeProfit: tp?.price,
+            stopLoss: sl?.price,
+            // Limit TP/SL needs Partial mode; Full mode allows Market only (docs).
+            tpslMode: tp === undefined && sl === undefined ? undefined : tp?.limitPrice != null || sl?.limitPrice != null ? 'Partial' : 'Full',
+            tpOrderType: tp === undefined ? undefined : tp.limitPrice !== null ? 'Limit' : 'Market',
+            slOrderType: sl === undefined ? undefined : sl.limitPrice !== null ? 'Limit' : 'Market',
+            tpLimitPrice: tp?.limitPrice ?? undefined,
+            slLimitPrice: sl?.limitPrice ?? undefined,
+            tpTriggerBy: tp === undefined ? undefined : 'LastPrice',
+            slTriggerBy: sl === undefined ? undefined : 'LastPrice',
+          };
+    const trigger =
+      c.trigger === undefined
+        ? {}
+        : r.category === 'spot'
+          ? { triggerPrice: c.trigger.price }
+          : { triggerPrice: c.trigger.price, triggerDirection: c.trigger.direction === 'RISE' ? 1 : 2, triggerBy: 'LastPrice' };
     return this.write('/v5/order/create', creds, {
       category: r.category,
       symbol: r.symbol,
@@ -275,23 +313,26 @@ export class BybitV5Venue implements ExecutionVenue {
       price: r.orderType === 'LIMIT' ? (r.price ?? undefined) : undefined,
       timeInForce: tif,
       orderLinkId: r.orderLinkId,
-      ...(r.category === 'spot' ? { isLeverage: 0, orderFilter: 'Order', ...(r.orderType === 'MARKET' ? { marketUnit: 'baseCoin' } : {}) } : {}),
+      ...trigger,
+      ...(r.category === 'spot' ? { isLeverage: 0, orderFilter: spotOrderFilter(c), ...(r.orderType === 'MARKET' ? { marketUnit: 'baseCoin' } : {}) } : { positionIdx: 0 }),
+      ...Object.fromEntries(Object.entries(tpsl).filter(([, v]) => v !== undefined)),
     });
   }
 
   amendOrder(creds: VenueCredentials, r: AmendOrderRequest): Promise<VenueAck> {
-    return this.write('/v5/order/amend', creds, { category: r.category, symbol: r.symbol, orderLinkId: r.orderLinkId, qty: r.qty ?? undefined, price: r.price ?? undefined });
+    return this.write('/v5/order/amend', creds, { category: r.category, symbol: r.symbol, orderLinkId: r.orderLinkId, qty: r.qty ?? undefined, price: r.price ?? undefined, triggerPrice: r.triggerPrice ?? undefined });
   }
 
   cancelOrder(creds: VenueCredentials, r: OrderRef): Promise<VenueAck> {
-    return this.write('/v5/order/cancel', creds, { category: r.category, symbol: r.symbol, orderLinkId: r.orderLinkId });
+    return this.write('/v5/order/cancel', creds, { category: r.category, symbol: r.symbol, orderLinkId: r.orderLinkId, ...(r.category === 'spot' ? { orderFilter: r.orderFilter ?? 'Order' } : {}) });
   }
 
   async getOrderStatus(creds: VenueCredentials, r: OrderRef): Promise<VenueOrder | null> {
-    const open = await this.read('/v5/order/realtime', creds, { category: r.category, symbol: r.symbol, orderLinkId: r.orderLinkId });
+    const filter = r.category === 'spot' ? { orderFilter: r.orderFilter ?? 'Order' } : {};
+    const open = await this.read('/v5/order/realtime', creds, { category: r.category, symbol: r.symbol, orderLinkId: r.orderLinkId, ...filter });
     const found = list(open.result.list, 'realtime list').map((i) => parseOrder(i, r.category)).find((o) => o.orderLinkId === r.orderLinkId);
     if (found !== undefined) return found;
-    const history = await this.read('/v5/order/history', creds, { category: r.category, symbol: r.symbol, orderLinkId: r.orderLinkId });
+    const history = await this.read('/v5/order/history', creds, { category: r.category, symbol: r.symbol, orderLinkId: r.orderLinkId, ...filter });
     return list(history.result.list, 'history list').map((i) => parseOrder(i, r.category)).find((o) => o.orderLinkId === r.orderLinkId) ?? null;
   }
 

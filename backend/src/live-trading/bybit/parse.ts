@@ -75,9 +75,10 @@ function category(o: Json, what: string, fallback: LiveCategory | null): LiveCat
 export function mapOrderStatus(status: string): LiveOrderState | null {
   switch (status) {
     case 'New':
-    case 'Untriggered':
     case 'Triggered':
       return 'ACKED';
+    case 'Untriggered':
+      return 'UNTRIGGERED';
     case 'PartiallyFilled':
       return 'PARTIALLY_FILLED';
     case 'Filled':
@@ -140,6 +141,7 @@ export function parseOrder(value: unknown, fallbackCategory: LiveCategory | null
     cumExecValue: dec(o, 'cumExecValue', 'order'),
     leavesQty: dec(o, 'leavesQty', 'order'),
     rejectReason: typeof reject === 'string' && reject !== '' && reject !== 'EC_NoError' ? reject.slice(0, 100) : null,
+    triggerPrice: o.triggerPrice === undefined || o.triggerPrice === '' || o.triggerPrice === '0' ? null : dec(o, 'triggerPrice', 'order'),
     createdTime: ms(o, 'createdTime', 'order'),
     updatedTime: ms(o, 'updatedTime', 'order'),
   };
@@ -231,7 +233,9 @@ export function parseInstrument(result: Json, wanted: { category: LiveCategory; 
     tickSize: dec(price, 'tickSize', 'instrument'),
     qtyStep,
     minQty: dec(lot, 'minOrderQty', 'instrument'),
-    maxQty: opt(lot, 'maxOrderQty'),
+    // Spot: maxLimitOrderQty / maxMarketOrderQty (changelog 2025-10-09) when present, else maxOrderQty.
+    maxQty: (wanted.category === 'spot' ? opt(lot, 'maxLimitOrderQty') : null) ?? opt(lot, 'maxOrderQty'),
+    maxMarketQty: wanted.category === 'spot' ? (opt(lot, 'maxMarketOrderQty') ?? opt(lot, 'maxOrderQty')) : opt(lot, 'maxMktOrderQty'),
     minNotional: wanted.category === 'spot' ? opt(lot, 'minOrderAmt') : opt(lot, 'minNotionalValue'),
     maxNotional: wanted.category === 'spot' ? opt(lot, 'maxOrderAmt') : null,
   };
