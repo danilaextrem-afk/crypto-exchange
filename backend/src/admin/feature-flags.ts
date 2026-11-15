@@ -25,6 +25,20 @@ export const FLAG_LABEL: Record<FlagKey, string> = {
   ai: 'Ответы AI Assistant и AI Support',
 };
 
+/**
+ * LIVE trading flags. Kept apart from FLAGS (the list the app's admin screen and its contract know):
+ * they default to OFF, are changed only through PATCH /v1/admin/live/flags/{key} (staff with flags.manage,
+ * two-factor sign-in, password re-check, audit entry) and are only ONE of the release gates.
+ *   live_trading     — LIVE routes may open (every other gate must hold too).
+ *   live_derivatives — LIVE derivatives (linear); also needs LIVE_DERIVATIVES_ENABLED=true.
+ */
+export const LIVE_FLAGS = ['live_trading', 'live_derivatives'] as const;
+export type LiveFlagKey = (typeof LIVE_FLAGS)[number];
+export const LIVE_FLAG_LABEL: Record<LiveFlagKey, string> = {
+  live_trading: 'LIVE-торговля через биржу-партнёра (только при выполнении всех релизных ворот)',
+  live_derivatives: 'LIVE-деривативы (дополнительно к live_trading и LIVE_DERIVATIVES_ENABLED)',
+};
+
 export interface FlagView {
   readonly key: FlagKey;
   readonly enabled: boolean;
@@ -48,6 +62,22 @@ export class FeatureFlags {
       this.cache = new Map(this.db.all<{ key: string; enabled: number }>('SELECT key, enabled FROM feature_flags').filter((r) => (FLAGS as readonly string[]).includes(r.key)).map((r) => [r.key as FlagKey, r.enabled === 1]));
     }
     return this.cache.get(key) ?? FLAG_DEFAULTS[key];
+  }
+
+  /** LIVE flags: OFF unless a row says otherwise (no cache: read on every LIVE request). */
+  isLiveOn(key: LiveFlagKey): boolean {
+    return this.db.get<{ enabled: number }>('SELECT enabled FROM feature_flags WHERE key = ?', key)?.enabled === 1;
+  }
+
+  listLive(): Array<{ key: LiveFlagKey; enabled: boolean; label: string; updatedAt: number | null; updatedBy: string | null }> {
+    return LIVE_FLAGS.map((key) => {
+      const row = this.db.get<{ enabled: number; updated_at: number; updated_by: string | null }>('SELECT enabled, updated_at, updated_by FROM feature_flags WHERE key = ?', key);
+      return { key, enabled: row?.enabled === 1, label: LIVE_FLAG_LABEL[key], updatedAt: row?.updated_at ?? null, updatedBy: row?.updated_by ?? null };
+    });
+  }
+
+  setLive(key: LiveFlagKey, enabled: boolean, by: string): void {
+    this.db.run('INSERT INTO feature_flags (key, enabled, updated_at, updated_by) VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at, updated_by = excluded.updated_by', key, enabled ? 1 : 0, this.clock.now(), by);
   }
 
   list(): FlagView[] {

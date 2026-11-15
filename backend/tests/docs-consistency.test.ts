@@ -12,8 +12,8 @@ import { REARM_MARGIN } from '../src/alerts/alerts-service.ts';
 import { DEFAULT_SETTINGS } from '../src/accounts/accounts-service.ts';
 
 const doc = readFileSync(new URL('../docs/API.md', import.meta.url), 'utf8');
-// Routes live in http-api.ts and in the passkey route module it mounts.
-const httpSource = ['../src/api/http-api.ts', '../src/api/passkey-routes.ts'].map((file) => readFileSync(new URL(file, import.meta.url), 'utf8')).join('\n');
+// Routes live in http-api.ts and in the route modules it mounts (passkeys, LIVE trading via the mode router).
+const httpSource = ['../src/api/http-api.ts', '../src/api/passkey-routes.ts', '../src/live-trading/live-routes.ts'].map((file) => readFileSync(new URL(file, import.meta.url), 'utf8')).join('\n');
 const contracts = readFileSync(new URL('../src/contracts/api-types.ts', import.meta.url), 'utf8');
 
 function sorted(values: Iterable<string>): string[] {
@@ -116,6 +116,9 @@ describe('Project documents name only what exists', { skip: projectPresent ? fal
       // WebSocket protocol error codes, and provider failure kinds as the API reports them (upper case).
       ...[...readFileSync(new URL('../src/websocket/ws-api-server.ts', import.meta.url), 'utf8').matchAll(/'([A-Z][A-Z0-9_]+)'/g)].map((m) => m[1] ?? ''),
       ...[...(/export type AiErrorKind = ([^;]+);/.exec(readFileSync(new URL('../src/ai/provider.ts', import.meta.url), 'utf8'))?.[1] ?? '').matchAll(/'([a-z_]+)'/g)].map((m) => (m[1] ?? '').toUpperCase()),
+      // LIVE gate reasons and the compliance layer's deny reasons, as the LIVE API reports them.
+      ...['gates.ts', 'access.ts', 'types.ts', 'orders.ts'].flatMap((f) => [...readFileSync(new URL(`../src/live-trading/${f}`, import.meta.url), 'utf8').matchAll(/'([A-Z][A-Z0-9_]+)'/g)].map((m) => m[1] ?? '')),
+      ...[...readFileSync(new URL('../src/compliance/gate.ts', import.meta.url), 'utf8').matchAll(/'([A-Z][A-Z0-9_]+)'/g)].map((m) => m[1] ?? ''),
       // Switches of the development tools (dev:fake, tools/web-preview, tools/lint) and Node's own code.
       'FAKE_AI', 'FAKE_AI_DELAY_MS', 'E2E_DEBUG', 'ESBUILD', 'REACT_DIR', 'ESLINT_PATH', 'ERR_HTTP_REQUEST_TIMEOUT', 'NODE_USE_ENV_PROXY',
     ]);

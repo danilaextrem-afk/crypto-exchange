@@ -14,13 +14,36 @@ export interface Logger {
 
 const LEVEL_ORDER: Record<LogLevel, number> = { debug: 10, info: 20, warn: 30, error: 40, silent: 100 };
 // «token», «sessionToken», «refresh_token» are secrets; counters such as «inputTokens» are not.
-const SENSITIVE_KEY = /(secret|token$|authorization|password|passwd|api[-_]?key|cookie|private[-_]?key|signature)/i;
+// LIVE trading: venue key material, request signature headers and sealed credentials.
+const SENSITIVE_KEY = /(secret|token$|authorization|password|passwd|api[-_]?key|cookie|private[-_]?key|signature|x-bapi-|bapi[-_]?sign|sealed|credentials$|^sign$)/i;
+
+/**
+ * LIVE trading: exact secret VALUES that must never appear in a log line, whatever key or message
+ * carries them (e.g. a venue API secret while a request is in flight). Registered by the owner of the
+ * secret, removed when it is no longer held. Strings of 12+ characters only (short ones would mask noise).
+ */
+const SECRET_VALUES = new Set<string>();
+export function registerSecretValue(value: string): void {
+  if (value.length >= 12) SECRET_VALUES.add(value);
+}
+export function unregisterSecretValue(value: string): void {
+  SECRET_VALUES.delete(value);
+}
+function scrub(text: string): string {
+  if (SECRET_VALUES.size === 0) return text;
+  let out = text;
+  for (const secret of SECRET_VALUES) if (out.includes(secret)) out = out.split(secret).join('[REDACTED]');
+  return out;
+}
 const MAX_STRING = 500;
 const MAX_DEPTH = 4;
 
 export function redact(value: unknown, depth = 0): unknown {
   if (value === null || value === undefined) return value;
-  if (typeof value === 'string') return value.length > MAX_STRING ? `${value.slice(0, MAX_STRING)}…[truncated]` : value;
+  if (typeof value === 'string') {
+    const clean = scrub(value);
+    return clean.length > MAX_STRING ? `${clean.slice(0, MAX_STRING)}…[truncated]` : clean;
+  }
   if (typeof value === 'number' || typeof value === 'boolean') return value;
   if (typeof value === 'bigint') return value.toString();
   if (typeof value === 'function' || typeof value === 'symbol') return undefined;
@@ -58,7 +81,7 @@ export function createLogger(options: LoggerOptions): Logger {
     const record = {
       time: new Date(now()).toISOString(),
       level,
-      msg: message,
+      msg: scrub(message),
       ...(redact(bindings) as object),
       ...(context ? (redact(context) as object) : {}),
     };

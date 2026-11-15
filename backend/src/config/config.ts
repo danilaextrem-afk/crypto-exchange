@@ -348,6 +348,8 @@ export interface AppConfig {
   readonly compliance?: ComplianceConfig;
   /** Phase 10: notices about outages and suspicious traffic (optional for older code and tests). */
   readonly incidents?: IncidentConfig;
+  /** LIVE trading infrastructure (src/live-trading). Off by default; optional for older code and tests. */
+  readonly live?: LiveConfig;
   readonly securityMonitor?: SecurityMonitorConfig;
 }
 
@@ -360,6 +362,42 @@ export interface IncidentConfig {
   readonly marketDownAfterMs: number;
   /** This many server errors (5xx) within one minute is an incident. */
   readonly errorBurstPerMin: number;
+}
+
+/**
+ * LIVE trading (docs/live/LIVE-ARCHITECTURE.md). Everything defaults to CLOSED: LIVE_TRADING_ENABLED is
+ * only one of several gates (docs/live/RELEASE-GATES.md); no venue request is made while any is closed.
+ */
+export interface LiveConfig {
+  readonly enabled: boolean;
+  readonly venueEnv: 'mainnet' | 'testnet';
+  /** Loopback-only overrides for local contract tests (refused in production). */
+  readonly restUrlOverride: string | undefined;
+  readonly wsUrlOverride: string | undefined;
+  /** Signed-off release gates (JSON). Absent = every gate closed. */
+  readonly gatesFile: string | undefined;
+  /** Ed25519 public key (base64 of the SPKI DER) that must have signed the gates file. Absent = all gates closed. */
+  readonly gatesPublicKey: string | undefined;
+  /** Detached signature of the gates file (base64). Default: the gates file path + ".sig". */
+  readonly gatesSignatureFile: string | undefined;
+  /** Optional SHA-256 (hex) the gates file must match. */
+  readonly gatesFileSha256: string | undefined;
+  /** Symbols LIVE orders may use; empty = none. */
+  readonly allowedSymbols: readonly string[];
+  /** Derivatives (linear) need this AND the admin flag live_derivatives. */
+  readonly derivativesEnabled: boolean;
+  readonly maxOrderNotional: Decimal;
+  readonly maxDailyNotionalPerUser: Decimal;
+  readonly maxDailyNotionalGlobal: Decimal;
+  /** Market orders: notional is estimated at the reference price plus this buffer, %. */
+  readonly marketPriceBufferPercent: Decimal;
+  readonly recvWindowMs: number;
+  readonly reconcileIntervalMs: number;
+  /** An order still UNKNOWN (venue has no record of its orderLinkId) after this long is closed as REJECTED and flagged. */
+  readonly unknownGraceMs: number;
+  /** API Broker id for the documented Referer header; undefined = not sent. */
+  readonly brokerId: string | undefined;
+  readonly oauth: { readonly clientId: string | undefined; readonly clientSecret: string | undefined; readonly redirectUri: string | undefined };
 }
 
 /** Phase 10: thresholds of the suspicious-traffic monitor (per address, per minute). */
@@ -822,6 +860,43 @@ export function loadConfig(env: Env): AppConfig {
     production,
     r.problems,
   );
+  // ---- LIVE trading (default: closed)
+  const liveRestOverride = r.optionalStr('LIVE_BYBIT_REST_URL');
+  const liveWsOverride = r.optionalStr('LIVE_BYBIT_WS_URL');
+  for (const [name, value] of [['LIVE_BYBIT_REST_URL', liveRestOverride], ['LIVE_BYBIT_WS_URL', liveWsOverride]] as const) {
+    if (value !== undefined && (production || !isLoopbackUrl(value))) r.problems.push(`${name} is for local tests only: a loopback URL outside production (the venue host is chosen by LIVE_VENUE_ENV)`);
+  }
+  const liveSymbols = r.list('LIVE_ALLOWED_SYMBOLS').map((s) => s.toUpperCase());
+  if (liveSymbols.some((s) => !/^[A-Z0-9]{4,20}$/.test(s))) r.problems.push('LIVE_ALLOWED_SYMBOLS must list symbols like BTCUSDT');
+  const gatesSha = r.optionalStr('LIVE_GATES_SHA256');
+  if (gatesSha !== undefined && !/^[a-f0-9]{64}$/.test(gatesSha)) r.problems.push('LIVE_GATES_SHA256 must be 64 lower-case hex characters');
+  const brokerId = r.optionalStr('LIVE_BYBIT_BROKER_ID');
+  if (brokerId !== undefined && !/^[A-Za-z0-9._-]{1,64}$/.test(brokerId)) r.problems.push('LIVE_BYBIT_BROKER_ID has an invalid format');
+  const live: LiveConfig = {
+    enabled: r.bool('LIVE_TRADING_ENABLED', false),
+    venueEnv: r.oneOf('LIVE_VENUE_ENV', 'testnet', ['mainnet', 'testnet'] as const),
+    restUrlOverride: liveRestOverride,
+    wsUrlOverride: liveWsOverride,
+    gatesFile: r.optionalStr('LIVE_GATES_FILE'),
+    gatesFileSha256: gatesSha,
+    gatesPublicKey: r.optionalStr('LIVE_GATES_PUBLIC_KEY'),
+    gatesSignatureFile: r.optionalStr('LIVE_GATES_SIGNATURE_FILE'),
+    allowedSymbols: liveSymbols,
+    derivativesEnabled: r.bool('LIVE_DERIVATIVES_ENABLED', false),
+    maxOrderNotional: r.dec('LIVE_MAX_ORDER_NOTIONAL', '100', '0', '10000000', { exclusiveMin: true }),
+    maxDailyNotionalPerUser: r.dec('LIVE_MAX_DAILY_NOTIONAL_PER_USER', '1000', '0', '100000000', { exclusiveMin: true }),
+    maxDailyNotionalGlobal: r.dec('LIVE_MAX_DAILY_NOTIONAL_GLOBAL', '10000', '0', '1000000000', { exclusiveMin: true }),
+    marketPriceBufferPercent: r.dec('LIVE_MARKET_PRICE_BUFFER_PERCENT', '2', '0', '50'),
+    recvWindowMs: r.int('LIVE_RECV_WINDOW_MS', 5_000, 1_000, 20_000),
+    reconcileIntervalMs: r.int('LIVE_RECONCILE_INTERVAL_MS', 60_000, 5_000, 3_600_000),
+    unknownGraceMs: r.int('LIVE_UNKNOWN_GRACE_MS', 120_000, 10_000, 86_400_000),
+    brokerId,
+    oauth: { clientId: r.optionalStr('LIVE_BROKER_OAUTH_CLIENT_ID'), clientSecret: r.optionalStr('LIVE_BROKER_OAUTH_CLIENT_SECRET'), redirectUri: r.url('LIVE_BROKER_OAUTH_REDIRECT_URI', undefined, { httpsOnly: true }) },
+  };
+  if (live.maxOrderNotional.gt(live.maxDailyNotionalPerUser)) r.problems.push('LIVE_MAX_ORDER_NOTIONAL must not exceed LIVE_MAX_DAILY_NOTIONAL_PER_USER');
+  if (live.maxDailyNotionalPerUser.gt(live.maxDailyNotionalGlobal)) r.problems.push('LIVE_MAX_DAILY_NOTIONAL_PER_USER must not exceed LIVE_MAX_DAILY_NOTIONAL_GLOBAL');
+  // Venue credentials are sealed with the server secret; it must live outside the database.
+  if (live.enabled && (production || live.venueEnv === 'mainnet') && serverSecret === undefined) r.problems.push('LIVE_TRADING_ENABLED=true needs SERVER_SECRET in production and with LIVE_VENUE_ENV=mainnet (venue keys are encrypted with it)');
   // Compliance (KYC/AML readiness): every default is the restrictive one; see src/compliance/config.ts.
   const countryList = (name: string, items: string[]): string[] => {
     const out: string[] = [];
@@ -862,7 +937,7 @@ export function loadConfig(env: Env): AppConfig {
   };
   if (compliance.screeningMaxAgeMs < compliance.screeningIntervalMs) r.problems.push('COMPLIANCE_SCREENING_MAX_AGE_HOURS must not be shorter than COMPLIANCE_SCREENING_INTERVAL_HOURS');
   if (r.problems.length > 0) throw new ConfigError(r.problems);
-  return { nodeEnv, host, port, logLevel, trustProxy, trustProxyHops, databasePath, backup, remoteBackup, market, markets, spread, demo, api, auth, ws, coingecko, alerts, ai, support, email, ops, incidents, securityMonitor, liquidity, passkeys, compliance };
+  return { nodeEnv, host, port, logLevel, trustProxy, trustProxyHops, databasePath, backup, remoteBackup, market, markets, spread, demo, api, auth, ws, coingecko, alerts, ai, support, email, ops, incidents, securityMonitor, liquidity, passkeys, compliance, live };
 }
 
 function toNumber(value: Decimal | undefined): number | null {
@@ -903,5 +978,6 @@ export function toSafeSummary(config: AppConfig): Record<string, unknown> {
     incidentWebhookConfigured: config.incidents?.webhookUrl !== undefined,
     corsAllowedOrigins: config.api.corsAllowedOrigins,
     wsAllowedOrigins: config.ws.allowedOrigins,
+    liveTradingEnv: config.live?.enabled === true ? `on (${config.live.venueEnv}; every other release gate still applies)` : 'off',
   };
 }

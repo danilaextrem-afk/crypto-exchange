@@ -24,7 +24,8 @@
     "test:ai-live:phase6": "node scripts/check-node.mjs && node --experimental-strip-types --disable-warning=ExperimentalWarning --env-file-if-exists=.env --test --test-reporter=spec tests-live/ai-live-phase6.test.ts",
     "test:ai-live:phase11": "node scripts/check-node.mjs && node --experimental-strip-types --disable-warning=ExperimentalWarning --env-file-if-exists=.env --test --test-reporter=spec tests-live/ai-live-phase11.test.ts",
     "test:ai-live:smoke": "node scripts/check-node.mjs && node --experimental-strip-types --disable-warning=ExperimentalWarning --env-file-if-exists=.env --test --test-reporter=spec tests-live/ai-live-smoke.test.ts",
-    "test:ai-live:phase9": "node scripts/check-node.mjs && node --experimental-strip-types --disable-warning=ExperimentalWarning --env-file-if-exists=.env --test --test-reporter=spec tests-live/ai-live-phase9.test.ts"
+    "test:ai-live:phase9": "node scripts/check-node.mjs && node --experimental-strip-types --disable-warning=ExperimentalWarning --env-file-if-exists=.env --test --test-reporter=spec tests-live/ai-live-phase9.test.ts",
+    "smoke:live-testnet": "node scripts/check-node.mjs && node --experimental-strip-types --disable-warning=ExperimentalWarning --env-file-if-exists=.env scripts/live-testnet-smoke.ts"
   },
   "devDependencies": {
     "@types/node": "26.6.3",

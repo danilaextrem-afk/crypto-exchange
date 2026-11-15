@@ -62,6 +62,13 @@ export type AuditEvent =
   | 'auth.passkey_login'
   | 'auth.passkey_failed'
   | 'auth.passkey_counter_regression'
+  /** LIVE trading (src/live-trading). */
+  | 'live.link_added'
+  | 'live.link_removed'
+  | 'live.order_placed'
+  | 'live.order_amend_requested'
+  | 'live.order_cancel_requested'
+  | 'live.reconciliation_issue'
   /** Compliance (KYC/AML readiness). */
   | 'compliance.kyc_started'
   | 'compliance.kyc_status'

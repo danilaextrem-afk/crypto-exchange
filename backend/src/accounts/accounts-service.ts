@@ -238,7 +238,7 @@ export class AccountsService {
   completeMfaLogin(challenge: string, code: string, ip: string | null): AuthResult {
     if (this.mfa === null) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
     const { userId, client } = this.mfa.complete(challenge, code, ip);
-    return this.signIn(this.requireRow(userId), client, ip);
+    return this.signIn(this.requireRow(userId), client, ip, 'totp');
   }
 
   /** Final release: the password check of a sensitive action (two-factor on/off), with the re-check lockout. */
@@ -269,7 +269,7 @@ export class AccountsService {
   completeMfaWithPasskey(challenge: string, ip: string | null, verified: (userId: string) => boolean): AuthResult {
     if (this.mfa === null) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
     const { userId, client } = this.mfa.completeWith(challenge, ip, verified);
-    return this.signIn(this.requireRow(userId), client, ip);
+    return this.signIn(this.requireRow(userId), client, ip, 'passkey');
   }
 
   /**
@@ -284,10 +284,19 @@ export class AccountsService {
       this.audit('auth.login_locked', { userId, ip, details: { method: 'passkey' } });
       throw new AppError(ErrorCodes.RATE_LIMITED, 'Слишком много неудачных попыток входа. Попробуйте позже.', 429, { retryAfterMs: lockedUntil - now });
     }
-    return this.signIn(row, client, ip);
+    return this.signIn(row, client, ip, 'passkey');
   }
 
-  private signIn(row: UserRow, client: string, ip: string | null): AuthResult {
+  /**
+   * LIVE trading: the second factor THIS session was authenticated with ('totp' after the TOTP step,
+   * 'passkey' for a passkey sign-in or a passkey second step), or null for a password-only session.
+   */
+  sessionSecondFactor(sessionId: string): 'totp' | 'passkey' | null {
+    const value = this.db.get<{ second_factor: string | null }>('SELECT second_factor FROM sessions WHERE id = ?', sessionId)?.second_factor ?? null;
+    return value === 'totp' || value === 'passkey' ? value : null;
+  }
+
+  private signIn(row: UserRow, client: string, ip: string | null, secondFactor: 'totp' | 'passkey' | null = null): AuthResult {
     // Final release: a suspended account (reversible, by an administrator) gets no session.
     const suspended = this.db.get<{ suspended_at: number | null }>('SELECT suspended_at FROM users WHERE id = ?', row.id)?.suspended_at ?? null;
     if (suspended !== null) {
@@ -295,7 +304,7 @@ export class AccountsService {
       throw new AppError(ErrorCodes.ACCOUNT_SUSPENDED, 'Аккаунт приостановлен. Напишите в поддержку.', 403);
     }
     this.audit('auth.login', { userId: row.id, ip });
-    const session = this.createSession(row.id, client);
+    const session = this.createSession(row.id, client, secondFactor);
     this.hooks.onSignedIn?.(row.id, client);
     return { user: this.toUserView(row), session };
   }
@@ -509,12 +518,12 @@ export class AccountsService {
     this.audit('account.deleted', { userId });
   }
 
-  private createSession(userId: string, client: string): AuthResult['session'] {
+  private createSession(userId: string, client: string, secondFactor: 'totp' | 'passkey' | null = null): AuthResult['session'] {
     const token = `vxs_${randomBytes(32).toString('base64url')}`;
     const now = this.clock.now();
     const expiresAt = now + this.config.sessionTtlMs;
     this.db.run(
-      'INSERT INTO sessions (id, user_id, token_hash, client, created_at, last_used_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO sessions (id, user_id, token_hash, client, created_at, last_used_at, expires_at, second_factor) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       `ses_${this.newId()}`,
       userId,
       hashToken(token),
@@ -522,6 +531,7 @@ export class AccountsService {
       now,
       now,
       expiresAt,
+      secondFactor,
     );
     // Housekeeping: expired sessions of this user.
     this.db.run('DELETE FROM sessions WHERE user_id = ? AND expires_at <= ?', userId, now);

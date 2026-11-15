@@ -48,6 +48,8 @@ import { parseFuturesClose, parseFuturesOpen, parseFuturesPreview, parseFuturesP
 import { toBookView, toPublicConfig, toQuoteView, toStatusView } from './presenters.ts';
 import type { PasskeyService } from '../security/webauthn/passkey-service.ts';
 import { passkeyRoutes } from './passkey-routes.ts';
+import { liveModeRoutes } from './mode-router.ts';
+import type { LiveTradingModule } from './mode-router.ts';
 
 export interface HttpApiOptions {
   readonly config: AppConfig;
@@ -99,6 +101,8 @@ export interface HttpApiOptions {
   readonly dbPing?: () => void;
   /** Passkeys (WebAuthn): routes in passkey-routes.ts. Optional for older tests. */
   readonly passkeys?: PasskeyService;
+  /** LIVE trading (mounted through the mode router); optional for older tests. */
+  readonly live?: LiveTradingModule;
 }
 
 /** Said with every comparison: other venues' prices are never VeltriX liquidity. */
@@ -1450,6 +1454,10 @@ function symbolFilter(url: URL): string | null {
       },
     },
     // Passkeys (WebAuthn): see passkey-routes.ts and docs/security/PASSKEYS.md.
+    // LIVE trading (/v1/live/*, /v1/admin/live/*): see src/live-trading/live-routes.ts and docs/live/.
+    ...(options.live !== undefined && options.flags !== undefined
+      ? liveModeRoutes<Result>({ live: options.live, flags: options.flags, ok, now, confirmPassword: (userId, password, ip) => accounts.confirmPassword(userId, password, ip), staff: (userId, permission, ip) => staff(userId, permission, ip), audit: (event, context) => audit?.record(event, context) })
+      : []),
     ...(options.passkeys !== undefined ? passkeyRoutes<Result>({ accounts, passkeys: options.passkeys, ok, sessionResult, throttleAuth, client, notFound: () => new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404) }) : []),
   ];
 
@@ -1473,7 +1481,9 @@ function symbolFilter(url: URL): string | null {
   }
 
   function errorBody(error: AppError): ApiErrorBody {
-    return { ok: false, error: { code: error.code, message: error.message, ...(error.details !== undefined ? { details: { ...error.details } } : {}) } };
+    // LIVE error codes (LIVE_TRADING_CLOSED, VENUE_*) are not in the shared DEMO contract (api-types.ts is
+    // copied verbatim into the app); they are documented in docs/API.md and docs/live/.
+    return { ok: false, error: { code: error.code as ApiErrorBody['error']['code'], message: error.message, ...(error.details !== undefined ? { details: { ...error.details } } : {}) } };
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
