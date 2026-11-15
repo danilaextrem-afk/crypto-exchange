@@ -154,3 +154,128 @@ describe('futures API', () => {
     assert.equal((await openPos(user)).status, 201);
   });
 });
+
+describe('futures stop loss / take profit API', () => {
+  const protectUrl = (id: string) => `/v1/futures/positions/${id}/protection`;
+  /** Whole-number prices around the mark: far from the liquidation price of a 5x position (~20 %), safe on any tick grid. */
+  const around = (mark: string, factor: number) => Decimal.parse(Math.round(Number(mark) * factor).toString()).toString();
+
+  it('open with levels, change, remove; bad values are 400 with their own codes', async () => {
+    const user = await register(stack);
+    const probe = (await openPos(user)).body.data.position;
+    const mark = probe.markPrice as string;
+    const stopLoss = around(mark, 0.99);
+    const takeProfit = around(mark, 1.02);
+    const opened = await openPos(user, openBody({ stopLoss, takeProfit }));
+    assert.equal(opened.status, 201, JSON.stringify(opened.body));
+    const pos = opened.body.data.position;
+    assert.deepEqual([pos.stopLoss, pos.takeProfit], [stopLoss, takeProfit]);
+    assert.ok(Decimal.parse(pos.stopLossPnl).isNegative() && Decimal.parse(pos.takeProfitPnl).isPositive());
+
+    const bad = async (body: Record<string, unknown>, code: string, status = 400) => {
+      const r = await http(stack, protectUrl(pos.positionId), jsonPost({ clientRequestId: key('fp'), ...body }, user.auth));
+      assert.deepEqual([r.status, r.body.error?.code], [status, code], JSON.stringify(body));
+    };
+    await bad({ stopLoss: around(mark, 1.01) }, 'INVALID_STOP_LOSS'); // above the mark of a LONG
+    await bad({ stopLoss: around(mark, 0.5) }, 'INVALID_STOP_LOSS'); // beyond the liquidation price
+    await bad({ takeProfit: around(mark, 0.98) }, 'INVALID_TAKE_PROFIT');
+    await bad({ stopLoss: 'NaN' }, 'INVALID_STOP_LOSS');
+    await bad({ stopLoss: '-1' }, 'INVALID_STOP_LOSS');
+    await bad({ stopLoss: '0' }, 'INVALID_STOP_LOSS');
+    await bad({ stopLoss: 58000 }, 'INVALID_STOP_LOSS'); // a JSON number, not a decimal string
+    await bad({ stopLoss: `${stopLoss}.123456789` }, 'INVALID_STOP_LOSS'); // too many decimals
+    await bad({}, 'INVALID_REQUEST');
+    await bad({ other: 1, stopLoss }, 'INVALID_REQUEST');
+    await bad({ clientRequestId: 'x', stopLoss }, 'INVALID_REQUEST');
+    assert.equal((await openPos(user, openBody({ stopLoss: around(mark, 1.01) }))).body.error.code, 'INVALID_STOP_LOSS');
+    assert.equal((await openPos(user, openBody({ takeProfit: 'abc' }))).body.error.code, 'INVALID_TAKE_PROFIT');
+    assert.equal((await http(stack, `/v1/futures/preview?side=LONG&leverage=5&margin=200&stopLoss=${around(mark, 1.05)}`, { headers: user.auth })).body.error.code, 'INVALID_STOP_LOSS');
+    const preview = await http(stack, `/v1/futures/preview?side=LONG&leverage=5&margin=200&stopLoss=${stopLoss}&takeProfit=${takeProfit}`, { headers: user.auth });
+    assert.deepEqual([preview.status, preview.body.data.stopLoss, preview.body.data.takeProfit], [200, stopLoss, takeProfit]);
+    assert.ok(Decimal.parse(preview.body.data.stopLossPnl).isNegative());
+
+    const changed = await http(stack, protectUrl(pos.positionId), jsonPost({ clientRequestId: key('fp'), stopLoss: around(mark, 0.985), takeProfit: null }, user.auth));
+    assert.equal(changed.status, 201, JSON.stringify(changed.body));
+    assert.deepEqual([changed.body.data.position.stopLoss, changed.body.data.position.takeProfit, changed.body.data.replayed], [around(mark, 0.985), null, false]);
+    const listed = (await http(stack, '/v1/futures/positions', { headers: user.auth })).body.data.items.find((p: { positionId: string }) => p.positionId === pos.positionId);
+    assert.deepEqual([listed.stopLoss, listed.takeProfit], [around(mark, 0.985), null]);
+    const removed = await http(stack, protectUrl(pos.positionId), jsonPost({ clientRequestId: key('fp'), stopLoss: null }, user.auth));
+    assert.deepEqual([removed.status, removed.body.data.position.stopLoss], [201, null]);
+  });
+
+  it('requires a session; the id must look like a position id', async () => {
+    assert.equal((await http(stack, protectUrl('fut_pos_abcdefgh'), jsonPost({ clientRequestId: key('fp'), stopLoss: '1' }))).status, 401);
+    const user = await register(stack);
+    assert.equal((await http(stack, protectUrl('not-an-id'), jsonPost({ clientRequestId: key('fp'), stopLoss: '1' }, user.auth))).status, 404);
+  });
+
+  it('IDOR: another user can neither set nor remove the levels of a position — 404, nothing changes', async () => {
+    const owner = await register(stack);
+    const intruder = await register(stack);
+    const pos = (await openPos(owner)).body.data.position;
+    const stopLoss = around(pos.markPrice, 0.99);
+    for (const body of [{ stopLoss }, { stopLoss: null }, { takeProfit: around(pos.markPrice, 1.02) }]) {
+      const r = await http(stack, protectUrl(pos.positionId), jsonPost({ clientRequestId: key('fp'), ...body }, intruder.auth));
+      assert.deepEqual([r.status, r.body.error.code], [404, 'NOT_FOUND']);
+    }
+    const mine = (await http(stack, `/v1/futures/positions/${pos.positionId}`, { headers: owner.auth })).body.data.position;
+    assert.deepEqual([mine.stopLoss, mine.takeProfit], [null, null]);
+    // The owner's key cannot be replayed by someone else either: keys are per user.
+    const k = key('fp');
+    const ok = await http(stack, protectUrl(pos.positionId), jsonPost({ clientRequestId: k, stopLoss }, owner.auth));
+    assert.equal(ok.status, 201);
+    const stolen = await http(stack, protectUrl(pos.positionId), jsonPost({ clientRequestId: k, stopLoss }, intruder.auth));
+    assert.equal(stolen.status, 404);
+  });
+
+  it('idempotency: replay returns the first result with 200; other parameters under one key are 409; parallel submits apply once', async () => {
+    const user = await register(stack);
+    const pos = (await openPos(user)).body.data.position;
+    const a = around(pos.markPrice, 0.99);
+    const k = key('fp');
+    const first = await http(stack, protectUrl(pos.positionId), jsonPost({ clientRequestId: k, stopLoss: a }, user.auth));
+    const again = await http(stack, protectUrl(pos.positionId), jsonPost({ clientRequestId: k, stopLoss: a }, user.auth));
+    assert.deepEqual([first.status, again.status, again.body.data.replayed], [201, 200, true]);
+    const conflict = await http(stack, protectUrl(pos.positionId), jsonPost({ clientRequestId: k, stopLoss: around(pos.markPrice, 0.98) }, user.auth));
+    assert.deepEqual([conflict.status, conflict.body.error.code], [409, 'IDEMPOTENCY_CONFLICT']);
+    const pk = key('fp');
+    const parallel = await Promise.all([1, 2, 3].map(() => http(stack, protectUrl(pos.positionId), jsonPost({ clientRequestId: pk, takeProfit: around(pos.markPrice, 1.03) }, user.auth))));
+    assert.deepEqual(parallel.map((r) => r.status).sort(), [200, 200, 201]);
+  });
+
+  it('flag off: setting / changing / removing levels on an existing position stays allowed, opening (with or without levels) stays blocked', async () => {
+    const user = await register(stack);
+    const pos = (await openPos(user)).body.data.position;
+    const mark = pos.markPrice as string;
+    stack.app.flags.set('futures', false, 'test');
+    try {
+      const set = await http(stack, protectUrl(pos.positionId), jsonPost({ clientRequestId: key('fp'), stopLoss: around(mark, 0.99), takeProfit: around(mark, 1.02) }, user.auth));
+      assert.deepEqual([set.status, set.body.data.position.stopLoss === around(mark, 0.99)], [201, true]);
+      const removed = await http(stack, protectUrl(pos.positionId), jsonPost({ clientRequestId: key('fp'), takeProfit: null }, user.auth));
+      assert.deepEqual([removed.status, removed.body.data.position.takeProfit], [201, null]);
+      for (const r of [await openPos(user), await openPos(user, openBody({ stopLoss: around(mark, 0.99) }))]) assert.deepEqual([r.status, r.body.error.code], [403, 'FEATURE_DISABLED']);
+    } finally {
+      stack.app.flags.set('futures', true, 'test');
+    }
+  });
+
+  it('a stop loss close by the checker shows in the history with its reason, notifies the user, writes an audit event; the books balance', async () => {
+    const user = await register(stack);
+    const pos = (await openPos(user)).body.data.position;
+    const mark = Decimal.parse(pos.markPrice);
+    const stopLoss = around(pos.markPrice, 0.99);
+    const set = await http(stack, protectUrl(pos.positionId), jsonPost({ clientRequestId: key('fp'), stopLoss }, user.auth));
+    assert.equal(set.status, 201);
+    // Pull the stop up to the live price behind the API (a direct row edit stands in for a market move): the next check fires.
+    stack.app.db.run("UPDATE futures_positions SET stop_loss = ?, stop_wake = ? WHERE position_id = ?", mark.add(Decimal.parse('100000')).toString(), Number(mark.toString()) + 100000, pos.positionId);
+    const counts = stack.app.futures.checkTriggers();
+    assert.equal(counts.stopLoss >= 1, true);
+    const history = (await http(stack, '/v1/futures/history', { headers: user.auth })).body.data.items;
+    assert.deepEqual([history[0].positionId, history[0].status, history[0].closeReason], [pos.positionId, 'CLOSED', 'STOP_LOSS']);
+    const notes = await http(stack, '/v1/notifications', { headers: user.auth });
+    assert.ok(JSON.stringify(notes.body).includes('стоп-лосс'), JSON.stringify(notes.body).slice(0, 300));
+    assert.ok(stack.app.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM audit_log WHERE event = 'futures.stop_loss'")!.n >= 1);
+    const report = stack.app.reconciliation.run({ users: 'all' });
+    assert.equal(report.ok, true, JSON.stringify(report.assets.filter((a) => !a.ok)));
+  });
+});

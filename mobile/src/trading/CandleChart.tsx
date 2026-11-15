@@ -20,6 +20,9 @@ import { loadChartSettings, saveChartSettings } from './chartSettingsStorage';
 import type { CandleBox, ChartView } from './candleModel';
 import { bollingerBands, rsiSegments, rsiSeries, boxAtX, candleChangePercent, candleTime, clampView, DEFAULT_VIEW, INDICATORS, indicatorSegments, intervalLabel, layoutCandles, movingAverage, panView, PRICE_SHARE, priceDigits, rangeChangePercent, zoomView } from './candleModel';
 import { formatAge, formatDecimal } from './format';
+import { IndicatorSettingsSheet } from './IndicatorSettingsSheet';
+import { INTERVAL_MS, macdScale, macdSeries, paneSegments, sessionOf, stochasticSeries, vwapSeries } from './indicatorModel';
+import type { Segment } from './indicatorModel';
 import { useNow, useRemote } from './hooks';
 
 const INTERVALS: readonly { value: CandleInterval; label: string }[] = [
@@ -73,6 +76,11 @@ export interface OrderLine {
 }
 
 const RSI_HEIGHT = 72;
+const PANE_HEIGHT = 72;
+const VWAP_COLOR = 'rgba(255, 255, 255, 0.75)';
+const MACD_COLOR = colors.indicatorC;
+const SIGNAL_COLOR = colors.indicatorA;
+const STOCH_D_COLOR = colors.indicatorB;
 const BB_COLOR = 'rgba(210, 245, 160, 0.55)';
 
 export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, terminal = false, toolColumn = false, onFullscreen, onClose }: { symbol: string; orderLines?: readonly OrderLine[]; height?: number; /** Desktop terminal: intervals and indicators in a toolbar above the chart. */ terminal?: boolean; /** Phone (design v3): round tools in a column over the left edge of the chart. */ toolColumn?: boolean; /** Phase 11: opens the chart full screen. */ onFullscreen?: () => void; /** Phase 11: this chart IS the full-screen one — a close button instead. */ onClose?: () => void }) {
@@ -82,12 +90,13 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, te
   // Per-device settings (timeframe, indicators, drawings per pair): loaded once, saved after changes.
   const [allDrawings, setAllDrawings] = useState<ChartSettings['drawings']>({});
   const [settingsReady, setSettingsReady] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [drawOpen, setDrawOpen] = useState(false);
   const [drawMode, setDrawMode] = useState<DrawMode>('off');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [drawNote, setDrawNote] = useState<string | null>(null);
   const drawings: readonly Drawing[] = allDrawings[symbol] ?? [];
-  const remote = useRemote<MarketCandles>(() => api.candles(symbol, interval), [symbol, interval]);
+  const remote = useRemote<MarketCandles>(() => api.candles(symbol, interval), [symbol, interval], `${symbol}:${interval}`);
   const now = useNow();
   const [width, setWidth] = useState(0);
   const [active, setActive] = useState<CandleBox | null>(null);
@@ -137,6 +146,10 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, te
   // Phase 11: Bollinger bands on the price, RSI in its own pane under the chart.
   const bands = useMemo(() => (data === null ? null : bollingerBands(data.candles, params.bbPeriod, params.bbWidth)), [data, params.bbPeriod, params.bbWidth]);
   const rsiValues = useMemo(() => (data === null ? [] : rsiSeries(data.candles, params.rsiPeriod)), [data, params.rsiPeriod]);
+  // MACD / Stochastic / VWAP: computed only while shown, on the whole series; never for a series of another pair/timeframe.
+  const macd = useMemo(() => (data === null || indicatorsOn.macd !== true ? null : macdSeries(data.candles, params.macdFast, params.macdSlow, params.macdSignal)), [data, indicatorsOn.macd, params.macdFast, params.macdSlow, params.macdSignal]);
+  const stoch = useMemo(() => (data === null || indicatorsOn.stoch !== true ? null : stochasticSeries(data.candles, params.stochK, params.stochSmooth, params.stochD)), [data, indicatorsOn.stoch, params.stochK, params.stochSmooth, params.stochD]);
+  const vwap = useMemo(() => (data === null || indicatorsOn.vwap !== true ? null : vwapSeries(data.candles, INTERVAL_MS[data.interval] ?? 0)), [data, indicatorsOn.vwap]);
   const indicatorLines = useMemo(() => {
     if (layout === null) return [];
     const lines = specs.filter((i) => indicatorsOn[i.id]).map((i) => ({ id: i.id, color: INDICATOR_COLOR[i.id] ?? colors.textSecondary, segments: indicatorSegments(layout, indicatorValues[i.id] ?? [], height * PRICE_SHARE) }));
@@ -144,8 +157,26 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, te
       lines.push({ id: 'bb-up', color: BB_COLOR, segments: indicatorSegments(layout, bands.upper, height * PRICE_SHARE) });
       lines.push({ id: 'bb-down', color: BB_COLOR, segments: indicatorSegments(layout, bands.lower, height * PRICE_SHARE) });
     }
+    if (vwap !== null && data !== null) {
+      // The line restarts every session: no segment joins the last candle of one day to the first of the next.
+      const priceHeight = height * PRICE_SHARE;
+      const candles = data.candles;
+      const segments = paneSegments(layout, vwap, (v) => { const y = layout.y(v); return y >= 0 && y <= priceHeight ? y : null; }, (a, b) => sessionOf(candles[a]?.openTime ?? 0) === sessionOf(candles[b]?.openTime ?? 0));
+      lines.push({ id: 'vwap', color: VWAP_COLOR, segments });
+    }
     return lines;
-  }, [layout, indicatorValues, indicatorsOn, height, bands, specs]);
+  }, [layout, indicatorValues, indicatorsOn, height, bands, specs, vwap, data]);
+  const macdPane = useMemo(() => {
+    if (layout === null || macd === null) return null;
+    const scale = macdScale(layout, macd);
+    const y = (v: number) => (PANE_HEIGHT / 2) * (1 - v / scale);
+    return { y, macd: paneSegments(layout, macd.macd, y), signal: paneSegments(layout, macd.signal, y), bars: layout.boxes.flatMap((b) => { const h = macd.histogram[b.index]; return h === null || h === undefined ? [] : [{ x: b.x, h }]; }) };
+  }, [layout, macd]);
+  const stochPane = useMemo(() => {
+    if (layout === null || stoch === null) return null;
+    const y = (v: number) => PANE_HEIGHT * (1 - v / 100);
+    return { k: paneSegments(layout, stoch.k, y), d: paneSegments(layout, stoch.d, y) };
+  }, [layout, stoch]);
   const rsiLine = useMemo(() => (layout === null || indicatorsOn.rsi !== true ? [] : rsiSegments(layout, rsiValues, RSI_HEIGHT)), [layout, rsiValues, indicatorsOn.rsi]);
 
   // Gestures, Bybit-style but interruptible: drag = scroll history, pinch = zoom, hold = crosshair.
@@ -305,6 +336,10 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, te
       })}
       <Chip label="Объём" selected={indicatorsOn.volume !== false} onPress={() => setIndicatorsOn((on) => ({ ...on, volume: on.volume === false }))} accessibilityLabel={`Объём: ${indicatorsOn.volume !== false ? 'показан, нажмите чтобы скрыть' : 'скрыт, нажмите чтобы показать'}`} />
       <Chip label={`BB ${params.bbPeriod}`} selected={indicatorsOn.bb === true} dot={BB_COLOR} onPress={() => toggle('bb')} accessibilityLabel={`Полосы Боллинджера ${params.bbPeriod}: ${indicatorsOn.bb ? 'показаны, нажмите чтобы скрыть' : 'скрыты, нажмите чтобы показать'}`} />
+      <Chip label="VWAP" selected={indicatorsOn.vwap === true} dot={VWAP_COLOR} onPress={() => toggle('vwap')} accessibilityLabel={`VWAP: ${indicatorsOn.vwap ? 'показан, нажмите чтобы скрыть' : 'скрыт, нажмите чтобы показать'}`} />
+      <Chip label={indicatorsOn.macd === true && macd?.histogram[focusIndex] != null ? `MACD ${(macd.macd[focusIndex] as number).toFixed(2)}` : 'MACD'} selected={indicatorsOn.macd === true} dot={MACD_COLOR} onPress={() => toggle('macd')} accessibilityLabel={`MACD: ${indicatorsOn.macd ? 'показан, нажмите чтобы скрыть' : 'скрыт, нажмите чтобы показать'}`} />
+      <Chip label={indicatorsOn.stoch === true && stoch?.k[focusIndex] != null ? `Stoch ${(stoch.k[focusIndex] as number).toFixed(1)}` : 'Stoch'} selected={indicatorsOn.stoch === true} dot={STOCH_D_COLOR} onPress={() => toggle('stoch')} accessibilityLabel={`Стохастик: ${indicatorsOn.stoch ? 'показан, нажмите чтобы скрыть' : 'скрыт, нажмите чтобы показать'}`} />
+      <Chip label="Настройки" onPress={() => setSettingsOpen(true)} accessibilityLabel="Настройки индикаторов: периоды и выбор" />
       <Chip label="Рисование" selected={drawOpen} onPress={() => toggleDraw()} accessibilityLabel={drawOpen ? 'Рисование: включено, нажмите чтобы выйти' : 'Рисование: линия тренда и уровни'} />
       <Chip label={indicatorsOn.rsi === true && rsiValues[focusIndex] != null ? `RSI ${params.rsiPeriod} ${(rsiValues[focusIndex] as number).toFixed(1)}` : 'RSI 14'} selected={indicatorsOn.rsi === true} dot={colors.accent} onPress={() => toggle('rsi')} accessibilityLabel={`RSI 14: ${indicatorsOn.rsi ? 'показан, нажмите чтобы скрыть' : 'скрыт, нажмите чтобы показать'}`} />
     </View>
@@ -444,6 +479,8 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, te
           </>
         )}
         <ChartDrawingLayer
+          // A new pair/timeframe remounts the layer: a draft or a drag begun on the previous pair can never land on this one.
+          key={`${symbol}:${interval}`}
           proj={proj}
           bounds={bounds}
           drawings={drawings}
@@ -471,6 +508,7 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, te
               }}
             />
             <RoundTool icon="multiline-chart" active={indicatorsOn.rsi === true || indicatorsOn.bb === true} hint={indicatorsOn.rsi === true || indicatorsOn.bb === true ? 'Скрыть RSI и полосы Боллинджера' : 'Показать RSI 14 и полосы Боллинджера'} onPress={() => setIndicatorsOn((on) => (on.rsi === true || on.bb === true ? { ...on, rsi: false, bb: false } : { ...on, rsi: true, bb: true }))} />
+            <RoundTool icon="tune" hint="Настройки индикаторов: MACD, Стохастик, VWAP, периоды" onPress={() => setSettingsOpen(true)} />
             <RoundTool icon="edit" active={drawOpen} hint={drawOpen ? 'Скрыть инструменты рисования' : 'Показать инструменты рисования'} onPress={() => toggleDraw()} />
             <RoundTool icon="add" hint="Приблизить график" onPress={() => zoom(1.4)} />
             <RoundTool icon="remove" hint="Отдалить график" onPress={() => zoom(1 / 1.4)} />
@@ -519,6 +557,36 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, te
           <Text style={[typography.micro, styles.rsiLabel]}>RSI {params.rsiPeriod} {rsiValues[focusIndex] != null ? (rsiValues[focusIndex] as number).toFixed(1) : '—'}</Text>
         </View>
       ) : null}
+      {macdPane !== null && layout !== null ? (
+        <View style={[styles.rsiPane, { height: PANE_HEIGHT }]} accessible accessibilityLabel={`MACD ${params.macdFast}/${params.macdSlow}/${params.macdSignal}: ${macd?.macd[focusIndex] != null ? (macd.macd[focusIndex] as number).toFixed(digits) : 'нет данных'}`}>
+          <View pointerEvents="none" style={[styles.gridRow, { top: PANE_HEIGHT / 2 }]}>
+            <View style={[styles.gridLine, { width: plotWidth }]} />
+          </View>
+          {layout.boxes.map((b) => {
+            const bar = macdPane.bars.find((p) => p.x === b.x);
+            if (bar === undefined) return null;
+            const h = Math.max(1, Math.abs(macdPane.y(0) - macdPane.y(bar.h)));
+            return <View key={`mh-${b.candle.openTime}`} pointerEvents="none" style={[styles.abs, { left: b.x - layout.bodyWidth / 2, width: layout.bodyWidth, height: h, top: bar.h >= 0 ? macdPane.y(0) - h : macdPane.y(0), backgroundColor: bar.h >= 0 ? VOLUME_UP : VOLUME_DOWN }]} />;
+          })}
+          <PaneLines segments={macdPane.macd} color={MACD_COLOR} prefix="macd" />
+          <PaneLines segments={macdPane.signal} color={SIGNAL_COLOR} prefix="sig" />
+          <Text style={[typography.micro, styles.rsiLabel, { color: MACD_COLOR }]}>MACD {params.macdFast},{params.macdSlow},{params.macdSignal}</Text>
+        </View>
+      ) : null}
+      {stochPane !== null && layout !== null ? (
+        <View style={[styles.rsiPane, { height: PANE_HEIGHT }]} accessible accessibilityLabel={`Стохастик ${params.stochK},${params.stochSmooth},${params.stochD}: ${stoch?.k[focusIndex] != null ? (stoch.k[focusIndex] as number).toFixed(1) : 'нет данных'}`}>
+          {[80, 50, 20].map((level) => (
+            <View key={level} pointerEvents="none" style={[styles.gridRow, { top: PANE_HEIGHT * (1 - level / 100) }]}>
+              <View style={[level === 50 ? styles.gridLine : styles.rsiGuide, { width: plotWidth }]} />
+              <Text style={[styles.axisText, numeric]}>{level}</Text>
+            </View>
+          ))}
+          <PaneLines segments={stochPane.k} color={colors.accent} prefix="k" />
+          <PaneLines segments={stochPane.d} color={STOCH_D_COLOR} prefix="d" />
+          <Text style={[typography.micro, styles.rsiLabel]}>Stoch {params.stochK},{params.stochSmooth},{params.stochD}</Text>
+        </View>
+      ) : null}
+      <IndicatorSettingsSheet visible={settingsOpen} onClose={() => setSettingsOpen(false)} enabled={indicatorsOn} onToggle={(id) => (id === 'volume' ? setIndicatorsOn((on) => ({ ...on, volume: on.volume === false })) : toggle(id))} params={params} onParams={setParams} />
       {terminal ? null : (
         <>
           <View style={styles.footer}>
@@ -544,6 +612,19 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, te
         </View>
       ) : null}
     </View>
+  );
+}
+
+function PaneLines({ segments, color, prefix }: { segments: readonly Segment[]; color: string; prefix: string }) {
+  return (
+    <>
+      {segments.map((seg, i) => {
+        const dx = seg.x2 - seg.x1;
+        const dy = seg.y2 - seg.y1;
+        const length = Math.hypot(dx, dy);
+        return <View key={`${prefix}-${i}`} pointerEvents="none" style={[styles.abs, { left: (seg.x1 + seg.x2) / 2 - length / 2, top: (seg.y1 + seg.y2) / 2 - 0.75, width: length, height: 1.5, backgroundColor: color, transform: [{ rotate: `${Math.atan2(dy, dx)}rad` }] }]} />;
+      })}
+    </>
   );
 }
 

@@ -19,7 +19,7 @@ import { BYBIT_HOSTS, BybitV5Venue } from './bybit/bybit-v5-venue.ts';
 import type { WsFactory } from './bybit/private-stream.ts';
 import { bybitLiveRules, outboundTransport } from './bybit/transport.ts';
 import type { VenueTransport } from './bybit/transport.ts';
-import { DenyAllComplianceGate } from './compliance.ts';
+import { DenyAllGate } from './compliance.ts';
 import type { ComplianceGate } from './compliance.ts';
 import type { ExecutionVenue, PrivateStream } from './execution-venue.ts';
 import { gatedVenue, LiveClosedError } from './gated-venue.ts';
@@ -37,7 +37,6 @@ export const CLOSED_LIVE_CONFIG: LiveConfig = {
   wsUrlOverride: undefined,
   gatesFile: undefined,
   gatesFileSha256: undefined,
-  allowedJurisdictions: [],
   allowedSymbols: [],
   derivativesEnabled: false,
   maxOrderNotional: Decimal.parse('100'),
@@ -103,7 +102,7 @@ export class LiveTradingModule {
     const restUrl = deps.config.restUrlOverride ?? hosts.rest;
     const wsUrl = deps.config.wsUrlOverride ?? hosts.ws;
     this.store = new LiveStore({ db: deps.db, clock: deps.clock, ...(deps.idFactory ? { idFactory: deps.idFactory } : {}) });
-    const compliance = deps.compliance ?? new DenyAllComplianceGate();
+    const compliance = deps.compliance ?? new DenyAllGate(() => deps.clock.now());
     this.gates = new LiveGates({
       config: deps.config,
       liveFlagOn: () => deps.flags.isLiveOn('live_trading'),
@@ -167,9 +166,9 @@ export class LiveTradingModule {
   }
 
   /** Status for GET /v1/live/status: which gates are closed; no secrets, no venue payloads. */
-  async status(userId: string): Promise<Record<string, unknown>> {
+  status(userId: string, ip: string | null = null): Record<string, unknown> {
     const global = this.gates.global();
-    const user = await this.gates.forUser(userId, { requireLink: true });
+    const user = this.gates.forUser(userId, { requireLink: true, action: 'live.trade_spot', ip });
     const link = this.store.activeLink(userId);
     return {
       mode: 'LIVE',

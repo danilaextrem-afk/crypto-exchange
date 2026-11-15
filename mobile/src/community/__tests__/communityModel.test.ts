@@ -1,4 +1,4 @@
-import { communityVisible, initial, isModerator, mergePage, reasonMessage, textState, timeAgo, untilLabel } from '../communityModel';
+import { applyReaction, communityVisible, REACTION_META, reactionA11y, initial, isModerator, mergePage, reasonMessage, textState, timeAgo, untilLabel } from '../communityModel';
 
 describe('community model', () => {
   it('counts characters like the server (invisible characters and spaces do not count)', () => {
@@ -56,5 +56,24 @@ describe('community model', () => {
   it('avatar initial', () => {
     expect(initial('анна')).toBe('А');
     expect(initial('')).toBe('?');
+  });
+
+  it('reactions: a fixed Russian set, optimistic update is idempotent, never negative, keeps a stable order', () => {
+    expect(REACTION_META.map((m) => m.kind)).toEqual(['like', 'useful', 'question']);
+    expect(REACTION_META.map((m) => m.label)).toEqual(['Нравится', 'Полезно', 'Вопрос']);
+    const empty = { counts: { like: 0, useful: 0, question: 0 }, mine: [] as Array<'like' | 'useful' | 'question'> };
+    const on = applyReaction(empty, 'question', true);
+    expect(on).toEqual({ counts: { like: 0, useful: 0, question: 1 }, mine: ['question'] });
+    expect(applyReaction(on, 'question', true)).toBe(on);
+    expect(applyReaction(on, 'like', true).mine).toEqual(['like', 'question']);
+    expect(applyReaction(on, 'question', false)).toEqual(empty);
+    expect(applyReaction(empty, 'like', false)).toBe(empty);
+    expect(applyReaction({ counts: { like: 0, useful: 0, question: 0 }, mine: ['like'] }, 'like', false).counts.like).toBe(0);
+    expect(empty.mine).toEqual([]);
+  });
+
+  it('reaction screen-reader label has name, count and state', () => {
+    expect(reactionA11y('Полезно', 3, true)).toBe('Полезно, 3, выбрано');
+    expect(reactionA11y('Вопрос', 0, false)).toBe('Вопрос, 0');
   });
 });

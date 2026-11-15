@@ -123,8 +123,9 @@ describe('Guard 2: closed by default, nothing sent', () => {
       const g = live.gates.global();
       assert.equal(g.open, false);
       assert.deepEqual(g.reasons.map((r) => r.code), ['LIVE_ENV_DISABLED', 'GATES_FILE_MISSING', 'FLAG_LIVE_TRADING_OFF']);
-      const user = await live.gates.forUser('usr_nobody', { requireLink: true });
-      assert.deepEqual(user.reasons.map((r) => r.code).slice(-4), ['ACCOUNT_NOT_LINKED', 'STRONG_AUTH_REQUIRED', 'COMPLIANCE_DENIED', 'JURISDICTION_NOT_ALLOWED']);
+      const user = live.gates.forUser('usr_nobody', { requireLink: true, action: 'live.trade_spot' });
+      assert.deepEqual(user.reasons.map((r) => r.code).slice(-3), ['ACCOUNT_NOT_LINKED', 'STRONG_AUTH_REQUIRED', 'COMPLIANCE_DENIED']);
+      assert.deepEqual(user.reasons.at(-1)?.compliance, ['LIVE_TRADING_DISABLED'], 'no compliance gate wired = deny everything');
       const creds = { apiKey: 'x'.repeat(16), apiSecret: 'y'.repeat(32) };
       const attempts: Array<() => Promise<unknown>> = [
         () => live.venue.getBalances(creds),

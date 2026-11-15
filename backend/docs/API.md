@@ -12,7 +12,7 @@
 - **Лимиты.** Все запросы — по IP (`RATE_LIMIT_*`); регистрация, вход, смена пароля и удаление — отдельно по IP (`AUTH_RATE_LIMIT_*`); заявки — по пользователю (`ORDER_RATE_LIMIT_*`). Превышение — `429 RATE_LIMITED` и `Retry-After`.
 - **Заголовки безопасности** в каждом ответе: `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, CSP, `X-Request-Id`.
 - **CORS** — только для адресов из `CORS_ALLOWED_ORIGINS` (веб-версия). Мобильному приложению CORS не нужен.
-- **DEMO.** Все операции с деньгами виртуальные. Реальных ордеров, приватных API биржи и вывода средств нет (`tests/no-real-trading.test.ts`).
+- **DEMO и LIVE.** В режиме DEMO (`/v1/demo/*`) все операции с деньгами виртуальные. Реальные заявки возможны только через раздел LIVE (`/v1/live/*`, ниже), который по умолчанию **закрыт** и открывается лишь при выполнении всех релизных ворот. Ввода и вывода средств нет ни в одном режиме: VeltriX не хранит средства клиентов (`tests/no-real-trading.test.ts`).
 
 ## Сервис
 
@@ -327,27 +327,33 @@ Phase 11. Отдаёт `MarketIntelligence` по всем парам VeltriX. Ц
 `text/csv` (UTF-8 с BOM) со всеми записями. Ячейки, которые начинаются с `= + - @`, экранируются против формул в таблицах; числа остаются числами.
 
 ## Симулятор фьючерсов (DEMO)
-Виртуальные средства демо-счёта, подробности — `docs/final/FUTURES-SIMULATOR.md`. Флаг `futures` выключен — открытие и расчёт (`preview`) отвечают `403 FEATURE_DISABLED`; чтение своих позиций, история и закрытие (только уменьшение позиции) работают. Чужая позиция — `404`.
+Виртуальные средства демо-счёта, подробности — `docs/final/FUTURES-SIMULATOR.md`. Флаг `futures` выключен — открытие и расчёт (`preview`) отвечают `403 FEATURE_DISABLED`; чтение своих позиций, история, закрытие (только уменьшение позиции) и установка / изменение / снятие стоп-лосса и тейк-профита (снижают риск) работают. Чужая позиция — `404`.
 
 ### `GET /v1/futures/limits` 🔒
-Пределы: плечо, комиссия, поддерживающая маржа, минимальный и максимальный объём, число позиций.
+Пределы: плечо (`maxLeverageByPair` — более низкое плечо для отдельных пар), комиссия, поддерживающая маржа, минимальный и максимальный объём, число позиций, доля капитала под маржой (`maxMarginSharePercent`).
 
 ### `GET /v1/futures/preview` 🔒
-`?symbol=&side=LONG|SHORT&leverage=1..20&margin=` → расчёт того же открытия без записи: цена входа, размер, маржа, комиссия, цена ликвидации, хватает ли средств.
+`?symbol=&side=LONG|SHORT&leverage=1..20&margin=&stopLoss=&takeProfit=` → расчёт того же открытия без записи: цена входа, размер, маржа, комиссия, цена ликвидации, хватает ли средств; при заданных `stopLoss` / `takeProfit` — проверка значений и оценка результата в каждой точке (`stopLossPnl`, `takeProfitPnl`: PnL после комиссии закрытия, убыток не больше маржи).
 
 ### `GET /v1/futures/positions` 🔒
-Открытые позиции с живой ценой закрытия, нереализованным результатом и индикатором риска (`null` без живой цены).
+Открытые позиции с живой ценой закрытия, нереализованным результатом и индикатором риска (`null` без живой цены), стоп-лоссом, тейк-профитом и оценкой результата в них.
 
 ### `POST /v1/futures/positions` 🔒
-`FuturesOpenRequest`: `{ clientRequestId, symbol, side, leverage, margin }` → `201 { position, fee, available, replayed }`.
+`FuturesOpenRequest`: `{ clientRequestId, symbol, side, leverage, margin, stopLoss?, takeProfit? }` → `201 { position, fee, available, replayed }`.
 - Повтор с тем же `clientRequestId` — `200` с первым результатом и `replayed: true`; другие параметры — `409 IDEMPOTENCY_CONFLICT`.
-- Не хватает свободных средств — `409 INSUFFICIENT_FUNDS`; устаревшая котировка — `503 MARKET_DATA_UNAVAILABLE`; больше 20 позиций — `409 LIMIT_REACHED`.
+- Не хватает свободных средств — `409 INSUFFICIENT_FUNDS`; устаревшая котировка — `503 MARKET_DATA_UNAVAILABLE`; слишком много позиций — `409 LIMIT_REACHED`; плечо выше предела пары — `400 LEVERAGE_LIMIT_EXCEEDED`; вся маржа выше допустимой доли капитала — `409 MARGIN_SHARE_LIMIT_EXCEEDED`.
+- `stopLoss` / `takeProfit` — десятичные строки на сетке шага цены. Лонг: `цена ликвидации < stopLoss < цена закрытия` и `takeProfit > цена закрытия`; шорт — зеркально (цена закрытия — bid для лонга, ask для шорта). Иначе `400 INVALID_STOP_LOSS` / `400 INVALID_TAKE_PROFIT` (неверная сторона, за ценой ликвидации, не на сетке, NaN, не положительное число).
 
 ### `GET /v1/futures/positions/{id}` 🔒
 `{ position }`.
 
 ### `POST /v1/futures/positions/{id}/close` 🔒
 `FuturesCloseRequest`: `{ clientRequestId, quantity? }` (без `quantity` — вся позиция) → `201 FuturesCloseResponse`. Цена за ценой ликвидации даёт ликвидацию (`liquidated: true`). Повтор ключа — `200` с первым результатом.
+
+### `POST /v1/futures/positions/{id}/protection` 🔒
+`FuturesProtectRequest`: `{ clientRequestId, stopLoss?, takeProfit? }` → `201 { position, replayed }`. Отсутствующее поле остаётся как есть, `null` снимает уровень, цена — устанавливает или меняет; нужно хотя бы одно поле. Значения проверяются так же, как при открытии, относительно текущей цены закрытия и цены ликвидации (`400 INVALID_STOP_LOSS` / `INVALID_TAKE_PROFIT`; нет живой цены — `503`). Закрытая позиция — `409`, чужая — `404`. Повтор ключа — `200` с первым результатом, другие параметры — `409 IDEMPOTENCY_CONFLICT`. Работает при выключенном флаге `futures`. Событие аудита `futures.protection_changed`.
+
+Сработавший уровень закрывает позицию по цене закрытия такта проверки (`closeReason: "STOP_LOSS"` / `"TAKE_PROFIT"`), с комиссией закрытия, проводками и уведомлением пользователю; при нескольких условиях на одном такте порядок: ликвидация, стоп-лосс, тейк-профит. Частичное закрытие сохраняет уровни. `closeReason` в истории: `USER`, `LIQUIDATION`, `STOP_LOSS`, `TAKE_PROFIT`.
 
 ### `GET /v1/futures/history` 🔒
 `?limit=1..200&cursor=` → страница закрытых и ликвидированных позиций, новые первыми.
@@ -537,6 +543,31 @@ Phase 11. Отдаёт `MarketIntelligence` по всем парам VeltriX. Ц
 ### `GET /v1/admin/security-events` 🔒
 Право `security.read`. `?event=`, `?limit=` (до 500). Журнал безопасности: события без паролей, кодов и адресов почты; IP — только ключевыми хешами.
 
+### Комплаенс (готовность к KYC/AML)
+
+> Это **готовность**, а не разрешение: лицензии, договора с поставщиком проверки личности и одобрения регулятора нет. По умолчанию любое действие с реальными средствами отклоняется (`COMPLIANCE_LIVE_ENABLED=false`, поставщики не подключены). Подробности и ограничения — `docs/legal/COMPLIANCE-ARCHITECTURE.md`.
+
+Маршруты пользователя работают **только с его собственными записями** (в пути нет чужого идентификатора). Ошибки — обычные: `401 UNAUTHORIZED`, `400 INVALID_REQUEST` (лишние поля отклоняются; страна и возраст со стороны клиента не принимаются), `409 INVALID_REQUEST` с `details.reason` (`ComplianceErrorReason`), `503 FEATURE_DISABLED` (`KYC_PROVIDER_NOT_CONFIGURED`: поставщик не подключён).
+
+| Маршрут | Назначение |
+|---|---|
+| 🔒 `GET /v1/compliance/status` | `ComplianceStatusView`: статус проверки (`NOT_STARTED` · `PENDING` · `APPROVED` · `REJECTED` · `EXPIRED`), уровень, документы и по каждому действию (`live.link_account`, `live.trade_spot`, `live.trade_derivatives`) — разрешено ли и почему нет. Причины, связанные с AML, пользователю не раскрываются: он видит только `ACCOUNT_UNDER_REVIEW`. |
+| 🔒 `POST /v1/compliance/kyc/start` | Тело `{ level: "L1" \| "L2" }`. `201 { status: "PENDING", redirectUrl, expiresAt }`; повторный запуск при ожидании или одобрении — `409`. |
+| 🔒 `GET /v1/compliance/documents` | `{ items: ComplianceDocumentView[] }`: условия, конфиденциальность, раскрытие рисков, риски деривативов — версия, принят ли именно этот номер версии. `legalReviewed: false` — текст не утверждён юристом. |
+| 🔒 `POST /v1/compliance/consents` | Тело `{ documents: [{ key, version }] }`. Принять можно только **текущую** версию (`409 VERSION_MISMATCH` с `details.currentVersion`). Записываются версия, время и ключевой хеш IP. Смена версии требует нового принятия. |
+| 🔒 `GET /v1/compliance/me/export` | Выгрузка всех комплаенс-записей пользователя (без имён сотрудников и внутренних ссылок поставщика). |
+| 🔒 `POST /v1/compliance/me/erasure-request` | Тело `{ password }`. Удаляет записи, у которых истёк срок хранения; остальные остаются до его конца (`retained`, `holds`); при открытом деле хранится всё. Удаление аккаунта запускает то же самое. |
+| `POST /v1/compliance/webhooks/kyc` | Вебхук поставщика: без сеанса, подлинность — подпись `t=<секунды>,v1=<HMAC-SHA256 от "t.тело">` по **исходным байтам** тела. Старше `COMPLIANCE_WEBHOOK_TOLERANCE_SECONDS` — `400` (`STALE_TIMESTAMP`); неверная подпись — `401`; повтор того же `eventId` — `200 { duplicate: true }` без изменений; запрещённый переход — `409` (`ILLEGAL_TRANSITION`). Без подключённого поставщика всегда `401`. |
+
+Маршруты сотрудников: право `compliance` (роль `admin`), двухфакторный вход обязателен, как для остальной панели; чужим и пользователям без роли отвечают `404`, ролям без права — `403 FORBIDDEN`. Решение требует пароль ещё раз и пишется в журнал безопасности и в журнал решений.
+
+| Маршрут | Назначение |
+|---|---|
+| 🔒 `GET /v1/admin/compliance/cases` | `?status=OPEN` · `CLEARED` · `CONFIRMED`, `?kind=SANCTIONS_REVIEW` · `MONITORING_ALERT` · `MANUAL_REVIEW`, `?limit=`, `?before=`. Очередь, новые сверху: `{ items: ComplianceCaseView[], nextCursor }`. |
+| 🔒 `GET /v1/admin/compliance/cases/{id}` | Дело и сводка по пользователю: статус проверки, уровень, страна, проверка по спискам, прежние решения (адреса почты нет). |
+| 🔒 `POST /v1/admin/compliance/cases/{id}/decision` | Тело `{ decision: "approve" \| "reject", reasonCode: ComplianceDecisionReasonCode, password }`. `approve` — опасение снято; `reject` — подтверждено, аккаунт ограничен. Причина — только код (свободный текст не принимается). Своё дело решать нельзя (`403`, `SELF_REVIEW`), решённое — `409`. |
+| 🔒 `POST /v1/admin/compliance/users/{id}/cases` | Тело `{ reasonCode }`. Открывает дело `MANUAL_REVIEW`: пока оно открыто, действия с реальными средствами отклоняются; одобрение снимает ограничение. |
+
 ### `GET /v1/ops/reconciliation`
 Phase 12. Только с `OPS_TOKEN` (как остальные `/v1/ops/*`). Полная сверка внутреннего учёта DEMO: отдаёт `ReconciliationReport`.
 
@@ -587,6 +618,63 @@ Phase 12. Только с `OPS_TOKEN` (как остальные `/v1/ops/*`). �
 
 Правила: устаревшие данные никогда не транслируются — при устаревании подписчики получают `unavailable`; после 5 ошибочных сообщений соединение закрывается с кодом 1008; медленные клиенты отключаются, когда очередь превышает `WS_MAX_BUFFERED_BYTES`.
 
+## LIVE-торговля через биржу-партнёра 🔒 (по умолчанию закрыта)
+
+Архитектура — `docs/live/LIVE-ARCHITECTURE.md`, ворота — `docs/live/RELEASE-GATES.md`. Ответы: `{ "ok": true, "data": { "mode": "LIVE", … } }`. Все суммы — как их сообщила биржа (`source: "venue-reported"`) со временем получения. Типы LIVE отдельные от DEMO (`src/live-trading/types.ts`), таблицы — `live_*`.
+
+**Ворота на каждом запросе.** Глобальные: `LIVE_TRADING_ENABLED=true`, подписанный файл ворот (`LIVE_GATES_FILE`), флаг `live_trading`. Пользовательские: привязанный аккаунт биржи, 2FA или passkey, разрешение комплаенса для действия (`live.link_account`, `live.trade_spot`, `live.trade_derivatives`; по умолчанию — отказ). Закрыто → `403 LIVE_TRADING_CLOSED`, `details.reasons: [{ code, gate?, compliance? }]`, где `code`: `LIVE_ENV_DISABLED`, `GATES_FILE_MISSING`, `GATES_FILE_INVALID`, `GATES_FILE_HASH_MISMATCH`, `GATES_ENV_MISMATCH`, `GATE_NOT_PASSED` (с `gate`), `FLAG_LIVE_TRADING_OFF`, `ACCOUNT_NOT_LINKED`, `STRONG_AUTH_REQUIRED`, `COMPLIANCE_DENIED` (с публичными причинами комплаенса, например `KYC_NOT_STARTED`, `JURISDICTION_NOT_ALLOWED`, `ACCOUNT_UNDER_REVIEW`). В биржу при этом ничего не отправляется. Исключения без ворот — `GET /v1/live/status` и `DELETE /v1/live/links/{id}`: оба ничего не отправляют в биржу.
+
+### `GET /v1/live/status` 🔒
+Какие ворота закрыты (глобальные, шесть релизных, пользовательские), привязка без секретов, доступность способов привязки. `{ open, global: { open, reasons, releaseGates }, user: { open, reasons }, link, access, custody }`.
+
+### `GET /v1/live/links` 🔒
+Привязки пользователя: `{ items: [{ linkId, venue, venueEnv, method, keyHint, canTrade, permissions, status, createdAt, validatedAt, unlinkedAt }] }`. Ключ и секрет не возвращаются никогда.
+
+### `POST /v1/live/links` 🔒
+Тело `{ apiKey, apiSecret, password }` (пароль проверяется заново). Сервер спрашивает биржу `GET /v5/user/query-api` и отклоняет ключ (`422 VENUE_KEY_REJECTED`, `details.problems`): `WITHDRAW_OR_TRANSFER_PERMISSION` (любое право группы Wallet), `FORBIDDEN_PERMISSION` (права вне торговли), `NO_IP_RESTRICTION` (нет привязки к IP или `*`), `NOT_UNIFIED_ACCOUNT`, `KEY_MISMATCH`. Секрет хранится только зашифрованным (AES-256-GCM, `SERVER_SECRET`), в журнал не пишется. `201 { link }`.
+
+### `DELETE /v1/live/links/{id}` 🔒
+Отвязка: зашифрованный секрет стирается, поток событий останавливается. Работает и при закрытых воротах. Чужая или неизвестная привязка — `404`.
+
+### `GET /v1/live/oauth/authorize` 🔒
+Broker OAuth Bybit. Без одобренного Bybit приложения (`LIVE_BROKER_OAUTH_*`) — `403 LIVE_NOT_AVAILABLE`. Иначе `{ url, expiresAt }` (одноразовый `state`, 10 минут).
+
+### `POST /v1/live/oauth/callback` 🔒
+Тело `{ code, state }`. Полученный ключ проходит ту же проверку, что и в `POST /v1/live/links`.
+
+### `GET /v1/live/balances` 🔒
+Балансы Unified Trading Account, прочитанные у биржи сейчас (`{ items, stale, error }`; при сбое биржи — последняя копия с `stale: true`).
+
+### `GET /v1/live/positions` 🔒
+Позиции деривативов (только если деривативы включены дважды: `LIVE_DERIVATIVES_ENABLED` и флаг `live_derivatives`). У спота позиций нет.
+
+### `GET /v1/live/orders` 🔒
+Заявки пользователя из журнала VeltriX, новые сначала: `?limit=` (до 200), `?before=<createdAt>`. `{ items, nextBefore }`.
+
+### `POST /v1/live/orders` 🔒
+Тело `{ idempotencyKey, category?, symbol, side, type, qty, price?, timeInForce? }`: `category` `spot` (по умолчанию) или `linear`, `type` `MARKET` | `LIMIT`, `timeInForce` `GTC` | `IOC` | `FOK` | `POST_ONLY`. Проверки до отправки: правила инструмента биржи, `LIVE_ALLOWED_SYMBOLS`, лимиты `LIVE_MAX_ORDER_NOTIONAL`, `LIVE_MAX_DAILY_NOTIONAL_PER_USER`, `LIVE_MAX_DAILY_NOTIONAL_GLOBAL` (`422 RISK_LIMIT`, `details.limit`). Один `idempotencyKey` — ровно одна заявка у биржи: повтор с теми же полями — `200 { replayed: true }`, с другими — `409 IDEMPOTENCY_CONFLICT`. Ответ `201` (`ACKED` или `REJECTED`) или `202` (`UNKNOWN`: исход неизвестен, сервер выясняет его запросом по `orderLinkId`, повторно заявку не отправляет). Состояния: `CREATED` → `SENT` → `ACKED` | `REJECTED` | `UNKNOWN` → `PARTIALLY_FILLED` → `FILLED` | `CANCELLED`.
+
+### `GET /v1/live/orders/{id}` 🔒
+`{ order, events, executions }`: заявка, её журнал переходов (только добавление) и исполнения биржи (комиссии — по данным биржи). Чужая — `404`.
+
+### `PATCH /v1/live/orders/{id}` 🔒
+Изменение открытой LIMIT-заявки: `{ qty?, price? }`.
+
+### `POST /v1/live/orders/{id}/cancel` 🔒
+Отмена. Ответ биржи асинхронный: сервер читает фактическое состояние.
+
+### `GET /v1/live/executions` 🔒
+Исполнения пользователя (`?limit=` до 500), без повторов (ключ — `execId` биржи).
+
+### `GET /v1/admin/live/flags` 🔒
+Право `overview.read`. Флаги `live_trading` и `live_derivatives` (по умолчанию выключены; в общий список `GET /v1/admin/flags` не входят).
+
+### `PATCH /v1/admin/live/flags/{id}` 🔒
+Право `flags.manage`, двухфакторный вход, тело `{ enabled, password }` (пароль заново), запись `admin.flag_changed` в журнал. Флаг — лишь одни из ворот.
+
+### `GET /v1/admin/live/reconciliation` 🔒
+Право `overview.read`. Открытые расхождения журнала VeltriX и биржи (`issues`) и состояние адаптера (`venue`: часы, лимиты, последняя ошибка). Расхождения не исправляются автоматически.
+
 ## Коды ошибок
 
 | Код | HTTP | Значение |
@@ -617,6 +705,13 @@ Phase 12. Только с `OPS_TOKEN` (как остальные `/v1/ops/*`). �
 | `AI_UNAVAILABLE` | 503 | AI не подключён или провайдер не ответил |
 | `FEATURE_DISABLED` | 503 / 409 | функция не настроена на сервере (обращения без вебхука; подтверждение почты выключено) |
 | `INTERNAL_ERROR` | 500 | внутренняя ошибка; подробности только в журнале сервера |
+| `LIVE_TRADING_CLOSED` | 403 | LIVE: закрыты ворота (`details.reasons`); в биржу ничего не отправлено |
+| `LIVE_NOT_AVAILABLE` | 403 | LIVE: функция есть только как интерфейс (Broker OAuth без одобрения Bybit) |
+| `RISK_LIMIT` | 422 | LIVE: заявка не прошла лимит риска (`details.limit`) и не отправлена |
+| `VENUE_KEY_REJECTED` | 422 | LIVE: ключ нельзя привязать (`details.problems`) |
+| `VENUE_REJECTED` | 422 | LIVE: биржа отказала (`details.venueKind`, `details.retCode`) |
+| `VENUE_UNAVAILABLE` | 502 | LIVE: биржа не ответила пригодно (таймаут, 5xx, неверный ответ) |
+| `VENUE_UNAVAILABLE_REGION` | 503 | LIVE: биржа отказывает серверу по региону (HTTP 403); обхода нет |
 
 Ответы без тела JSON — когда запрос не дошёл до API:
 
@@ -625,3 +720,11 @@ Phase 12. Только с `OPS_TOKEN` (как остальные `/v1/ops/*`). �
 - `431 Request Header Fields Too Large` — заголовки больше 16 КБ.
 
 После такого ответа соединение закрывается.
+
+## Сообщество 🔒 (флаг `community`; подробно: `docs/final/COMMUNITY.md`)
+
+Маршруты `/v1/community/*` описаны в `docs/final/COMMUNITY.md` (они собраны в модуле `community-routes.ts`). При выключенном флаге все отвечают `403 FEATURE_DISABLED`.
+
+**Реакции** — `POST /v1/community/posts/{id}/reactions` и `POST /v1/community/comments/{id}/reactions` (нужен сеанс). Тело `{ kind: "like" | "useful" | "question", active?: boolean }` (по умолчанию `true`; состояние, а не переключатель: повтор безвреден). Ответ `{ counts: { like, useful, question }, mine: ReactionKind[] }`. `404` для скрытого, удалённого и несуществующего; `403` с причиной `MUTED` при муте (снять свою можно); `409`, если ещё нет профиля сообщества; `429` по лимиту. Уведомлений нет. Публикации и комментарии во всех ответах содержат `reactions` в том же виде.
+
+**Модерация** (право `community.moderate`) — `POST /v1/community/moderation/hide` принимает `purgeReactions?: boolean` (удалить реакции материала); `POST /v1/community/moderation/reactions/remove` с телом `{ profileId, reason }` удаляет все реакции участника и возвращает `{ removed }`; оба действия пишутся в журнал аудита (`admin.post_moderated`).

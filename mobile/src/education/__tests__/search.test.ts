@@ -1,5 +1,5 @@
-import { LESSONS } from '../content';
-import { searchLessons } from '../search';
+import { FAQ, FAQ_GROUPS, LESSONS } from '../content';
+import { searchFaq, searchLessons } from '../search';
 
 describe('lesson search', () => {
   it('returns nothing for an empty query', () => {
@@ -21,5 +21,30 @@ describe('lesson search', () => {
   });
   it('returns an empty list when nothing matches', () => {
     expect(searchLessons('zzzzqqq', LESSONS)).toEqual([]);
+  });
+});
+
+describe('FAQ search', () => {
+  it('returns nothing for an empty query or no match', () => {
+    expect(searchFaq(' ', FAQ, FAQ_GROUPS)).toEqual([]);
+    expect(searchFaq('zzzzqqq', FAQ, FAQ_GROUPS)).toEqual([]);
+  });
+  it('finds entries by question words, ranking question hits first', () => {
+    const r = searchFaq('ликвидац', FAQ, FAQ_GROUPS);
+    expect(r[0]!.id).toBe('faq-futures-liquidation');
+    expect(r.length > 1).toBe(true);
+  });
+  it('matches the group title and the answer, ё and case insensitive', () => {
+    expect(searchFaq('СООБЩЕСТВО', FAQ, FAQ_GROUPS).some((f) => f.group === 'community')).toBe(true);
+    expect(searchFaq('аутентификатор', FAQ, FAQ_GROUPS).map((f) => f.id)).toContain('faq-account-2fa');
+    expect(searchFaq('passkeys веб', FAQ, FAQ_GROUPS).map((f) => f.id)).toContain('faq-account-passkeys');
+  });
+  it('lessons and FAQ both answer the same query', () => {
+    expect(searchLessons('ликвидация', LESSONS).map((l) => l.id)).toContain('risks-futures-sim');
+    expect(searchFaq('ликвидация', FAQ, FAQ_GROUPS).length > 0).toBe(true);
+  });
+  it('finds the new lessons', () => {
+    expect(searchLessons('bollinger', LESSONS).map((l) => l.id)).toContain('orders-chart-reading');
+    expect(searchLessons('лента сделок', LESSONS).map((l) => l.id)).toContain('platform-terminal-panels');
   });
 });

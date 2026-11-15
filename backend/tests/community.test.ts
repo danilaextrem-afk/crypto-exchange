@@ -4,6 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
+import { communityRoutes } from '../src/community/community-routes.ts';
 import { CommunityService } from '../src/community/community-service.ts';
 import { cleanContent, cleanDisplayName, stripInvisible } from '../src/community/text.ts';
 import { FakeBybitServer } from '../src/dev/fake-bybit-server.ts';
@@ -511,5 +512,208 @@ describe('Community: schema', () => {
     assert.equal(del.status, 200);
     assert.equal(stack.app.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM community_posts WHERE author_id = ?', m.user.userId)?.n, 0);
     assert.equal(stack.app.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM community_profiles WHERE user_id = ?', m.user.userId)?.n, 0);
+  });
+});
+
+const reactionCount = (targetId: string) => Number(stack.app.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM community_reactions WHERE target_id = ?', targetId)?.n);
+
+describe('Community: reactions', () => {
+  const react = (user: TestUser, kind: 'posts' | 'comments', id: string, body: unknown) => call('POST', `${C}/${kind}/${id}/reactions`, user, body);
+
+  it('toggles each kind independently, is idempotent, and shows counts and "mine" in the feed, the post and the comments', async () => {
+    const a = await member();
+    const b = await member();
+    const p = (await post(a.user, 'Про реакции: пост')).body.data;
+    const c = (await call('POST', `${C}/posts/${p.id}/comments`, b.user, { text: 'комментарий к посту' })).body.data;
+    assert.deepEqual(p.reactions, { counts: { like: 0, useful: 0, question: 0 }, mine: [] });
+    // on, on again (same state), a second kind from the same user, another user
+    const first = await react(b.user, 'posts', p.id, { kind: 'like', active: true });
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    assert.deepEqual(first.body.data, { counts: { like: 1, useful: 0, question: 0 }, mine: ['like'] });
+    assert.deepEqual((await react(b.user, 'posts', p.id, { kind: 'like', active: true })).body.data.counts.like, 1);
+    assert.deepEqual((await react(b.user, 'posts', p.id, { kind: 'question' })).body.data, { counts: { like: 1, useful: 0, question: 1 }, mine: ['like', 'question'] });
+    assert.deepEqual((await react(a.user, 'posts', p.id, { kind: 'like', active: true })).body.data, { counts: { like: 2, useful: 0, question: 1 }, mine: ['like'] });
+    assert.equal(reactionCount(p.id), 3);
+    // feed and detail carry the same numbers; "mine" is per viewer
+    const feed = (await call('GET', `${C}/posts?limit=50`, b.user)).body.data.items.find((x: { id: string }) => x.id === p.id);
+    assert.deepEqual(feed.reactions, { counts: { like: 2, useful: 0, question: 1 }, mine: ['like', 'question'] });
+    assert.deepEqual((await call('GET', `${C}/posts/${p.id}`, a.user)).body.data.reactions.mine, ['like']);
+    // comments
+    assert.deepEqual((await react(a.user, 'comments', c.id, { kind: 'useful' })).body.data, { counts: { like: 0, useful: 1, question: 0 }, mine: ['useful'] });
+    const list = (await call('GET', `${C}/posts/${p.id}/comments`, a.user)).body.data.items;
+    assert.deepEqual(list[0].reactions, { counts: { like: 0, useful: 1, question: 0 }, mine: ['useful'] });
+    // off, and off again (idempotent)
+    assert.deepEqual((await react(b.user, 'posts', p.id, { kind: 'like', active: false })).body.data.counts.like, 1);
+    assert.deepEqual((await react(b.user, 'posts', p.id, { kind: 'like', active: false })).body.data, { counts: { like: 1, useful: 0, question: 1 }, mine: ['question'] });
+  });
+
+  it('accepts only the fixed kinds and a strict body', async () => {
+    const a = await member();
+    const p = (await post(a.user, 'Какие бывают реакции')).body.data;
+    for (const body of [{ kind: 'rocket' }, { kind: 'moon', active: true }, {}, { kind: 'like', active: 'yes' }, { kind: 'like', extra: 1 }]) {
+      assert.equal((await react(a.user, 'posts', p.id, body)).status, 400, JSON.stringify(body));
+    }
+    assert.equal(reactionCount(p.id), 0);
+  });
+
+  it('needs a session and a profile; unknown, malformed and foreign-looking ids are the same 404', async () => {
+    const a = await member();
+    const p = (await post(a.user, 'Для проверки доступа')).body.data;
+    assert.equal((await react(null as unknown as TestUser, 'posts', p.id, { kind: 'like' })).status, 401);
+    const nameless = await register(stack);
+    assert.equal((await react(nameless, 'posts', p.id, { kind: 'like' })).body.error.details.reason, 'PROFILE_REQUIRED');
+    for (const id of ['cpo_00000000-none', 'ccm_00000000-none']) {
+      const res = await react(a.user, 'posts', id, { kind: 'like' });
+      assert.deepEqual([res.status, res.body.error.code], [404, 'NOT_FOUND']);
+    }
+    // a comment id on the post route (and a post id on the comment route) is not found
+    assert.equal((await react(a.user, 'comments', p.id, { kind: 'like' })).status, 404);
+    assert.equal((await react(a.user, 'posts', 'xyz_00000000-none', { kind: 'like' })).status, 404);
+  });
+
+  it('refuses hidden and deleted content (the same 404 as a missing one) and content under a hidden post', async () => {
+    const a = await member();
+    const b = await member();
+    const mod = await moderator();
+    const p1 = (await post(a.user, 'Будет скрыт модератором')).body.data;
+    const p2 = (await post(a.user, 'Будет удалён автором')).body.data;
+    const p3 = (await post(a.user, 'Пост с комментарием')).body.data;
+    const c = (await call('POST', `${C}/posts/${p3.id}/comments`, a.user, { text: 'комментарий под постом' })).body.data;
+    assert.equal((await call('POST', `${C}/moderation/hide`, mod.user, { targetType: 'post', targetId: p1.id, reason: 'нарушение правил' })).status, 200);
+    await call('DELETE', `${C}/posts/${p2.id}`, a.user);
+    for (const id of [p1.id, p2.id]) assert.equal((await react(b.user, 'posts', id, { kind: 'like' })).status, 404);
+    assert.equal((await react(b.user, 'comments', c.id, { kind: 'like' })).status, 200);
+    await call('POST', `${C}/moderation/hide`, mod.user, { targetType: 'post', targetId: p3.id, reason: 'нарушение правил' });
+    assert.equal((await react(b.user, 'comments', c.id, { kind: 'like' })).status, 404);
+    // taking a reaction back from content that is gone is also 404: nothing is revealed
+    assert.equal((await react(b.user, 'posts', p1.id, { kind: 'like', active: false })).status, 404);
+  });
+
+  it('a muted member cannot react, but can take a reaction back; unmuting restores it', async () => {
+    const a = await member();
+    const bad = await member();
+    const mod = await moderator();
+    const p = (await post(a.user, 'Пост про мут и реакции')).body.data;
+    assert.equal((await react(bad.user, 'posts', p.id, { kind: 'like' })).status, 200);
+    assert.equal((await call('POST', `${C}/moderation/mute`, mod.user, { profileId: bad.profileId, hours: '1', reason: 'тест мута' })).status, 200);
+    const refused = await react(bad.user, 'posts', p.id, { kind: 'useful' });
+    assert.deepEqual([refused.status, refused.body.error.details.reason], [403, 'MUTED']);
+    assert.deepEqual((await react(bad.user, 'posts', p.id, { kind: 'like', active: false })).body.data.counts.like, 0);
+    assert.equal((await call('POST', `${C}/moderation/unmute`, mod.user, { profileId: bad.profileId })).status, 200);
+    assert.equal((await react(bad.user, 'posts', p.id, { kind: 'useful' })).status, 200);
+  });
+
+  it('is rate limited per user (429 with Retry-After data) and sends no notifications at all', async () => {
+    const a = await member();
+    const b = await member();
+    const p = (await post(a.user, 'Пост для лимита реакций')).body.data;
+    const before = notes(a.user.userId).length;
+    const statuses: number[] = [];
+    for (let i = 0; i < 30; i += 1) statuses.push((await react(b.user, 'posts', p.id, { kind: 'like', active: i % 2 === 0 })).status);
+    assert.ok(statuses.slice(0, 20).every((x) => x === 200), statuses.join());
+    assert.ok(statuses.includes(429), statuses.join());
+    const limited = await react(b.user, 'posts', p.id, { kind: 'like' });
+    assert.equal(limited.body.error.details.reason, 'RATE_LIMITED');
+    assert.equal(notes(a.user.userId).length, before, 'reactions never notify the author');
+    // another user is not affected by b's bucket
+    assert.equal((await react(a.user, 'posts', p.id, { kind: 'question' })).status, 200);
+  });
+
+  it('count queries use the target index', () => {
+    const plan = stack.app.db.all<{ detail: string }>("EXPLAIN QUERY PLAN SELECT target_id, kind, COUNT(*) FROM community_reactions WHERE target_type = ? AND target_id IN (?, ?) GROUP BY target_id, kind", 'post', 'a', 'b');
+    assert.ok(plan.some((r) => /community_reactions_target|PRIMARY KEY/.test(r.detail)), JSON.stringify(plan));
+    assert.ok(plan.every((r) => !/SCAN community_reactions(?! USING)/.test(r.detail)), JSON.stringify(plan));
+  });
+
+  it('migration 25 exists once; reactions go away with their post, comment and account', async () => {
+    assert.equal(stack.app.db.all('SELECT version FROM schema_migrations WHERE version = 25').length, 1);
+    const names = stack.app.db.all<{ name: string }>("SELECT name FROM sqlite_master WHERE name LIKE 'community_reactions%'").map((r) => r.name);
+    for (const n of ['community_reactions', 'community_reactions_target', 'community_reactions_post_gone', 'community_reactions_comment_gone']) assert.ok(names.includes(n), n);
+    const a = await member();
+    const b = await member();
+    const p = (await post(a.user, 'Пост и каскад реакций')).body.data;
+    const c = (await call('POST', `${C}/posts/${p.id}/comments`, b.user, { text: 'комментарий каскад' })).body.data;
+    await react(b.user, 'posts', p.id, { kind: 'like' });
+    await react(a.user, 'comments', c.id, { kind: 'like' });
+    stack.app.db.run('DELETE FROM community_posts WHERE id = ?', p.id);
+    assert.equal(reactionCount(p.id) + reactionCount(c.id), 0);
+    const p2 = (await post(a.user, 'Второй пост каскад')).body.data;
+    await react(b.user, 'posts', p2.id, { kind: 'like' });
+    assert.equal((await call('POST', '/v1/me/delete', b.user, { password: b.user.password })).status, 200);
+    assert.equal(reactionCount(p2.id), 0);
+  });
+});
+
+describe('Community: administrative control of reactions', () => {
+  it('hide can purge the reactions of the content; the audit trail records how many', async () => {
+    const a = await member();
+    const b = await member();
+    const mod = await moderator();
+    const keep = (await post(a.user, 'Скрыть без очистки реакций')).body.data;
+    const purge = (await post(a.user, 'Скрыть с очисткой реакций')).body.data;
+    for (const id of [keep.id, purge.id]) await call('POST', `${C}/posts/${id}/reactions`, b.user, { kind: 'like' });
+    await call('POST', `${C}/moderation/hide`, mod.user, { targetType: 'post', targetId: keep.id, reason: 'нарушение правил' });
+    await call('POST', `${C}/moderation/hide`, mod.user, { targetType: 'post', targetId: purge.id, reason: 'нарушение правил', purgeReactions: true });
+    assert.equal(reactionCount(keep.id), 1);
+    assert.equal(reactionCount(purge.id), 0);
+    const hides = audits(mod.user.userId).filter((x) => x.action === 'hide');
+    assert.deepEqual(hides.map((x) => x.reactionsPurged), [0, 1]);
+    assert.equal((await call('POST', `${C}/moderation/hide`, b.user, { targetType: 'post', targetId: keep.id, reason: 'я не модератор', purgeReactions: true })).status, 404, 'non-staff: the moderation API does not exist for them');
+    assert.equal(reactionCount(keep.id), 1);
+  });
+
+  it('a moderator removes all reactions of a member; members cannot; unknown profile is 404; the action is audited', async () => {
+    const a = await member();
+    const farm = await member();
+    const mod = await moderator();
+    const p1 = (await post(a.user, 'Накрутка реакций 1')).body.data;
+    const p2 = (await post(a.user, 'Накрутка реакций 2')).body.data;
+    for (const id of [p1.id, p2.id]) for (const kind of ['like', 'useful']) await call('POST', `${C}/posts/${id}/reactions`, farm.user, { kind });
+    const body = { profileId: farm.profileId, reason: 'накрутка реакций' };
+    assert.equal((await call('POST', `${C}/moderation/reactions/remove`, farm.user, body)).status, 404);
+    assert.equal(reactionCount(p1.id) + reactionCount(p2.id), 4);
+    const res = await call('POST', `${C}/moderation/reactions/remove`, mod.user, body);
+    assert.deepEqual([res.status, res.body.data], [200, { removed: 4 }]);
+    assert.equal(reactionCount(p1.id) + reactionCount(p2.id), 0);
+    assert.equal((await call('POST', `${C}/moderation/reactions/remove`, mod.user, { profileId: 'mbr_00000000-none', reason: 'нет такого' })).status, 404);
+    const entry = audits(mod.user.userId).find((x) => x.action === 'reactions_remove');
+    assert.ok(entry !== undefined && entry.removed === 4 && entry.id === farm.profileId);
+  });
+
+  it('an admin can lift a mute (audited) and the member can write again', async () => {
+    const admin = await moderator('admin');
+    const m = await member();
+    assert.equal((await call('POST', `${C}/moderation/mute`, admin.user, { profileId: m.profileId, hours: '24', reason: 'проверка снятия' })).status, 200);
+    assert.equal((await post(m.user, 'под мутом')).status, 403);
+    assert.equal((await call('POST', `${C}/moderation/unmute`, admin.user, { profileId: m.profileId })).status, 200);
+    assert.equal((await post(m.user, 'мут снят админом')).status, 201);
+    assert.deepEqual(audits(admin.user.userId).map((x) => x.action), ['mute', 'unmute']);
+  });
+
+  it('flag off: EVERY /v1/community route in the route table (reactions included) answers 403 FEATURE_DISABLED; flag on: none does', async () => {
+    const admin = (await moderator('admin')).user;
+    const m = await member();
+    const table = communityRoutes({ community: {} as CommunityService, staff: () => undefined });
+    assert.ok(table.length >= 23, `route table too small: ${table.length}`);
+    assert.ok(table.some((r) => r.pattern.source.includes('reactions')) && table.some((r) => r.pattern.source.includes('moderation\\/reactions')));
+    const concrete = (pattern: RegExp): string =>
+      pattern.source.replace(/^\^/, '').replace(/\$$/, '').replace(/\\\//g, '/').replace(/\(\[a-z\]\{3\}_\[A-Za-z0-9-\]\{8,64\}\)/g, 'cpo_00000000-none').replace(/\(\[A-Za-z0-9-\]\{8,64\}\)/g, '00000000-none');
+    const paths = table.map((r) => ({ method: r.method, path: concrete(r.pattern) }));
+    for (const { path } of paths) assert.ok(path.startsWith('/v1/community') && !/[\\()\[\]{}^$]/.test(path), `could not build a path from ${path}`);
+    const patch = (enabled: boolean) => call('PATCH', '/v1/admin/flags/community', admin, { enabled, password: admin.password });
+    try {
+      assert.equal((await patch(false)).status, 200);
+      for (const { method, path } of paths) {
+        const res = await call(method, path, m.user, method === 'GET' || method === 'DELETE' ? undefined : {});
+        assert.deepEqual([res.status, res.body.error?.code], [403, 'FEATURE_DISABLED'], `${method} ${path}`);
+      }
+      assert.equal((await patch(true)).status, 200);
+      for (const { method, path } of paths) {
+        const res = await call(method, path, m.user, method === 'GET' || method === 'DELETE' ? undefined : {});
+        assert.notEqual(res.body.error?.code, 'FEATURE_DISABLED', `${method} ${path}`);
+      }
+    } finally {
+      await patch(true);
+    }
   });
 });

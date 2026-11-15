@@ -10,10 +10,21 @@
 | `POST /profile`, `GET /profiles/:id` | создать или изменить профиль (имя уникально, 3–24 символа); публичный вид: имя, о себе, дата, число публикаций; почта и id аккаунта не отдаются |
 | `GET/POST /posts`, `GET/PATCH/DELETE /posts/:id` | лента (курсор `before`, `limit` ≤ 50, фильтр `author`), публикация (≤ 2000 символов), правка и мягкое удаление своей |
 | `GET/POST /posts/:id/comments`, `PATCH/DELETE /comments/:id` | комментарии (≤ 1000 символов), курсор `after` |
+| `POST /posts/:id/reactions`, `POST /comments/:id/reactions` | реакция: тело `{ kind: like \| useful \| question, active: true \| false }` (по умолчанию `true`); ответ `{ counts, mine }` |
 | `POST /reports` | жалоба на `post`, `comment` или `profile` с причиной; одна жалоба от пользователя на цель |
-| `GET /moderation/reports`, `POST /moderation/{hide,restore,mute,unmute}`, `POST /moderation/reports/:id/resolve` | очередь и действия; право `community.moderate` (роли `moderator`, `admin`) и двухфакторный вход, как у всей панели |
+| `GET /moderation/reports`, `POST /moderation/{hide,restore,mute,unmute,reactions/remove}`, `POST /moderation/reports/:id/resolve` | очередь и действия; право `community.moderate` (роли `moderator`, `admin`) и двухфакторный вход, как у всей панели |
 
-Чужое изменить нельзя (403), несуществующее, скрытое или удалённое — 404. Флаг `community` выключен — все маршруты отвечают `403 FEATURE_DISABLED`, приложение прячет раздел (`/v1/config` → `features.community`).
+Чужое изменить нельзя (403), несуществующее, скрытое или удалённое — 404. Флаг `community` выключен — все маршруты (включая реакции; тест перебирает таблицу маршрутов) отвечают `403 FEATURE_DISABLED`, приложение прячет раздел (`/v1/config` → `features.community`).
+
+## Реакции
+
+- Набор фиксирован: `like` («Нравится»), `useful` («Полезно»), `question` («Вопрос»). Эмоциональных «хайп»-реакций нет.
+- Одна реакция каждого вида от пользователя на цель (первичный ключ `user, target, kind`); `active` задаёт состояние, а не переключает его, поэтому повтор запроса ничего не меняет (идемпотентно). Приложение обновляет экран сразу и откатывает при ошибке.
+- Публикации и комментарии в ленте, карточке и списке комментариев приходят с `reactions: { counts: { like, useful, question }, mine: [...] }`; «моё» считается только для вызвавшего.
+- Нужен профиль (`409 PROFILE_REQUIRED`). Скрытое, удалённое, несуществующее и комментарий под скрытым постом — один и тот же `404` (по ответу нельзя узнать, что существует). Под мутом поставить реакцию нельзя (`403 MUTED`), снять свою можно.
+- Лимит на пользователя: 20 подряд, затем 1 в 2 с (`429 RATE_LIMITED`); повторы тоже считаются.
+- Уведомлений о реакциях нет вообще (самый простой безопасный вариант: нечего агрегировать и нечем спамить); автор видит счётчики.
+- Модерация: `POST /moderation/hide` принимает `purgeReactions: true` (реакции скрываемого материала удаляются, число — в аудите `reactionsPurged`); `POST /moderation/reactions/remove` `{ profileId, reason }` удаляет все реакции участника (накрутка), в аудите `action: reactions_remove`, `removed`. Тот же доступ, что и у остальной модерации.
 
 ## Защита от злоупотреблений
 
@@ -26,8 +37,10 @@
 
 ## Уведомления и журнал
 
-Через центр уведомлений (`kind: system`, `data.type`): `community_reply`, `community_hidden`, `community_muted`, `community_report_resolved`. Каждое действие модератора — запись `admin.post_moderated` в журнале аудита (`action`: hide, restore, mute, unmute, resolve).
+Через центр уведомлений (`kind: system`, `data.type`): `community_reply`, `community_hidden`, `community_muted`, `community_report_resolved`. Каждое действие модератора — запись `admin.post_moderated` в журнале аудита (`action`: hide, restore, mute, unmute, resolve, reactions_remove).
 
 ## База
 
 Миграция 19: `community_profiles`, `community_posts`, `community_comments`, `community_reports` и индексы; данные удаляются вместе с аккаунтом.
+
+Миграция 25: `community_reactions` (первичный ключ `user_id, target_type, target_id, kind`, индекс `community_reactions_target` для подсчёта) и триггеры, удаляющие реакции вместе с публикацией или комментарием; с аккаунтом удаляются каскадом. Админ снимает мут через `POST /moderation/unmute` (право `community.moderate`, запись в аудите).

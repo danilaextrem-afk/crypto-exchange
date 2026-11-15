@@ -89,6 +89,10 @@ export type ApiErrorCode =
   | 'WEAK_PASSWORD'
   | 'UNKNOWN_SYMBOL'
   | 'LIMIT_REACHED'
+  | 'INVALID_STOP_LOSS'
+  | 'INVALID_TAKE_PROFIT'
+  | 'LEVERAGE_LIMIT_EXCEEDED'
+  | 'MARGIN_SHARE_LIMIT_EXCEEDED'
   | 'INSUFFICIENT_FUNDS'
   | 'UPSTREAM_UNAVAILABLE'
   | 'AI_UNAVAILABLE'
@@ -1132,7 +1136,7 @@ export interface DeviceSessionView {
 
 // ---------------------------------------------------------------- Final release: admin panel
 
-export type StaffPermission = 'overview.read' | 'users.read' | 'users.email' | 'users.suspend' | 'users.sessions' | 'roles.manage' | 'tickets.read' | 'tickets.update' | 'community.moderate' | 'flags.manage' | 'security.read';
+export type StaffPermission = 'overview.read' | 'users.read' | 'users.email' | 'users.suspend' | 'users.sessions' | 'roles.manage' | 'tickets.read' | 'tickets.update' | 'community.moderate' | 'flags.manage' | 'security.read' | 'compliance';
 
 export interface AdminMeView {
   readonly roles: readonly StaffRole[];
@@ -1207,6 +1211,7 @@ export interface SecurityEventView {
 export type FuturesSide = 'LONG' | 'SHORT';
 export type FuturesStatus = 'OPEN' | 'CLOSED' | 'LIQUIDATED';
 export type FuturesRisk = 'LOW' | 'MEDIUM' | 'HIGH';
+export type FuturesCloseReason = 'USER' | 'LIQUIDATION' | 'STOP_LOSS' | 'TAKE_PROFIT';
 
 export interface FuturesPosition {
   readonly positionId: string;
@@ -1236,7 +1241,13 @@ export interface FuturesPosition {
   /** Open and close fees paid so far. */
   readonly fees: string;
   readonly closePrice: string | null;
-  readonly closeReason: 'USER' | 'LIQUIDATION' | null;
+  readonly closeReason: FuturesCloseReason | null;
+  /** Stop loss / take profit prices (decimal strings); null = not set. Kept on the closed position for the history. */
+  readonly stopLoss: string | null;
+  readonly takeProfit: string | null;
+  /** Estimated result (PnL after the close fee, loss capped at the margin) if an OPEN position closes at its stop loss / take profit; null without one. */
+  readonly stopLossPnl: string | null;
+  readonly takeProfitPnl: string | null;
   readonly openedAt: number;
   readonly closedAt: number | null;
 }
@@ -1249,6 +1260,10 @@ export interface FuturesLimits {
   readonly minNotional: string;
   readonly maxNotional: string;
   readonly maxOpenPositions: number;
+  /** Total margin of the open positions may be at most this share (%) of the account's DEMO equity. */
+  readonly maxMarginSharePercent: string;
+  /** A maximum leverage below `maxLeverage` for some pairs (symbol → leverage). */
+  readonly maxLeverageByPair: Readonly<Record<string, number>>;
   readonly quoteAsset: string;
 }
 
@@ -1267,6 +1282,11 @@ export interface FuturesPreview {
   readonly required: string;
   readonly available: string;
   readonly enoughFunds: boolean;
+  /** The requested stop loss / take profit (echoed, null when not given) and the estimated result at each (PnL after the close fee). */
+  readonly stopLoss: string | null;
+  readonly takeProfit: string | null;
+  readonly stopLossPnl: string | null;
+  readonly takeProfitPnl: string | null;
 }
 
 export interface FuturesOpenRequest {
@@ -1276,6 +1296,21 @@ export interface FuturesOpenRequest {
   readonly leverage: number;
   /** Margin to commit, in the quote asset (decimal string). */
   readonly margin: string;
+  /** Optional protective prices (decimal strings on the tick grid). */
+  readonly stopLoss?: string;
+  readonly takeProfit?: string;
+}
+
+/** Set / change / remove the stop loss and take profit of an open position. An omitted field stays as it is; null removes it. At least one field is required. */
+export interface FuturesProtectRequest {
+  readonly clientRequestId: string;
+  readonly stopLoss?: string | null;
+  readonly takeProfit?: string | null;
+}
+
+export interface FuturesProtectResponse {
+  readonly position: FuturesPosition;
+  readonly replayed: boolean;
 }
 
 export interface FuturesCloseRequest {
@@ -1301,6 +1336,82 @@ export interface FuturesCloseResponse {
   /** Credited to the free balance by this close. */
   readonly net: string;
   readonly liquidated: boolean;
+  /** Why the position was closed when this close finished it (a partial close: null). */
+  readonly closeReason: FuturesCloseReason | null;
   readonly available: string;
   readonly replayed: boolean;
 }
+
+// ------------------------------------------------------------------------------------------------
+// Compliance (KYC/AML readiness). Live trading is not available; these describe the readiness checks.
+// ------------------------------------------------------------------------------------------------
+
+export type ComplianceKycStatus = 'NOT_STARTED' | 'PENDING' | 'APPROVED' | 'REJECTED' | 'EXPIRED';
+export type ComplianceKycLevel = 'L1' | 'L2';
+export type ComplianceAction = 'live.link_account' | 'live.trade_spot' | 'live.trade_derivatives';
+/** Reasons a user may be shown. Anti-money-laundering reviews appear only as ACCOUNT_UNDER_REVIEW. */
+export type CompliancePublicReason =
+  | 'LIVE_TRADING_DISABLED'
+  | 'USER_NOT_FOUND'
+  | 'ACCOUNT_SUSPENDED'
+  | 'KYC_NOT_STARTED'
+  | 'KYC_PENDING'
+  | 'KYC_REJECTED'
+  | 'KYC_EXPIRED'
+  | 'KYC_LEVEL_INSUFFICIENT'
+  | 'AGE_NOT_VERIFIED'
+  | 'JURISDICTION_UNKNOWN'
+  | 'JURISDICTION_NOT_ALLOWED'
+  | 'JURISDICTION_DENIED'
+  | 'GEO_IP_DENIED'
+  | 'GEO_IP_LOOKUP_FAILED'
+  | 'MONITORING_NOT_CONFIGURED'
+  | 'CONSENT_MISSING'
+  | 'CONSENT_OUTDATED'
+  | 'ACCOUNT_UNDER_REVIEW';
+
+export interface ComplianceDocumentView {
+  readonly key: 'terms' | 'privacy' | 'risk_disclosure' | 'derivatives_risk';
+  readonly version: string;
+  readonly title: string;
+  /** false: the text has not been approved by a lawyer. */
+  readonly legalReviewed: boolean;
+  readonly accepted: boolean;
+  readonly acceptedAt: number | null;
+  /** An earlier version was accepted; accept the current one again. */
+  readonly outdated: boolean;
+}
+
+export interface ComplianceStatusView {
+  readonly liveEnabled: boolean;
+  readonly kyc: { readonly status: ComplianceKycStatus; readonly level: ComplianceKycLevel | null; readonly expiresAt: number | null; readonly providerAvailable: boolean };
+  readonly consents: readonly ComplianceDocumentView[];
+  readonly actions: Readonly<Record<ComplianceAction, { readonly allowed: true } | { readonly allowed: false; readonly reasons: readonly CompliancePublicReason[] }>>;
+}
+
+export interface ComplianceCaseView {
+  readonly id: string;
+  readonly userId: string;
+  readonly kind: 'SANCTIONS_REVIEW' | 'MONITORING_ALERT' | 'MANUAL_REVIEW';
+  readonly status: 'OPEN' | 'CLEARED' | 'CONFIRMED';
+  readonly reasonCodes: readonly string[];
+  readonly openedAt: number;
+  readonly decidedAt: number | null;
+  readonly decisionReasonCode: string | null;
+}
+
+/** `error.details.reason` values the compliance routes use. */
+export type ComplianceErrorReason =
+  | 'VERSION_MISMATCH'
+  | 'UNKNOWN_DOCUMENT'
+  | 'SELF_REVIEW'
+  | 'CASE_ALREADY_DECIDED'
+  | 'KYC_ALREADY_PENDING'
+  | 'KYC_ALREADY_APPROVED'
+  | 'KYC_PROVIDER_NOT_CONFIGURED'
+  | 'ILLEGAL_TRANSITION'
+  | 'STALE_TIMESTAMP'
+  | 'MALFORMED_PAYLOAD';
+
+/** The reason a staff member gives for a case decision: a code, never free text. */
+export type ComplianceDecisionReasonCode = 'FALSE_POSITIVE' | 'WITHIN_EXPECTED_ACTIVITY' | 'VERIFIED_BY_OTHER_MEANS' | 'CONFIRMED_SANCTIONS_MATCH' | 'SUSPICIOUS_ACTIVITY' | 'POLICY_VIOLATION' | 'OTHER';

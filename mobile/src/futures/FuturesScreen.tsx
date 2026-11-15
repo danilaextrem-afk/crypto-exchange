@@ -11,7 +11,7 @@ import { formatDateTime, formatDecimal, formatSigned, formatUsdt, signOf } from 
 import { useRemote } from '../trading/hooks';
 import { Banner, Card, Chip, KeyValue, Pill, SectionLabel, Segmented, Tabs, TextField } from '../ui/kit';
 import { readable, useLayout } from '../ui/layout';
-import { CLOSE_PERCENTS, LEVERAGE_PRESETS, RISK_LABEL, RISK_NOTE, SIDE_LABEL, STATUS_LABEL, closeSummary, futuresEnabled, mergePage, newRequestId, openFormIssue, parseLeverage, quantityForPercent, riskBarPercent, sanitizeAmount } from './futuresModel';
+import { CLOSE_PERCENTS, CLOSE_REASON_LABEL, LEVERAGE_PRESETS, RISK_LABEL, RISK_NOTE, SIDE_LABEL, STATUS_LABEL, closeSummary, futuresEnabled, levelEstimate, mergePage, newRequestId, openFormIssue, parseLeverage, protectionIssue, quantityForPercent, riskBarPercent, sanitizeAmount } from './futuresModel';
 
 /**
  * Симулятор фьючерсов (DEMO). Только виртуальные средства демо-счёта: маржа берётся из свободного
@@ -38,6 +38,8 @@ function OpenForm({ limits, pairs, available, onOpened }: { limits: FuturesLimit
   const [side, setSide] = useState<FuturesSide>('LONG');
   const [leverageText, setLeverageText] = useState('5');
   const [margin, setMargin] = useState('');
+  const [stopLoss, setStopLoss] = useState('');
+  const [takeProfit, setTakeProfit] = useState('');
   const [preview, setPreview] = useState<FuturesPreview | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -45,7 +47,9 @@ function OpenForm({ limits, pairs, available, onOpened }: { limits: FuturesLimit
   const key = useRef<string | null>(null);
   const leverage = parseLeverage(leverageText, limits.maxLeverage);
   const issue = openFormIssue({ margin, leverage, available, maxLeverage: limits.maxLeverage });
-  const ready = symbol !== '' && leverage !== null && margin !== '' && issue === null;
+  // Local sanity check (the entry price stands in for the close price, which the preview does not carry) against the last preview (entry side price and liquidation price); the server decides.
+  const levelIssue = protectionIssue({ side, stopLoss, takeProfit, mark: preview === null ? null : preview.entryPrice, liquidation: preview === null ? null : preview.liquidationPrice });
+  const ready = symbol !== '' && leverage !== null && margin !== '' && issue === null && levelIssue === null;
 
   // The preview is the server's own calculation of the same request (debounced).
   useEffect(() => {
@@ -58,7 +62,7 @@ function OpenForm({ limits, pairs, available, onOpened }: { limits: FuturesLimit
     let live = true;
     const timer = setTimeout(() => {
       api
-        .futuresPreview({ symbol, side, leverage, margin })
+        .futuresPreview({ symbol, side, leverage, margin, ...(stopLoss !== '' ? { stopLoss } : {}), ...(takeProfit !== '' ? { takeProfit } : {}) })
         .then((p) => {
           if (live) {
             setPreview(p);
@@ -76,7 +80,7 @@ function OpenForm({ limits, pairs, available, onOpened }: { limits: FuturesLimit
       live = false;
       clearTimeout(timer);
     };
-  }, [ready, symbol, side, leverage, margin]);
+  }, [ready, symbol, side, leverage, margin, stopLoss, takeProfit]);
 
   const submit = async () => {
     if (!ready || leverage === null || busy) return;
@@ -84,9 +88,11 @@ function OpenForm({ limits, pairs, available, onOpened }: { limits: FuturesLimit
     setError(null);
     key.current ??= newRequestId('open');
     try {
-      const out = await api.futuresOpen({ clientRequestId: key.current, symbol, side, leverage, margin });
+      const out = await api.futuresOpen({ clientRequestId: key.current, symbol, side, leverage, margin, ...(stopLoss !== '' ? { stopLoss } : {}), ...(takeProfit !== '' ? { takeProfit } : {}) });
       key.current = null;
       setMargin('');
+      setStopLoss('');
+      setTakeProfit('');
       setPreview(null);
       onOpened(`${SIDE_LABEL[out.position.side]} ${out.position.symbol} открыт: ${out.position.leverage}x, маржа ${formatUsdt(out.position.margin, 4)}.`);
     } catch (e) {
@@ -114,6 +120,15 @@ function OpenForm({ limits, pairs, available, onOpened }: { limits: FuturesLimit
       </View>
       <TextField label={`Плечо (1–${limits.maxLeverage})`} value={leverageText} onChangeText={(t) => setLeverageText(t.replace(/[^\dxх×]/gi, '').slice(0, 3))} keyboardType="number-pad" maxLength={3} error={leverage === null ? `Целое число от 1 до ${limits.maxLeverage}` : null} />
       <TextField label={`Маржа, ${limits.quoteAsset}`} value={margin} onChangeText={(t) => setMargin(sanitizeAmount(t, 2))} keyboardType="decimal-pad" placeholder="Например, 100" error={issue !== null && issue.field !== 'leverage' ? issue.message : null} hint="Сумма из свободных виртуальных средств; размер позиции = маржа × плечо" />
+      <View style={styles.row}>
+        <View style={styles.half}>
+          <TextField label="Стоп-лосс, цена" value={stopLoss} onChangeText={(t) => setStopLoss(sanitizeAmount(t, 8))} keyboardType="decimal-pad" placeholder="Необязательно" error={levelIssue?.field === 'stopLoss' ? levelIssue.message : null} />
+        </View>
+        <View style={styles.half}>
+          <TextField label="Тейк-профит, цена" value={takeProfit} onChangeText={(t) => setTakeProfit(sanitizeAmount(t, 8))} keyboardType="decimal-pad" placeholder="Необязательно" error={levelIssue?.field === 'takeProfit' ? levelIssue.message : null} />
+        </View>
+      </View>
+      <Text style={[typography.caption, styles.muted]}>Позиция закроется автоматически по цене закрытия, когда цена дойдёт до уровня. Стоп-лосс должен срабатывать раньше ликвидации.</Text>
       {preview !== null ? (
         <View style={styles.preview} accessibilityLiveRegion="polite">
           <KeyValue label="Цена входа" value={formatUsdt(preview.entryPrice)} />
@@ -122,6 +137,8 @@ function OpenForm({ limits, pairs, available, onOpened }: { limits: FuturesLimit
           <KeyValue label="Маржа" value={formatUsdt(preview.initialMargin, 4)} />
           <KeyValue label="Комиссия открытия" value={formatUsdt(preview.fee, 4)} />
           <KeyValue label="Цена ликвидации" value={formatUsdt(preview.liquidationPrice)} tone="negative" />
+          {preview.stopLossPnl !== null ? <KeyValue label="Результат на стоп-лоссе" value={`${formatSigned(preview.stopLossPnl, 4)} USDT`} tone={signOf(preview.stopLossPnl) < 0 ? 'negative' : 'default'} /> : null}
+          {preview.takeProfitPnl !== null ? <KeyValue label="Результат на тейк-профите" value={`${formatSigned(preview.takeProfitPnl, 4)} USDT`} tone={signOf(preview.takeProfitPnl) > 0 ? 'positive' : 'default'} /> : null}
           <KeyValue label="Нужно свободных средств" value={formatUsdt(preview.required, 4)} tone={preview.enoughFunds ? 'default' : 'negative'} />
           {!preview.enoughFunds ? <Text style={[typography.caption, { color: colors.negative }]}>Недостаточно свободных виртуальных средств.</Text> : null}
         </View>
@@ -137,7 +154,64 @@ function OpenForm({ limits, pairs, available, onOpened }: { limits: FuturesLimit
   );
 }
 
-function PositionCard({ position, pair, onClosed }: { position: FuturesPosition; pair: TradingPairView | undefined; onClosed: (message: string) => void }) {
+/** Stop loss / take profit of an open position: shown with the estimated result, editable, removable. Risk-reducing, so it works in «только закрытие» mode too. */
+function Protection({ position, onChanged }: { position: FuturesPosition; onChanged: (message: string) => void }) {
+  const [editing, setEditing] = useState(false);
+  const [stopLoss, setStopLoss] = useState(position.stopLoss ?? '');
+  const [takeProfit, setTakeProfit] = useState(position.takeProfit ?? '');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const key = useRef<{ id: string; sl: string; tp: string } | null>(null);
+  const issue = protectionIssue({ side: position.side, stopLoss, takeProfit, mark: position.markPrice, liquidation: position.liquidationPrice });
+  const unchanged = stopLoss === (position.stopLoss ?? '') && takeProfit === (position.takeProfit ?? '');
+  const save = async () => {
+    if (busy || issue !== null || unchanged) return;
+    setBusy(true);
+    setError(null);
+    if (key.current === null || key.current.sl !== stopLoss || key.current.tp !== takeProfit) key.current = { id: newRequestId('protect'), sl: stopLoss, tp: takeProfit };
+    try {
+      // Only what changed is sent: an empty field removes the level (null), an untouched one stays as it is.
+      await api.futuresProtect(position.positionId, {
+        clientRequestId: key.current.id,
+        ...(stopLoss !== (position.stopLoss ?? '') ? { stopLoss: stopLoss === '' ? null : stopLoss } : {}),
+        ...(takeProfit !== (position.takeProfit ?? '') ? { takeProfit: takeProfit === '' ? null : takeProfit } : {}),
+      });
+      key.current = null;
+      setEditing(false);
+      onChanged('Стоп-лосс и тейк-профит обновлены.');
+    } catch (e) {
+      if (!(e instanceof ApiError) || !e.isOffline) key.current = null;
+      setError(describeError(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const slLine = levelEstimate('Результат на стоп-лоссе', position.stopLossPnl);
+  const tpLine = levelEstimate('Результат на тейк-профите', position.takeProfitPnl);
+  return (
+    <View style={styles.preview}>
+      <KeyValue label="Стоп-лосс" value={position.stopLoss === null ? 'не задан' : formatUsdt(position.stopLoss)} tone={position.stopLoss === null ? 'muted' : 'default'} />
+      {slLine !== null ? <Text style={[typography.caption, { color: tone(position.stopLossPnl) }]}>{slLine}</Text> : null}
+      <KeyValue label="Тейк-профит" value={position.takeProfit === null ? 'не задан' : formatUsdt(position.takeProfit)} tone={position.takeProfit === null ? 'muted' : 'default'} />
+      {tpLine !== null ? <Text style={[typography.caption, { color: tone(position.takeProfitPnl) }]}>{tpLine}</Text> : null}
+      {editing ? (
+        <View style={styles.gap}>
+          <TextField label="Стоп-лосс, цена" value={stopLoss} onChangeText={(t) => setStopLoss(sanitizeAmount(t, 8))} keyboardType="decimal-pad" placeholder="Пусто — снять" error={issue?.field === 'stopLoss' ? issue.message : null} />
+          <TextField label="Тейк-профит, цена" value={takeProfit} onChangeText={(t) => setTakeProfit(sanitizeAmount(t, 8))} keyboardType="decimal-pad" placeholder="Пусто — снять" error={issue?.field === 'takeProfit' ? issue.message : null} />
+          {error !== null ? <Banner tone="error" title="Уровни не сохранены" message={error} /> : null}
+          <View style={styles.row}>
+            <Button label="Сохранить" onPress={() => void save()} loading={busy} disabled={issue !== null || unchanged} />
+            <Button label="Отмена" variant="secondary" onPress={() => { setEditing(false); setStopLoss(position.stopLoss ?? ''); setTakeProfit(position.takeProfit ?? ''); setError(null); }} />
+          </View>
+        </View>
+      ) : (
+        <Button label={position.stopLoss === null && position.takeProfit === null ? 'Задать стоп-лосс / тейк-профит' : 'Изменить стоп-лосс / тейк-профит'} variant="secondary" onPress={() => setEditing(true)} />
+      )}
+    </View>
+  );
+}
+
+function PositionCard({ position, pair, onClosed, onChanged }: { position: FuturesPosition; pair: TradingPairView | undefined; onClosed: (message: string) => void; onChanged: (message: string) => void }) {
   const [percent, setPercent] = useState(100);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -185,6 +259,7 @@ function PositionCard({ position, pair, onClosed }: { position: FuturesPosition;
       <KeyValue label="Цена ликвидации" value={formatUsdt(position.liquidationPrice)} tone="negative" />
       <KeyValue label="Маржа" value={formatUsdt(position.margin, 4)} />
       <KeyValue label="Комиссии" value={formatUsdt(position.fees, 4)} />
+      <Protection position={position} onChanged={onChanged} />
       <View style={styles.row} accessibilityRole="radiogroup" accessibilityLabel="Доля закрытия">
         {CLOSE_PERCENTS.map((p) => (
           <Chip key={p} label={`${p}%`} selected={percent === p} onPress={() => setPercent(p)} accessibilityLabel={`Закрыть ${p} процентов${percent === p ? ', выбрано' : ''}`} />
@@ -206,7 +281,7 @@ function HistoryCard({ position }: { position: FuturesPosition }) {
           <Pill label={SIDE_LABEL[position.side]} tone={position.side === 'LONG' ? 'positive' : 'negative'} />
           <Text style={[typography.bodyStrong, styles.text]}>{base}/USDT · {position.leverage}x</Text>
         </View>
-        <Pill label={STATUS_LABEL[position.status]} tone={position.status === 'LIQUIDATED' ? 'negative' : 'neutral'} />
+        <Pill label={position.closeReason === 'STOP_LOSS' ? 'Стоп-лосс' : position.closeReason === 'TAKE_PROFIT' ? 'Тейк-профит' : STATUS_LABEL[position.status]} tone={position.status === 'LIQUIDATED' || position.closeReason === 'STOP_LOSS' ? 'negative' : position.closeReason === 'TAKE_PROFIT' ? 'positive' : 'neutral'} />
       </View>
       <View style={styles.rowBetween}>
         <Text style={[typography.caption, styles.muted]}>Реализованный результат</Text>
@@ -217,8 +292,15 @@ function HistoryCard({ position }: { position: FuturesPosition }) {
       </Text>
       <Text style={[typography.caption, styles.muted]}>
         {formatDateTime(position.openedAt)} → {formatDateTime(position.closedAt)}
-        {position.closeReason === 'LIQUIDATION' ? ' · ликвидация' : ''}
+        {position.closeReason === null ? '' : ` · ${CLOSE_REASON_LABEL[position.closeReason]}`}
       </Text>
+      {position.stopLoss !== null || position.takeProfit !== null ? (
+        <Text style={[typography.caption, styles.muted]}>
+          {position.stopLoss !== null ? `Стоп-лосс ${formatUsdt(position.stopLoss)}` : ''}
+          {position.stopLoss !== null && position.takeProfit !== null ? ' · ' : ''}
+          {position.takeProfit !== null ? `Тейк-профит ${formatUsdt(position.takeProfit)}` : ''}
+        </Text>
+      ) : null}
     </Card>
   );
 }
@@ -312,7 +394,7 @@ export function FuturesScreen() {
       ) : list.length === 0 ? (
         <EmptyState title="Открытых позиций нет" message="Откройте демо-позицию: маржа возьмётся из виртуальных средств и вернётся при закрытии." />
       ) : (
-        list.map((p) => <PositionCard key={p.positionId} position={p} pair={pairs.find((x) => x.symbol === p.symbol)} onClosed={(m) => { setNotice(m); refreshAll(); }} />)
+        list.map((p) => <PositionCard key={p.positionId} position={p} pair={pairs.find((x) => x.symbol === p.symbol)} onClosed={(m) => { setNotice(m); refreshAll(); }} onChanged={(m) => { setNotice(m); void positions.reload(); }} />)
       )}
     </View>
   );
@@ -350,6 +432,7 @@ const styles = StyleSheet.create({
   colForm: { flex: 5, minWidth: 0 },
   colList: { flex: 7, minWidth: 0, gap: spacing.md },
   gap: { gap: spacing.md },
+  half: { flex: 1, minWidth: 140 },
   gapSm: { gap: spacing.xs },
   row: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, flexWrap: 'wrap' },
   rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm, flexWrap: 'wrap' },

@@ -1,7 +1,7 @@
 import { Decimal } from '../common/decimal.ts';
 import { AppError, ErrorCodes } from '../common/errors.ts';
 import { badRequest } from '../common/validate.ts';
-import type { CloseInput, OpenInput } from './futures-service.ts';
+import type { CloseInput, OpenInput, ProtectInput } from './futures-service.ts';
 import { FUTURES_SIDES, MAX_LEVERAGE, MIN_LEVERAGE, isValidLeverage } from './futures-math.ts';
 import type { FuturesSide } from './futures-math.ts';
 
@@ -13,6 +13,18 @@ function decimal(value: unknown, field: string, code: typeof ErrorCodes.INVALID_
   const parsed = typeof value === 'string' ? Decimal.tryParse(value) : null;
   if (parsed === null) throw new AppError(code, `${field} must be a plain decimal string, e.g. "100.5"`, 400, { field });
   return parsed;
+}
+
+/** A protective price: a plain decimal string; the service checks side, tick grid and the liquidation price. */
+function price(value: unknown, field: 'stopLoss' | 'takeProfit'): Decimal {
+  const code = field === 'stopLoss' ? ErrorCodes.INVALID_STOP_LOSS : ErrorCodes.INVALID_TAKE_PROFIT;
+  const parsed = typeof value === 'string' && value.length <= 40 ? Decimal.tryParse(value) : null;
+  if (parsed === null || !parsed.isPositive()) throw new AppError(code, `${field} must be a positive plain decimal string, e.g. "95000.5"`, 400, { field });
+  return parsed;
+}
+
+function optionalPrice(value: unknown, field: 'stopLoss' | 'takeProfit'): Decimal | null {
+  return value === undefined || value === null || value === '' ? null : price(value, field);
 }
 
 function side(value: unknown): FuturesSide {
@@ -46,8 +58,16 @@ function key(value: unknown): string {
 }
 
 export function parseFuturesOpen(body: unknown): OpenInput {
-  const r = object(body, ['clientRequestId', 'symbol', 'side', 'leverage', 'margin']);
-  return { clientRequestId: key(r.clientRequestId), symbol: symbolOf(r.symbol), side: side(r.side), leverage: leverageOf(r.leverage), margin: decimal(r.margin, 'margin') };
+  const r = object(body, ['clientRequestId', 'symbol', 'side', 'leverage', 'margin', 'stopLoss', 'takeProfit']);
+  return {
+    clientRequestId: key(r.clientRequestId),
+    symbol: symbolOf(r.symbol),
+    side: side(r.side),
+    leverage: leverageOf(r.leverage),
+    margin: decimal(r.margin, 'margin'),
+    stopLoss: optionalPrice(r.stopLoss, 'stopLoss'),
+    takeProfit: optionalPrice(r.takeProfit, 'takeProfit'),
+  };
 }
 
 export function parseFuturesClose(body: unknown, positionId: string): CloseInput {
@@ -55,7 +75,23 @@ export function parseFuturesClose(body: unknown, positionId: string): CloseInput
   return { clientRequestId: key(r.clientRequestId), positionId, quantity: r.quantity === undefined || r.quantity === null ? null : decimal(r.quantity, 'quantity', ErrorCodes.INVALID_QUANTITY) };
 }
 
-export function parseFuturesPreview(url: URL): { symbol: string | null; side: FuturesSide; leverage: number; margin: Decimal } {
+/** null = remove, undefined (key absent) = keep as it is. At least one of the two must be present. */
+export function parseFuturesProtect(body: unknown, positionId: string): ProtectInput {
+  const r = object(body, ['clientRequestId', 'stopLoss', 'takeProfit']);
+  const clientRequestId = key(r.clientRequestId);
+  if (r.stopLoss === undefined && r.takeProfit === undefined) throw badRequest('Provide stopLoss and/or takeProfit (null removes it)');
+  const pick = (value: unknown, field: 'stopLoss' | 'takeProfit'): Decimal | null | undefined => (value === undefined ? undefined : value === null ? null : price(value, field));
+  return { clientRequestId, positionId, stopLoss: pick(r.stopLoss, 'stopLoss'), takeProfit: pick(r.takeProfit, 'takeProfit') };
+}
+
+export function parseFuturesPreview(url: URL): { symbol: string | null; side: FuturesSide; leverage: number; margin: Decimal; stopLoss: Decimal | null; takeProfit: Decimal | null } {
   const q = url.searchParams;
-  return { symbol: symbolOf(q.get('symbol') ?? undefined), side: side(q.get('side')), leverage: leverageOf(q.get('leverage')), margin: decimal(q.get('margin'), 'margin') };
+  return {
+    symbol: symbolOf(q.get('symbol') ?? undefined),
+    side: side(q.get('side')),
+    leverage: leverageOf(q.get('leverage')),
+    margin: decimal(q.get('margin'), 'margin'),
+    stopLoss: optionalPrice(q.get('stopLoss') ?? undefined, 'stopLoss'),
+    takeProfit: optionalPrice(q.get('takeProfit') ?? undefined, 'takeProfit'),
+  };
 }

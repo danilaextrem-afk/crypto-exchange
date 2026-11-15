@@ -440,7 +440,7 @@ export class LiveOrderService {
       try {
         await this.resync(link, opened.creds);
         onLinkResynced?.(link.id);
-        for (const order of this.store.db.all<OrderRow>("SELECT * FROM live_orders WHERE link_id = ? AND state = 'FILLED' AND updated_at >= ?", link.id, this.o.clock.now() - SEVEN_DAYS)) {
+        for (const order of this.store.db.all<OrderRow>("SELECT * FROM live_orders WHERE link_id = ? AND state = 'FILLED' AND updated_at >= ? ORDER BY updated_at DESC LIMIT 500", link.id, this.o.clock.now() - SEVEN_DAYS)) {
           const sum = this.store.filledQty(order.id);
           if (!sum.eq(Decimal.parse(order.cum_exec_qty))) this.flag('FILL_SUM_MISMATCH', order.user_id, order.id, sum.toString(), order.cum_exec_qty);
         }

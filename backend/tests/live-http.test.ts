@@ -70,8 +70,10 @@ describe('LIVE with the default configuration: closed, nothing sent', () => {
       const res = await req(stack, method, path, user, body);
       assert.equal(res.status, 403, `${method} ${path}: ${JSON.stringify(res.body)}`);
       assert.equal(res.body.error.code, 'LIVE_TRADING_CLOSED', `${method} ${path}`);
+      const denied = (res.body.error.details.reasons as Array<{ code: string; compliance?: string[] }>).find((r) => r.code === 'COMPLIANCE_DENIED');
+      assert.ok(denied?.compliance?.includes('LIVE_TRADING_DISABLED'), 'the default compliance wiring denies');
       const codes = (res.body.error.details.reasons as Array<{ code: string }>).map((r) => r.code);
-      for (const expected of ['LIVE_ENV_DISABLED', 'GATES_FILE_MISSING', 'FLAG_LIVE_TRADING_OFF', 'COMPLIANCE_DENIED', 'JURISDICTION_NOT_ALLOWED']) assert.ok(codes.includes(expected), `${path}: ${expected}`);
+      for (const expected of ['LIVE_ENV_DISABLED', 'GATES_FILE_MISSING', 'FLAG_LIVE_TRADING_OFF', 'STRONG_AUTH_REQUIRED', 'COMPLIANCE_DENIED']) assert.ok(codes.includes(expected), `${path}: ${expected}`);
     }
     // The background pass ran too (app.start): still nothing.
     await stack.app.live.tick();
@@ -146,9 +148,9 @@ describe('LIVE with every gate open (test configuration, mock venue)', () => {
     mock.addKey({ apiKey: 'EARNKEY123456789', apiSecret: 'EARNSECRET12345678901', permissions: { Spot: ['SpotTrade'], Earn: ['Earn'] } });
     stack = await startStack(
       await bybit.start(),
-      { ADMIN_EMAILS: 'gate.admin@example.com', LIVE_TRADING_ENABLED: 'true', LIVE_BYBIT_REST_URL: mock.url, LIVE_BYBIT_WS_URL: mock.wsUrl, LIVE_GATES_FILE: GATES_PATH, LIVE_ALLOWED_JURISDICTIONS: 'DE', LIVE_ALLOWED_SYMBOLS: 'BTCUSDT' },
+      { ADMIN_EMAILS: 'gate.admin@example.com', LIVE_TRADING_ENABLED: 'true', LIVE_BYBIT_REST_URL: mock.url, LIVE_BYBIT_WS_URL: mock.wsUrl, LIVE_GATES_FILE: GATES_PATH, LIVE_ALLOWED_SYMBOLS: 'BTCUSDT' },
       createLogger({ level: 'debug', sink: (line) => logs.push(line) }),
-      { live: { readFile: (p) => (p === GATES_PATH ? gatesDoc() : null), compliance: { check: () => ({ allowed: compliance.allowed, reason: 'test', jurisdiction: 'DE' }) }, venueTimeoutMs: 1_000, streamTiming: { reconnect: { baseMs: 50, maxMs: 200 } } } },
+      { live: { readFile: (p) => (p === GATES_PATH ? gatesDoc() : null), compliance: { evaluate: (_u: string, action: 'live.link_account' | 'live.trade_spot' | 'live.trade_derivatives') => (compliance.allowed ? { allowed: true as const, action, evaluatedAt: Date.now() } : { allowed: false as const, action, evaluatedAt: Date.now(), reasons: ['KYC_NOT_STARTED' as const, 'SANCTIONS_MATCH' as const] }) }, venueTimeoutMs: 1_000, streamTiming: { reconnect: { baseMs: 50, maxMs: 200 } } } },
     );
     await waitLive(stack);
     const admin = await register(stack, { email: 'gate.admin@example.com' });
@@ -238,7 +240,9 @@ describe('LIVE with every gate open (test configuration, mock venue)', () => {
     try {
       const res = await call('GET', '/v1/live/orders', alice);
       assert.equal(res.status, 403);
-      assert.ok(res.body.error.details.reasons.some((r: { code: string }) => r.code === 'COMPLIANCE_DENIED'));
+      const denied = res.body.error.details.reasons.find((r: { code: string }) => r.code === 'COMPLIANCE_DENIED');
+      // The compliance layer's public reasons pass through; AML reasons collapse (no tipping off).
+      assert.deepEqual(denied.compliance, ['KYC_NOT_STARTED', 'ACCOUNT_UNDER_REVIEW']);
     } finally {
       compliance.allowed = true;
     }

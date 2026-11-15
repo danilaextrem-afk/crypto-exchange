@@ -1,4 +1,4 @@
-import type { ReportReason, ReportTarget } from './types';
+import type { ReactionKind, ReactionSummary, ReportReason, ReportTarget } from './types';
 
 /** Pure helpers of the community screens (no React, no network): tested in __tests__. */
 
@@ -12,6 +12,28 @@ export const REPORT_REASON_LABEL: Record<ReportReason, string> = {
 };
 export const REPORT_REASONS = Object.keys(REPORT_REASON_LABEL) as ReportReason[];
 export const TARGET_LABEL: Record<ReportTarget, string> = { post: 'Публикация', comment: 'Комментарий', profile: 'Профиль' };
+
+/** The fixed reaction set (same as the server): no hype reactions. */
+export const REACTION_META: ReadonlyArray<{ kind: ReactionKind; label: string; noun: string }> = [
+  { kind: 'like', label: 'Нравится', noun: 'Нравится' },
+  { kind: 'useful', label: 'Полезно', noun: 'Полезно' },
+  { kind: 'question', label: 'Вопрос', noun: 'Вопрос' },
+];
+
+/** Optimistic change of a summary: setting the state the summary already has changes nothing (like the server). */
+export function applyReaction(summary: ReactionSummary, kind: ReactionKind, active: boolean): ReactionSummary {
+  const has = summary.mine.includes(kind);
+  if (has === active) return summary;
+  return {
+    counts: { ...summary.counts, [kind]: Math.max(0, summary.counts[kind] + (active ? 1 : -1)) },
+    mine: active ? REACTION_META.map((m) => m.kind).filter((k) => k === kind || summary.mine.includes(k)) : summary.mine.filter((k) => k !== kind),
+  };
+}
+
+/** Screen-reader label: «Полезно, 3, выбрано». */
+export function reactionA11y(label: string, count: number, selected: boolean): string {
+  return `${label}, ${count}${selected ? ', выбрано' : ''}`;
+}
 
 export const MUTE_CHOICES: ReadonlyArray<{ hours: '1' | '6' | '24' | '72' | '168' | '720'; label: string }> = [
   { hours: '1', label: '1 час' },

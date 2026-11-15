@@ -17,11 +17,13 @@ import type { Logger } from '../common/logger.ts';
 import type { DemoConfig } from '../config/config.ts';
 import type {
   DemoLedgerKind,
+  FuturesCloseReason,
   FuturesCloseResponse,
   FuturesLimits,
   FuturesOpenResponse,
   FuturesPosition,
   FuturesPreview,
+  FuturesProtectResponse,
   Page,
 } from '../contracts/api-types.ts';
 import type { Database } from '../db/database.ts';
@@ -33,17 +35,23 @@ import {
   MIN_LEVERAGE,
   feeOf,
   isLiquidated,
+  isStopLossHit,
+  isTakeProfitHit,
   liquidationPrice,
   maintenanceMargin,
   marginRatioPercent,
   marginShare,
+  marginSharePercent,
   pnlOf,
   riskLevel,
   settleClose,
   sizeFromMargin,
+  stopLossValid,
+  takeProfitValid,
 } from './futures-math.ts';
 import type { FuturesSide } from './futures-math.ts';
 
+/** The default for FUTURES_MAX_OPEN_POSITIONS (the configured value is `DemoConfig.futuresMaxOpenPositions`). */
 export const MAX_OPEN_POSITIONS = 20;
 const WAKE_MARGIN = 1e-9;
 const D = (text: string): Decimal => Decimal.parse(text);
@@ -66,7 +74,9 @@ interface Row {
   realized_pnl: string;
   fees: string;
   close_price: string | null;
-  close_reason: 'USER' | 'LIQUIDATION' | null;
+  close_reason: FuturesCloseReason | null;
+  stop_loss: string | null;
+  take_profit: string | null;
   opened_at: number;
   closed_at: number | null;
 }
@@ -77,6 +87,17 @@ export interface OpenInput {
   readonly side: FuturesSide;
   readonly leverage: number;
   readonly margin: Decimal;
+  /** Optional protective prices; null / undefined = not set. */
+  readonly stopLoss?: Decimal | null;
+  readonly takeProfit?: Decimal | null;
+}
+
+export interface ProtectInput {
+  readonly clientRequestId: string;
+  readonly positionId: string;
+  /** undefined = keep as it is, null = remove, a price = set / change. */
+  readonly stopLoss?: Decimal | null;
+  readonly takeProfit?: Decimal | null;
 }
 
 export interface CloseInput {
@@ -100,12 +121,32 @@ interface Options {
   readonly priceGuard?: (symbol: string) => string | null;
   /** Called after a position was liquidated (the transaction has committed); must not throw into the caller. */
   readonly onLiquidated?: (userId: string, position: FuturesPosition) => void;
+  /** Called after a stop loss / take profit closed a position (the transaction has committed); must not throw into the caller. */
+  readonly onTriggered?: (userId: string, position: FuturesPosition, reason: 'STOP_LOSS' | 'TAKE_PROFIT') => void;
 }
 
 /** Idempotency rows older than this are removed (a client retries within minutes, never after days). */
 export const REQUEST_TTL_MS = 2 * 86_400_000;
 
 type Live = { quote: InternalQuote };
+
+/** The price a position of this side closes at now: LONG at the bid, SHORT at the ask. */
+function closeSide(live: Live, side: FuturesSide): Decimal {
+  return side === 'LONG' ? live.quote.bid : live.quote.ask;
+}
+
+/** The REAL twin of a protective price for the wake-up index (the decision itself is exact decimal). */
+function wake(price: Decimal | null | undefined): number | null {
+  return price === null || price === undefined ? null : Number(price.toString());
+}
+
+/** What the price does to this position now. Order when several conditions cross on one tick: LIQUIDATION, STOP_LOSS, TAKE_PROFIT. */
+function triggerOf(row: Row, price: Decimal): 'LIQUIDATION' | 'STOP_LOSS' | 'TAKE_PROFIT' | null {
+  if (isLiquidated(row.side, price, D(row.liq_price))) return 'LIQUIDATION';
+  if (row.stop_loss !== null && isStopLossHit(row.side, price, D(row.stop_loss))) return 'STOP_LOSS';
+  if (row.take_profit !== null && isTakeProfitHit(row.side, price, D(row.take_profit))) return 'TAKE_PROFIT';
+  return null;
+}
 
 export class FuturesService {
   private readonly o: Options;
@@ -125,7 +166,9 @@ export class FuturesService {
       feePercent: config.feePercent.toString(),
       minNotional: config.minNotional.toString(),
       maxNotional: config.maxNotional.toString(),
-      maxOpenPositions: MAX_OPEN_POSITIONS,
+      maxOpenPositions: config.futuresMaxOpenPositions,
+      maxMarginSharePercent: config.futuresMaxMarginSharePercent.toString(),
+      maxLeverageByPair: { ...config.futuresMaxLeverageByPair },
       quoteAsset,
     };
   }
@@ -161,11 +204,16 @@ export class FuturesService {
     return this.o.db.run('DELETE FROM futures_requests WHERE created_at < ?', now - REQUEST_TTL_MS).changes;
   }
 
-  preview(userId: string, input: { symbol: string | null; side: FuturesSide; leverage: number; margin: Decimal }): FuturesPreview {
+  preview(userId: string, input: { symbol: string | null; side: FuturesSide; leverage: number; margin: Decimal; stopLoss?: Decimal | null; takeProfit?: Decimal | null }): FuturesPreview {
     this.o.ledger.ensureAccount(userId);
     const pair = this.pair(input.symbol);
     const live = this.live(pair);
     const plan = this.plan(pair, live, input.side, input.leverage, input.margin);
+    const stopLoss = input.stopLoss ?? null;
+    const takeProfit = input.takeProfit ?? null;
+    this.validateProtection(pair, input.side, plan.liq, closeSide(live, input.side), stopLoss, takeProfit);
+    const resultAt = (price: Decimal | null): string | null =>
+      price === null ? null : this.estimate({ side: input.side, entry: plan.entry, quantity: plan.quantity, margin: plan.initialMargin }, price);
     const available = this.free(userId);
     const required = plan.initialMargin.add(plan.fee);
     return {
@@ -182,12 +230,16 @@ export class FuturesService {
       required: required.toString(),
       available: available.toString(),
       enoughFunds: available.gte(required),
+      stopLoss: stopLoss === null ? null : stopLoss.toString(),
+      takeProfit: takeProfit === null ? null : takeProfit.toString(),
+      stopLossPnl: resultAt(stopLoss),
+      takeProfitPnl: resultAt(takeProfit),
     };
   }
 
   /** Open positions, newest first, priced with the live quote (null mark price while the data is not live). */
   openPositions(userId: string): FuturesPosition[] {
-    this.checkLiquidations();
+    this.checkTriggers();
     const rows = this.o.db.all<Row>("SELECT * FROM futures_positions WHERE user_id = ? AND status = 'OPEN' ORDER BY seq DESC", userId);
     return rows.map((r) => this.view(r));
   }
@@ -216,7 +268,9 @@ export class FuturesService {
     this.o.ledger.ensureAccount(userId);
     const pair = this.pair(input.symbol);
     const symbol = pair.config.symbol;
-    const fingerprint = `open|${symbol}|${input.side}|${input.leverage}|${input.margin.toString()}`;
+    const stopLoss = input.stopLoss ?? null;
+    const takeProfit = input.takeProfit ?? null;
+    const fingerprint = `open|${symbol}|${input.side}|${input.leverage}|${input.margin.toString()}|${stopLoss?.toString() ?? '-'}|${takeProfit?.toString() ?? '-'}`;
     return db.transaction(() => {
       const replay = this.replay<FuturesOpenResponse>(userId, input.clientRequestId, fingerprint);
       if (replay !== null) return { ...replay, replayed: true };
@@ -224,25 +278,34 @@ export class FuturesService {
       const live = this.live(pair);
       const { quoteAsset } = this.o;
       const plan = this.plan(pair, live, input.side, input.leverage, input.margin);
+      this.validateProtection(pair, input.side, plan.liq, closeSide(live, input.side), stopLoss, takeProfit);
       const free = this.free(userId);
       const required = plan.initialMargin.add(plan.fee);
       if (free.lt(required)) {
         throw new AppError(ErrorCodes.INSUFFICIENT_FUNDS, 'Недостаточно свободных виртуальных средств для маржи и комиссии', 409, { required: required.toString(), available: free.toString() });
       }
       const openCount = db.get<{ n: number }>("SELECT COUNT(*) AS n FROM futures_positions WHERE user_id = ? AND status = 'OPEN'", userId)?.n ?? 0;
-      if (openCount >= MAX_OPEN_POSITIONS) {
-        throw new AppError(ErrorCodes.LIMIT_REACHED, `Не больше ${MAX_OPEN_POSITIONS} открытых позиций`, 409, { limit: MAX_OPEN_POSITIONS });
+      const maxOpen = this.o.config.futuresMaxOpenPositions;
+      if (openCount >= maxOpen) {
+        throw new AppError(ErrorCodes.LIMIT_REACHED, `Не больше ${maxOpen} открытых позиций`, 409, { limit: maxOpen });
+      }
+      const heldMargin = db.all<{ margin: string }>("SELECT margin FROM futures_positions WHERE user_id = ? AND status = 'OPEN'", userId).reduce((sum, r) => sum.add(D(r.margin)), Decimal.ZERO);
+      const share = marginSharePercent(heldMargin.add(plan.initialMargin), free.add(heldMargin));
+      const maxShare = this.o.config.futuresMaxMarginSharePercent;
+      if (share.gt(maxShare)) {
+        throw new AppError(ErrorCodes.MARGIN_SHARE_LIMIT_EXCEEDED, `Вся маржа не может превышать ${maxShare.toString()}% демо-капитала`, 409, { maxSharePercent: maxShare.toString(), sharePercent: share.toString() });
       }
 
       const now = clock.now();
       const positionId = `fut_pos_${this.newId()}`;
       db.run(
         `INSERT INTO futures_positions (position_id, user_id, symbol, quote_asset, side, leverage, status, quantity, initial_quantity, entry_price, margin, initial_margin,
-           liq_price, liq_wake, realized_pnl, fees, opened_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, ?, ?, ?, '0', ?, ?, ?)`,
+           liq_price, liq_wake, realized_pnl, fees, opened_at, updated_at, stop_loss, take_profit, stop_wake, take_wake)
+         VALUES (?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, ?, ?, ?, '0', ?, ?, ?, ?, ?, ?, ?)`,
         positionId, userId, symbol, quoteAsset, input.side, input.leverage,
         plan.quantity.toString(), plan.quantity.toString(), plan.entry.toString(), plan.initialMargin.toString(), plan.initialMargin.toString(),
         plan.liq.toString(), Number(plan.liq.toString()), plan.fee.toString(), now, now,
+        stopLoss?.toString() ?? null, takeProfit?.toString() ?? null, wake(stopLoss), wake(takeProfit),
       );
       let balance = free;
       balance = this.post(userId, 'FUTURES_MARGIN', plan.initialMargin.neg(), balance, positionId, now);
@@ -283,7 +346,7 @@ export class FuturesService {
       // While the liquidity guard distrusts the price, a close is an ordinary (loss-capped) close, never a liquidation.
       const liquidated = this.o.priceGuard?.(found.symbol) == null && isLiquidated(found.side, closePrice, D(found.liq_price));
       if (liquidated) part = total; // a price beyond the liquidation price never gets a normal close
-      const response = this.settle(found, part, closePrice, liquidated, now);
+      const response = this.settle(found, part, closePrice, liquidated ? 'LIQUIDATION' : 'USER', now);
       this.remember(userId, input.clientRequestId, fingerprint, response, now);
       return response;
     });
@@ -291,52 +354,111 @@ export class FuturesService {
     return result;
   }
 
-  // ------------------------------------------------------------------ liquidation
+  // ------------------------------------------------------------------ stop loss / take profit
 
   /**
-   * Closes every open position whose liquidation price the live quote has reached (index
-   * futures_positions_wake finds the candidates, the decision is exact decimal). Pairs without live
-   * data are skipped. One transaction per position that re-reads the row. Returns how many were liquidated.
+   * Sets, changes or removes the stop loss / take profit of an OPEN position (risk-reducing: allowed while the `futures`
+   * flag is off). A field left undefined is kept, null removes it. A new price is validated against the current mark price
+   * and the liquidation price, so a stop that would fire at once, or never, is refused. Removing needs no live price.
    */
-  checkLiquidations(): number {
+  protect(userId: string, input: ProtectInput): FuturesProtectResponse {
+    const { db, clock } = this.o;
+    this.o.ledger.ensureAccount(userId);
+    const part = (v: Decimal | null | undefined): string => (v === undefined ? 'KEEP' : v === null ? 'REMOVE' : v.toString());
+    const fingerprint = `protect|${input.positionId}|${part(input.stopLoss)}|${part(input.takeProfit)}`;
+    return db.transaction(() => {
+      const replay = this.replay<FuturesProtectResponse>(userId, input.clientRequestId, fingerprint);
+      if (replay !== null) return { ...replay, replayed: true };
+      const found = db.get<Row>('SELECT * FROM futures_positions WHERE user_id = ? AND position_id = ?', userId, input.positionId);
+      if (found === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Позиция не найдена', 404);
+      if (found.status !== 'OPEN') throw new AppError(ErrorCodes.INVALID_REQUEST, 'Позиция уже закрыта', 409);
+      const stopLoss = input.stopLoss === undefined ? (found.stop_loss === null ? null : D(found.stop_loss)) : input.stopLoss;
+      const takeProfit = input.takeProfit === undefined ? (found.take_profit === null ? null : D(found.take_profit)) : input.takeProfit;
+      const newSl = input.stopLoss ?? null;
+      const newTp = input.takeProfit ?? null;
+      if (newSl !== null || newTp !== null) {
+        const pair = this.pair(found.symbol);
+        const live = this.live(pair);
+        this.validateProtection(pair, found.side, D(found.liq_price), closeSide(live, found.side), newSl, newTp);
+      }
+      const now = clock.now();
+      db.run('UPDATE futures_positions SET stop_loss = ?, take_profit = ?, stop_wake = ?, take_wake = ?, updated_at = ? WHERE position_id = ?',
+        stopLoss?.toString() ?? null, takeProfit?.toString() ?? null, wake(stopLoss), wake(takeProfit), now, found.position_id);
+      const response: FuturesProtectResponse = { position: this.view(this.row(userId, found.position_id)), replayed: false };
+      this.remember(userId, input.clientRequestId, fingerprint, response, now);
+      return response;
+    });
+  }
+
+  // ------------------------------------------------------------------ liquidation, stop loss, take profit
+
+  /**
+   * One price-driven check for all three conditions. Per pair with a live, trusted quote, three wake indexes
+   * (liquidation, stop loss, take profit) find the candidates; the decision is exact decimal and runs in its own
+   * transaction that re-reads the row. If several conditions cross on one tick the order is fixed:
+   * LIQUIDATION first, then STOP_LOSS, then TAKE_PROFIT (one close per position). The position closes at the tick's
+   * mark price (bid for LONG, ask for SHORT) through the normal close path (`settle`). Pairs without live data are
+   * skipped (never a stale quote) and so are pairs the liquidity guard distrusts: the check repeats on the next tick.
+   */
+  checkTriggers(): { liquidated: number; stopLoss: number; takeProfit: number } {
     const { db, pairs, clock, logger } = this.o;
-    let count = 0;
+    const counts = { liquidated: 0, stopLoss: 0, takeProfit: 0 };
     for (const symbol of pairs.symbols()) {
       const pair = pairs.get(symbol);
       if (pair === undefined) continue;
       const context = pair.getExecutionContext();
       if (!context.ok) continue;
-      // The liquidity guard distrusts this price (it would refuse new opens): do not liquidate on it, look again next tick.
+      // The liquidity guard distrusts this price (it would refuse new opens): do not close on it, look again next tick.
       if (this.o.priceGuard?.(symbol) != null) continue;
       const bid = Number(context.quote.bid.toString());
       const ask = Number(context.quote.ask.toString());
+      const lo = 1 - WAKE_MARGIN;
+      const hi = 1 + WAKE_MARGIN;
       const candidates = db.all<{ position_id: string; user_id: string }>(
         `SELECT position_id, user_id FROM futures_positions INDEXED BY futures_positions_wake WHERE status = 'OPEN' AND symbol = ? AND side = 'LONG' AND liq_wake >= ?
-         UNION ALL
-         SELECT position_id, user_id FROM futures_positions INDEXED BY futures_positions_wake WHERE status = 'OPEN' AND symbol = ? AND side = 'SHORT' AND liq_wake <= ?`,
-        symbol, bid * (1 - WAKE_MARGIN), symbol, ask * (1 + WAKE_MARGIN),
+         UNION
+         SELECT position_id, user_id FROM futures_positions INDEXED BY futures_positions_wake WHERE status = 'OPEN' AND symbol = ? AND side = 'SHORT' AND liq_wake <= ?
+         UNION
+         SELECT position_id, user_id FROM futures_positions INDEXED BY futures_positions_stop WHERE status = 'OPEN' AND symbol = ? AND side = 'LONG' AND stop_wake IS NOT NULL AND stop_wake >= ?
+         UNION
+         SELECT position_id, user_id FROM futures_positions INDEXED BY futures_positions_stop WHERE status = 'OPEN' AND symbol = ? AND side = 'SHORT' AND stop_wake IS NOT NULL AND stop_wake <= ?
+         UNION
+         SELECT position_id, user_id FROM futures_positions INDEXED BY futures_positions_take WHERE status = 'OPEN' AND symbol = ? AND side = 'LONG' AND take_wake IS NOT NULL AND take_wake <= ?
+         UNION
+         SELECT position_id, user_id FROM futures_positions INDEXED BY futures_positions_take WHERE status = 'OPEN' AND symbol = ? AND side = 'SHORT' AND take_wake IS NOT NULL AND take_wake >= ?`,
+        symbol, bid * lo, symbol, ask * hi, symbol, bid * lo, symbol, ask * hi, symbol, bid * hi, symbol, ask * lo,
       );
       for (const candidate of candidates) {
         try {
-          let liquidatedView: FuturesPosition | null = null;
-          const done = db.transaction(() => {
+          let closed: { view: FuturesPosition; reason: Exclude<FuturesCloseReason, 'USER'> } | null = null;
+          db.transaction(() => {
             const row = db.get<Row>('SELECT * FROM futures_positions WHERE position_id = ?', candidate.position_id);
-            if (row === undefined || row.status !== 'OPEN') return false;
+            if (row === undefined || row.status !== 'OPEN') return;
             const price = row.side === 'LONG' ? context.quote.bid : context.quote.ask;
-            if (!isLiquidated(row.side, price, D(row.liq_price))) return false;
-            liquidatedView = this.settle(row, D(row.quantity), price, true, clock.now()).position;
-            return true;
+            const reason = triggerOf(row, price);
+            if (reason === null) return;
+            closed = { view: this.settle(row, D(row.quantity), price, reason, clock.now()).position, reason };
           });
-          if (done) {
-            count += 1;
-            if (liquidatedView !== null) this.announce(candidate.user_id, liquidatedView);
+          const done = closed as { view: FuturesPosition; reason: Exclude<FuturesCloseReason, 'USER'> } | null;
+          if (done === null) continue;
+          if (done.reason === 'LIQUIDATION') {
+            counts.liquidated += 1;
+            this.announce(candidate.user_id, done.view);
+          } else {
+            counts[done.reason === 'STOP_LOSS' ? 'stopLoss' : 'takeProfit'] += 1;
+            this.announceTrigger(candidate.user_id, done.view, done.reason);
           }
         } catch (error) {
-          logger.error('Futures liquidation failed; the position stays open', { positionId: candidate.position_id, error: error instanceof Error ? error.message : 'unknown' });
+          logger.error('Futures trigger close failed; the position stays open', { positionId: candidate.position_id, error: error instanceof Error ? error.message : 'unknown' });
         }
       }
     }
-    return count;
+    return counts;
+  }
+
+  /** Liquidations only (the count of positions liquidated by this tick); stop loss / take profit closes happen in the same check. */
+  checkLiquidations(): number {
+    return this.checkTriggers().liquidated;
   }
 
   // ------------------------------------------------------------------ internals
@@ -349,8 +471,48 @@ export class FuturesService {
     }
   }
 
+  private announceTrigger(userId: string, position: FuturesPosition, reason: 'STOP_LOSS' | 'TAKE_PROFIT'): void {
+    try {
+      this.o.onTriggered?.(userId, position, reason);
+    } catch (error) {
+      this.o.logger.warn('Futures stop loss / take profit notice failed', { error: error instanceof Error ? error.message : 'unknown' });
+    }
+  }
+
+  /** Rejects a stop loss / take profit that is off the tick grid, on the wrong side of the mark price, or (stop loss) not before the liquidation price. */
+  private validateProtection(pair: PairExecution, side: FuturesSide, liq: Decimal, mark: Decimal, stopLoss: Decimal | null | undefined, takeProfit: Decimal | null | undefined): void {
+    const tick = pair.rules.tickSize;
+    const long = side === 'LONG';
+    if (stopLoss !== null && stopLoss !== undefined) {
+      if (!stopLoss.isPositive() || !stopLoss.isMultipleOf(tick)) {
+        throw new AppError(ErrorCodes.INVALID_STOP_LOSS, `Стоп-лосс должен быть положительным и кратным шагу цены ${tick.toString()}`, 400, { field: 'stopLoss', tickSize: tick.toString() });
+      }
+      if (!stopLossValid(side, liq, mark, stopLoss)) {
+        throw new AppError(ErrorCodes.INVALID_STOP_LOSS, long ? 'Стоп-лосс лонга должен быть ниже текущей цены и выше цены ликвидации' : 'Стоп-лосс шорта должен быть выше текущей цены и ниже цены ликвидации', 400, { field: 'stopLoss', markPrice: mark.toString(), liquidationPrice: liq.toString() });
+      }
+    }
+    if (takeProfit !== null && takeProfit !== undefined) {
+      if (!takeProfit.isPositive() || !takeProfit.isMultipleOf(tick)) {
+        throw new AppError(ErrorCodes.INVALID_TAKE_PROFIT, `Тейк-профит должен быть положительным и кратным шагу цены ${tick.toString()}`, 400, { field: 'takeProfit', tickSize: tick.toString() });
+      }
+      if (!takeProfitValid(side, mark, takeProfit)) {
+        throw new AppError(ErrorCodes.INVALID_TAKE_PROFIT, long ? 'Тейк-профит лонга должен быть выше текущей цены' : 'Тейк-профит шорта должен быть ниже текущей цены', 400, { field: 'takeProfit', markPrice: mark.toString() });
+      }
+    }
+  }
+
+  /** The result of closing the whole position at `price`: PnL after the cap at the margin and after the close fee. */
+  private estimate(pos: { side: FuturesSide; entry: Decimal; quantity: Decimal; margin: Decimal }, price: Decimal): string {
+    const precision = this.o.config.quotePrecision;
+    const rawPnl = pnlOf(pos.side, pos.entry, price, pos.quantity, precision);
+    const fee = feeOf(pos.quantity.mul(price).roundToScale(precision, 'half-up'), this.o.config.feePercent, precision);
+    const s = settleClose({ marginReturned: pos.margin, rawPnl, fee });
+    return s.pnl.sub(s.fee).toString();
+  }
+
   /** Must run inside a transaction. Closes `part` of the position and books everything. */
-  private settle(row: Row, part: Decimal, closePrice: Decimal, liquidated: boolean, now: number): FuturesCloseResponse {
+  private settle(row: Row, part: Decimal, closePrice: Decimal, reason: FuturesCloseReason, now: number): FuturesCloseResponse {
+    const liquidated = reason === 'LIQUIDATION';
     const { db, config } = this.o;
     const precision = config.quotePrecision;
     const total = D(row.quantity);
@@ -375,6 +537,7 @@ export class FuturesService {
 
     const remaining = total.sub(part);
     const status = full ? (liquidated ? 'LIQUIDATED' : 'CLOSED') : 'OPEN';
+    const fullReason = full ? reason : null;
     db.run(
       `UPDATE futures_positions SET quantity = ?, margin = ?, realized_pnl = ?, fees = ?, status = ?, close_price = ?, close_reason = ?, closed_at = ?, updated_at = ? WHERE position_id = ?`,
       remaining.toString(),
@@ -383,7 +546,7 @@ export class FuturesService {
       D(row.fees).add(settlement.fee).toString(),
       status,
       closePrice.toString(),
-      full ? (liquidated ? 'LIQUIDATION' : 'USER') : null,
+      full ? reason : null,
       full ? now : null,
       now,
       row.position_id,
@@ -397,6 +560,7 @@ export class FuturesService {
       fee: settlement.fee.toString(),
       net: settlement.net.toString(),
       liquidated,
+      closeReason: fullReason,
       available: balance.toString(),
       replayed: false,
     };
@@ -407,6 +571,8 @@ export class FuturesService {
     if (!Number.isInteger(leverage) || leverage < MIN_LEVERAGE || leverage > MAX_LEVERAGE) {
       throw new AppError(ErrorCodes.INVALID_REQUEST, `Плечо — целое число от ${MIN_LEVERAGE} до ${MAX_LEVERAGE}`, 400);
     }
+    const maxLeverage = config.futuresMaxLeverageByPair[pair.config.symbol] ?? MAX_LEVERAGE;
+    if (leverage > maxLeverage) throw new AppError(ErrorCodes.LEVERAGE_LIMIT_EXCEEDED, `Для ${pair.config.symbol} плечо не выше ${maxLeverage}x`, 400, { maxLeverage, symbol: pair.config.symbol });
     if (!margin.isPositive()) throw new AppError(ErrorCodes.INVALID_REQUEST, 'Сумма маржи должна быть положительной', 400);
     const precision = config.quotePrecision;
     const entry = side === 'LONG' ? live.quote.ask : live.quote.bid;
@@ -511,6 +677,10 @@ export class FuturesService {
       fees: row.fees,
       closePrice: row.close_price,
       closeReason: row.close_reason,
+      stopLoss: row.stop_loss,
+      takeProfit: row.take_profit,
+      stopLossPnl: open && row.stop_loss !== null ? this.estimate({ side: row.side, entry, quantity, margin }, D(row.stop_loss)) : null,
+      takeProfitPnl: open && row.take_profit !== null ? this.estimate({ side: row.side, entry, quantity, margin }, D(row.take_profit)) : null,
       openedAt: Number(row.opened_at),
       closedAt: row.closed_at === null ? null : Number(row.closed_at),
     };

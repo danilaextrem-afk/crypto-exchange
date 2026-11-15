@@ -645,6 +645,92 @@ CREATE INDEX webauthn_challenges_expires ON webauthn_challenges(expires_at);
 `,
   },
   {
+    version: 23,
+    name: 'Database check: index for the foreign key demo_trades.order_id (account reset and deletion no longer scan every trade)',
+    sql: `
+-- demo_trades.order_id REFERENCES demo_orders(order_id) ON DELETE CASCADE had no index on the child column, so
+-- deleting one order (account reset, account deletion) scanned the whole demo_trades table: measured in
+-- docs/final/db-check-result.json (db-check.ts). Versions 18-22 belong to parallel branches.
+CREATE INDEX IF NOT EXISTS demo_trades_order ON demo_trades(order_id);
+`,
+  },
+  {
+    // 23 is taken by parallel work; 24 adds futures stop loss / take profit.
+    version: 24,
+    name: 'Futures: stop loss / take profit per position, close reasons STOP_LOSS / TAKE_PROFIT',
+    sql: `
+-- close_reason has a CHECK that cannot be altered in place, so the table is rebuilt (migration 18 stays untouched).
+-- Nothing references futures_positions; rows keep their seq, so history cursors stay valid.
+DROP INDEX futures_positions_user_status;
+DROP INDEX futures_positions_history;
+DROP INDEX futures_positions_wake;
+ALTER TABLE futures_positions RENAME TO futures_positions_old;
+CREATE TABLE futures_positions (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  position_id TEXT NOT NULL UNIQUE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  symbol TEXT NOT NULL,
+  quote_asset TEXT NOT NULL,
+  side TEXT NOT NULL CHECK (side IN ('LONG', 'SHORT')),
+  leverage INTEGER NOT NULL CHECK (leverage BETWEEN 1 AND 20),
+  status TEXT NOT NULL CHECK (status IN ('OPEN', 'CLOSED', 'LIQUIDATED')),
+  quantity TEXT NOT NULL,
+  initial_quantity TEXT NOT NULL,
+  entry_price TEXT NOT NULL,
+  margin TEXT NOT NULL,
+  initial_margin TEXT NOT NULL,
+  liq_price TEXT NOT NULL,
+  liq_wake REAL NOT NULL,
+  realized_pnl TEXT NOT NULL DEFAULT '0',
+  fees TEXT NOT NULL DEFAULT '0',
+  close_price TEXT,
+  close_reason TEXT CHECK (close_reason IN ('USER', 'LIQUIDATION', 'STOP_LOSS', 'TAKE_PROFIT')),
+  opened_at INTEGER NOT NULL,
+  closed_at INTEGER,
+  updated_at INTEGER NOT NULL,
+  -- Optional protective prices (decimal strings); NULL = not set. Checked with the liquidation price on every tick.
+  stop_loss TEXT,
+  take_profit TEXT,
+  -- The same values as REAL: the wake-up index of the price checker (the decision itself is exact decimal).
+  stop_wake REAL,
+  take_wake REAL
+);
+INSERT INTO futures_positions (seq, position_id, user_id, symbol, quote_asset, side, leverage, status, quantity, initial_quantity, entry_price, margin, initial_margin,
+    liq_price, liq_wake, realized_pnl, fees, close_price, close_reason, opened_at, closed_at, updated_at)
+  SELECT seq, position_id, user_id, symbol, quote_asset, side, leverage, status, quantity, initial_quantity, entry_price, margin, initial_margin,
+    liq_price, liq_wake, realized_pnl, fees, close_price, close_reason, opened_at, closed_at, updated_at FROM futures_positions_old;
+DROP TABLE futures_positions_old;
+CREATE INDEX futures_positions_user_status ON futures_positions(user_id, status, seq);
+CREATE INDEX futures_positions_history ON futures_positions(user_id, seq) WHERE status != 'OPEN';
+CREATE INDEX futures_positions_wake ON futures_positions(symbol, side, liq_wake) WHERE status = 'OPEN';
+CREATE INDEX futures_positions_stop ON futures_positions(symbol, side, stop_wake) WHERE status = 'OPEN' AND stop_wake IS NOT NULL;
+CREATE INDEX futures_positions_take ON futures_positions(symbol, side, take_wake) WHERE status = 'OPEN' AND take_wake IS NOT NULL;
+`,
+  },
+  {
+    // 18 futures, 19 community; 22 passkeys; 25 community reactions (18, 19, 22, 23, 24 belong to other work).
+    version: 25,
+    name: 'Community: reactions on posts and comments',
+    sql: `
+-- One row per (user, target, kind): the primary key makes toggling idempotent and one-reaction-per-kind structural.
+-- target_id is a post or comment id (polymorphic, so no foreign key); triggers below remove the rows with their target.
+CREATE TABLE community_reactions (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  target_type TEXT NOT NULL CHECK (target_type IN ('post', 'comment')),
+  target_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('like', 'useful', 'question')),
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, target_type, target_id, kind)
+) WITHOUT ROWID;
+-- Count queries: all reactions of one target, grouped by kind.
+CREATE INDEX community_reactions_target ON community_reactions(target_type, target_id, kind);
+CREATE TRIGGER community_reactions_post_gone AFTER DELETE ON community_posts
+BEGIN DELETE FROM community_reactions WHERE target_type = 'post' AND target_id = OLD.id; END;
+CREATE TRIGGER community_reactions_comment_gone AFTER DELETE ON community_comments
+BEGIN DELETE FROM community_reactions WHERE target_type = 'comment' AND target_id = OLD.id; END;
+`,
+  },
+  {
     // 26 is reserved for the LIVE trading infrastructure (18, 19, 22-25 and 27 belong to other work).
     version: 26,
     name: 'LIVE trading: venue links (sealed credentials), orders, append-only order events, executions, venue-reported balances/positions, reconciliation issues',
@@ -807,6 +893,102 @@ CREATE TABLE live_oauth_states (
   state_hash TEXT PRIMARY KEY,
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   expires_at INTEGER NOT NULL
+) WITHOUT ROWID;
+`,
+  },
+  {
+    // 18 futures, 19 community, 22 passkeys; 23-26 belong to parallel work; compliance takes 27.
+    version: 27,
+    name: 'Compliance (KYC/AML readiness): identity status, screening, cases, consents, decisions, monitoring',
+    sql: `
+-- Compliance records deliberately have NO foreign key to users: when an account is deleted they are kept
+-- until their retention period ends (COMPLIANCE_RETENTION_*_DAYS, placeholders until legal sets them).
+-- They hold pseudonymous ids, statuses, levels, ISO country codes, reason CODES and timestamps ONLY:
+-- no document images, no ID numbers, no names, no dates of birth, no addresses, no free text.
+CREATE TABLE compliance_kyc (
+  user_id TEXT PRIMARY KEY,
+  provider TEXT NOT NULL,
+  provider_ref TEXT NOT NULL UNIQUE,
+  status TEXT NOT NULL CHECK (status IN ('PENDING', 'APPROVED', 'REJECTED', 'EXPIRED')),
+  requested_level TEXT NOT NULL CHECK (requested_level IN ('L1', 'L2')),
+  level TEXT CHECK (level IN ('L1', 'L2')),
+  country TEXT CHECK (country IS NULL OR length(country) = 2),
+  age_verified INTEGER NOT NULL DEFAULT 0 CHECK (age_verified IN (0, 1)),
+  reason_codes TEXT NOT NULL DEFAULT '[]',
+  started_at INTEGER NOT NULL,
+  decided_at INTEGER,
+  expires_at INTEGER,
+  last_event_at INTEGER,
+  updated_at INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX compliance_kyc_expiry ON compliance_kyc(expires_at) WHERE status = 'APPROVED';
+CREATE TABLE compliance_screening (
+  user_id TEXT PRIMARY KEY,
+  status TEXT NOT NULL CHECK (status IN ('CLEAR', 'POTENTIAL_MATCH', 'MATCH')),
+  screened_at INTEGER NOT NULL,
+  provider TEXT NOT NULL,
+  reference TEXT,
+  lists_version TEXT,
+  reason_codes TEXT NOT NULL DEFAULT '[]'
+) WITHOUT ROWID;
+CREATE TABLE compliance_cases (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  user_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('SANCTIONS_REVIEW', 'MONITORING_ALERT', 'MANUAL_REVIEW')),
+  status TEXT NOT NULL CHECK (status IN ('OPEN', 'CLEARED', 'CONFIRMED')),
+  reason_codes TEXT NOT NULL DEFAULT '[]',
+  opened_at INTEGER NOT NULL,
+  opened_by TEXT NOT NULL,
+  decided_at INTEGER,
+  decided_by TEXT,
+  decision_reason_code TEXT
+);
+CREATE INDEX compliance_cases_queue ON compliance_cases(status, seq);
+CREATE INDEX compliance_cases_user ON compliance_cases(user_id, status);
+CREATE UNIQUE INDEX compliance_cases_one_open ON compliance_cases(user_id, kind) WHERE status = 'OPEN';
+-- Append-only log of every compliance decision (the audit trail is purged sooner).
+CREATE TABLE compliance_decisions (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  outcome TEXT NOT NULL,
+  actor TEXT NOT NULL,
+  reason_codes TEXT NOT NULL DEFAULT '[]',
+  ref TEXT
+);
+CREATE INDEX compliance_decisions_user ON compliance_decisions(user_id, seq);
+CREATE TABLE compliance_consents (
+  user_id TEXT NOT NULL,
+  doc_key TEXT NOT NULL CHECK (doc_key IN ('terms', 'privacy', 'risk_disclosure', 'derivatives_risk')),
+  version TEXT NOT NULL,
+  accepted_at INTEGER NOT NULL,
+  -- keyed hash of the IP address (the same key as the audit trail), never the address itself
+  ip_hash TEXT,
+  PRIMARY KEY (user_id, doc_key, version)
+) WITHOUT ROWID;
+-- Replay guard of the signed identity webhook: an event id is accepted once.
+CREATE TABLE compliance_webhook_events (
+  provider TEXT NOT NULL,
+  event_id TEXT NOT NULL,
+  received_at INTEGER NOT NULL,
+  PRIMARY KEY (provider, event_id)
+) WITHOUT ROWID;
+CREATE TABLE compliance_monitor_events (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  action TEXT NOT NULL,
+  notional TEXT NOT NULL
+);
+CREATE INDEX compliance_monitor_user ON compliance_monitor_events(user_id, at);
+CREATE TABLE compliance_profiles (
+  user_id TEXT PRIMARY KEY,
+  restricted_at INTEGER,
+  restricted_reason TEXT,
+  erasure_requested_at INTEGER,
+  created_at INTEGER NOT NULL
 ) WITHOUT ROWID;
 `,
   },

@@ -24,6 +24,9 @@ export type AuditEvent =
   | 'futures.opened'
   | 'futures.closed'
   | 'futures.liquidated'
+  | 'futures.protection_changed'
+  | 'futures.stop_loss'
+  | 'futures.take_profit'
   | 'demo.account_reset'
   | 'security.suspicious'
   | 'ai.blocked_unverified'
@@ -65,7 +68,19 @@ export type AuditEvent =
   | 'live.order_placed'
   | 'live.order_amend_requested'
   | 'live.order_cancel_requested'
-  | 'live.reconciliation_issue';
+  | 'live.reconciliation_issue'
+  /** Compliance (KYC/AML readiness). */
+  | 'compliance.kyc_started'
+  | 'compliance.kyc_status'
+  | 'compliance.webhook_rejected'
+  | 'compliance.screening'
+  | 'compliance.case_opened'
+  | 'compliance.case_decided'
+  | 'compliance.consent_accepted'
+  | 'compliance.gate_decision'
+  | 'compliance.monitor_denied'
+  | 'compliance.export'
+  | 'compliance.erasure';
 
 export interface AuditEntry {
   readonly seq: number;

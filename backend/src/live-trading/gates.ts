@@ -8,8 +8,9 @@
  *            admin flag live_trading (changed only with password re-check + audit)
  *   user   : a linked venue account (except for the link request itself)
  *            two-factor sign-in (TOTP) or a passkey
- *            ComplianceGate allows (default implementation DENIES everybody)
- *            the user's jurisdiction (from the ComplianceGate) is on LIVE_ALLOWED_JURISDICTIONS (empty = nobody)
+ *            the ComplianceGate of src/compliance allows THIS action (KYC, age, sanctions screening,
+ *            consents, and the jurisdiction allow-list COMPLIANCE_ALLOWED_COUNTRIES — empty = nobody);
+ *            its default wiring DENIES everybody
  *
  * When a gate is closed the caller answers 403 LIVE_TRADING_CLOSED with the reasons and sends nothing to
  * the venue. Reasons are machine-readable codes; they never contain secrets.
@@ -17,7 +18,8 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { LiveConfig } from '../config/config.ts';
-import type { ComplianceGate } from './compliance.ts';
+import { complianceRefusal } from './compliance.ts';
+import type { ComplianceAction, ComplianceGate, PublicDenyReason } from './compliance.ts';
 
 export const RELEASE_GATES = ['technical', 'security', 'financial', 'integration', 'legal', 'operations'] as const;
 export type ReleaseGate = (typeof RELEASE_GATES)[number];
@@ -32,12 +34,13 @@ export type GateCode =
   | 'FLAG_LIVE_TRADING_OFF'
   | 'ACCOUNT_NOT_LINKED'
   | 'STRONG_AUTH_REQUIRED'
-  | 'COMPLIANCE_DENIED'
-  | 'JURISDICTION_NOT_ALLOWED';
+  | 'COMPLIANCE_DENIED';
 
 export interface GateReason {
   readonly code: GateCode;
   readonly gate?: ReleaseGate;
+  /** For COMPLIANCE_DENIED: the compliance layer's public reasons (e.g. KYC_NOT_STARTED, JURISDICTION_NOT_ALLOWED). */
+  readonly compliance?: readonly PublicDenyReason[];
 }
 
 export interface GateResult {
@@ -136,20 +139,13 @@ export class LiveGates {
     return { open: reasons.length === 0, reasons, releaseGates: release.views };
   }
 
-  /** Global + per-user gates. `requireLink` is false only for the request that creates the link. */
-  async forUser(userId: string, options: { requireLink: boolean }): Promise<GateResult> {
+  /** Global + per-user gates for one action. `requireLink` is false only for the request that creates the link. */
+  forUser(userId: string, options: { requireLink: boolean; action: ComplianceAction; ip?: string | null }): GateResult {
     const reasons: GateReason[] = [...this.global().reasons];
     if (options.requireLink && !this.d.hasActiveLink(userId)) reasons.push({ code: 'ACCOUNT_NOT_LINKED' });
     if (!this.d.strongAuth(userId)) reasons.push({ code: 'STRONG_AUTH_REQUIRED' });
-    let decision: { allowed: boolean; jurisdiction: string | null };
-    try {
-      decision = await this.d.compliance.check(userId);
-    } catch {
-      decision = { allowed: false, jurisdiction: null };
-    }
-    if (decision.allowed !== true) reasons.push({ code: 'COMPLIANCE_DENIED' });
-    const allowed = this.d.config?.allowedJurisdictions ?? [];
-    if (decision.jurisdiction === null || !allowed.includes(decision.jurisdiction.toUpperCase())) reasons.push({ code: 'JURISDICTION_NOT_ALLOWED' });
+    const refused = complianceRefusal(this.d.compliance, userId, options.action, options.ip ?? null);
+    if (refused !== null) reasons.push({ code: 'COMPLIANCE_DENIED', compliance: refused });
     return { open: reasons.length === 0, reasons };
   }
 }

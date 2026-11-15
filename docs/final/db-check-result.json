@@ -1,0 +1,784 @@
+{
+  "machine": {
+    "note": "LOCAL measurement on a shared sandbox, not production. The generator and the database run on the same machine.",
+    "cpus": 2,
+    "cpuModel": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "totalMemMb": 8024,
+    "freeMemMbAtStart": 6973,
+    "platform": "linux 6.18.44-fc-v470 x64",
+    "node": "v22.23.4",
+    "tempDir": "os.tmpdir() (filesystem not recorded)",
+    "startedAt": "2026-11-14T21:43:40.489Z"
+  },
+  "migration": {
+    "fromEmptyAppliedCount": 21,
+    "latestVersion": 23,
+    "firstRunMs": 32.08,
+    "rerunApplied": [],
+    "rerunMs": 12.25,
+    "schemaUnchangedByRerun": true,
+    "recordedVersionsMatchMigrations": true,
+    "integrityCheck": "ok",
+    "foreignKeyViolations": 0
+  },
+  "dataset": {
+    "users": 5000,
+    "rows": {
+      "users": 5000,
+      "demo_orders": 180000,
+      "demo_trades": 165000,
+      "demo_ledger": 515000,
+      "system_ledger": 845000,
+      "demo_balances": 10000,
+      "demo_positions": 5000
+    },
+    "openLimitOrders": 15000,
+    "fileMb": 442.8,
+    "seedThroughputOrdersPerSec": 2332,
+    "note": "Built through the real DemoLedger (market and limit orders), so every row is a real posting with its system-ledger counterpart. Requested ledger rows: 500000",
+    "pragmas": {
+      "journal_mode": "wal",
+      "synchronous": 1,
+      "busy_timeout": 5000,
+      "foreign_keys": 1,
+      "secure_delete": 1,
+      "page_size": 4096
+    }
+  },
+  "hotQueriesLocal": {
+    "iterations": 3000,
+    "randomUsers": true,
+    "queries": {
+      "idempotency lookup (user_id, client_order_id)": {
+        "n": 3000,
+        "p50Ms": 0.006,
+        "p95Ms": 0.008,
+        "p99Ms": 0.024,
+        "maxMs": 1.51
+      },
+      "open orders of a user (INDEXED BY demo_orders_user_open)": {
+        "n": 3000,
+        "p50Ms": 0.015,
+        "p95Ms": 0.028,
+        "p99Ms": 0.054,
+        "maxMs": 0.622
+      },
+      "open orders of a user, one symbol": {
+        "n": 3000,
+        "p50Ms": 0.013,
+        "p95Ms": 0.018,
+        "p99Ms": 0.033,
+        "maxMs": 0.064
+      },
+      "open-order count of a user (placement pre-check)": {
+        "n": 3000,
+        "p50Ms": 0.002,
+        "p95Ms": 0.003,
+        "p99Ms": 0.005,
+        "maxMs": 0.053
+      },
+      "order history, first page (50)": {
+        "n": 3000,
+        "p50Ms": 0.246,
+        "p95Ms": 0.384,
+        "p99Ms": 0.51,
+        "maxMs": 1.774
+      },
+      "order history, second page via cursor (50)": {
+        "n": 3000,
+        "p50Ms": 0.279,
+        "p95Ms": 0.487,
+        "p99Ms": 0.639,
+        "maxMs": 4.666
+      },
+      "order history, first page filtered by symbol": {
+        "n": 3000,
+        "p50Ms": 0.259,
+        "p95Ms": 0.517,
+        "p99Ms": 0.577,
+        "maxMs": 2.147
+      },
+      "trade history, first page (50)": {
+        "n": 3000,
+        "p50Ms": 0.117,
+        "p95Ms": 0.189,
+        "p99Ms": 0.24,
+        "maxMs": 1.303
+      },
+      "ledger history, first page (50)": {
+        "n": 3000,
+        "p50Ms": 0.126,
+        "p95Ms": 0.22,
+        "p99Ms": 0.27,
+        "maxMs": 0.944
+      },
+      "balances of a user": {
+        "n": 3000,
+        "p50Ms": 0.005,
+        "p95Ms": 0.007,
+        "p99Ms": 0.011,
+        "maxMs": 0.053
+      },
+      "single order by id": {
+        "n": 3000,
+        "p50Ms": 0.002,
+        "p95Ms": 0.003,
+        "p99Ms": 0.005,
+        "maxMs": 0.258
+      },
+      "matcher wake query (market at 60000: no waiting order is due; 15000 are open)": {
+        "n": 500,
+        "p50Ms": 0.006,
+        "p95Ms": 0.007,
+        "p99Ms": 0.015,
+        "maxMs": 0.083
+      },
+      "user ledger sum (reconciliation, per user)": {
+        "n": 3000,
+        "p50Ms": 0.093,
+        "p95Ms": 0.144,
+        "p99Ms": 0.204,
+        "maxMs": 3.005
+      }
+    }
+  },
+  "futuresAndCommunity": {
+    "futures": {
+      "usersSeeded": 1000,
+      "seedMs": 1910,
+      "rows": {
+        "futures_positions": 5500
+      },
+      "queries": {
+        "futures open (full service call, one transaction)": {
+          "n": 1500,
+          "p50Ms": 0.146,
+          "p95Ms": 0.366,
+          "p99Ms": 8.426,
+          "maxMs": 10.738
+        },
+        "futures close (full service call, one transaction)": {
+          "n": 1500,
+          "p50Ms": 0.159,
+          "p95Ms": 0.445,
+          "p99Ms": 7.822,
+          "maxMs": 10.222
+        },
+        "futures open + close pair": {
+          "n": 1500,
+          "p50Ms": 0.307,
+          "p95Ms": 1.06,
+          "p99Ms": 9.233,
+          "maxMs": 11.652
+        },
+        "futures open positions of a user (incl. liquidation check)": {
+          "n": 3000,
+          "p50Ms": 0.018,
+          "p95Ms": 0.032,
+          "p99Ms": 0.083,
+          "maxMs": 4.19
+        },
+        "futures history, first page (50)": {
+          "n": 3000,
+          "p50Ms": 0.042,
+          "p95Ms": 0.067,
+          "p99Ms": 0.094,
+          "maxMs": 0.735
+        },
+        "futures liquidation check (all open positions)": {
+          "n": 500,
+          "p50Ms": 0.005,
+          "p95Ms": 0.006,
+          "p99Ms": 0.012,
+          "maxMs": 0.025
+        }
+      }
+    },
+    "community": {
+      "profiles": 300,
+      "posts": 30000,
+      "comments": 40000,
+      "queries": {
+        "community feed, first page (20)": {
+          "n": 1000,
+          "p50Ms": 0.086,
+          "p95Ms": 0.158,
+          "p99Ms": 0.216,
+          "maxMs": 1.739
+        },
+        "community feed, second page via cursor (20)": {
+          "n": 1000,
+          "p50Ms": 0.077,
+          "p95Ms": 0.106,
+          "p99Ms": 0.137,
+          "maxMs": 0.56
+        },
+        "community feed filtered by an author with 1 post (oldest of 30000)": {
+          "n": 100,
+          "p50Ms": 0.04,
+          "p95Ms": 0.076,
+          "p99Ms": 0.123,
+          "maxMs": 0.123
+        },
+        "community feed filtered by a typical author (100 posts)": {
+          "n": 1000,
+          "p50Ms": 0.104,
+          "p95Ms": 0.177,
+          "p99Ms": 0.211,
+          "maxMs": 0.67
+        },
+        "comments of a post (20)": {
+          "n": 1000,
+          "p50Ms": 0.049,
+          "p95Ms": 0.093,
+          "p99Ms": 0.129,
+          "maxMs": 0.638
+        }
+      },
+      "authorFilterPlanOldQueryOrNullForm": {
+        "plan": [
+          "SEARCH x USING INTEGER PRIMARY KEY (rowid<?)",
+          "SEARCH p USING PRIMARY KEY (user_id=?)"
+        ],
+        "fullScans": []
+      },
+      "authorFilterPlanCurrentQuery": {
+        "plan": [
+          "SEARCH p USING PRIMARY KEY (user_id=?)",
+          "SEARCH x USING INDEX community_posts_author (author_id=? AND seq<?)"
+        ],
+        "fullScans": []
+      },
+      "oldFormAuthorWith1PostLatency": {
+        "n": 100,
+        "p50Ms": 2.873,
+        "p95Ms": 3.196,
+        "p99Ms": 3.397,
+        "maxMs": 3.397
+      },
+      "note": "the author filter used to be (? IS NULL OR author_id = ?), which the planner cannot index (it walked posts by seq, so the cost grew with the table); the current code uses a separate statement on community_posts_author. Queries above are the current code."
+    }
+  },
+  "writeThroughput": {
+    "scope": "single connection, sequential, synchronous=NORMAL, WAL, on the dataset above",
+    "marketOrderTransaction": {
+      "n": 20000,
+      "p50Ms": 0.2,
+      "p95Ms": 0.786,
+      "p99Ms": 11.007,
+      "maxMs": 25.192,
+      "ordersPerSec": 1799,
+      "note": "one BEGIN IMMEDIATE: idempotency check, balances, 2 user ledger rows, fee row, trade, position, system ledger rows"
+    },
+    "limitOrderPlacement": {
+      "n": 2000,
+      "p50Ms": 0.11,
+      "p95Ms": 0.268,
+      "p99Ms": 6.725,
+      "maxMs": 10.671
+    },
+    "idempotentReplay": {
+      "n": 2000,
+      "p50Ms": 0.02,
+      "p95Ms": 0.041,
+      "p99Ms": 0.06,
+      "maxMs": 0.457
+    }
+  },
+  "reconciliation": {
+    "fullRunMs": [
+      3344.22,
+      3456.27,
+      3120.95
+    ],
+    "fullRunOk": true,
+    "usersChecked": 5000,
+    "sampledRun50Users": {
+      "n": 20,
+      "p50Ms": 2535.696,
+      "p95Ms": 3222.114,
+      "p99Ms": 3222.114,
+      "maxMs": 3222.114
+    },
+    "holdsWriteLock": "ReconciliationService.run wraps its reads in db.transaction() = BEGIN IMMEDIATE: a full run blocks writers for its whole duration (measured below)."
+  },
+  "integrity": {
+    "pragmaIntegrityCheck": {
+      "result": "ok",
+      "ms": 3243.73
+    },
+    "pragmaQuickCheckMs": 1223.18,
+    "foreignKeyCheck": {
+      "violations": 0,
+      "ms": 377.27
+    },
+    "ledgerIntegrity": {
+      "ok": true,
+      "checkedAccounts": 5000,
+      "violations": 0,
+      "ms": 5353.4
+    }
+  },
+  "queryPlans": {
+    "note": "EXPLAIN QUERY PLAN on the populated database after PRAGMA optimize. fullScans lists SCAN rows that do not use an index (covering or not).",
+    "fullScanQueries": [
+      "reconciliation: all balances (global identity)",
+      "reconciliation: system ledger sums (global identity)",
+      "ledger rows of an order",
+      "system ledger rows of an order",
+      "admin: trades in the last 24 h"
+    ],
+    "plans": [
+      {
+        "name": "session lookup by token",
+        "plan": [
+          "SEARCH sessions USING INDEX sqlite_autoindex_sessions_2 (token_hash=?)"
+        ],
+        "fullScans": []
+      },
+      {
+        "name": "idempotency lookup",
+        "plan": [
+          "SEARCH demo_orders USING INDEX sqlite_autoindex_demo_orders_2 (user_id=? AND client_order_id=?)"
+        ],
+        "fullScans": []
+      },
+      {
+        "name": "order by id for a user",
+        "plan": [
+          "SEARCH demo_orders USING INDEX sqlite_autoindex_demo_orders_1 (order_id=?)"
+        ],
+        "fullScans": []
+      },
+      {
+        "name": "open orders of a user",
+        "plan": [
+          "SEARCH demo_orders USING INDEX demo_orders_user_open (user_id=?)",
+          "USE TEMP B-TREE FOR ORDER BY"
+        ],
+        "fullScans": []
+      },
+      {
+        "name": "open-order count of a user",
+        "plan": [
+          "SEARCH demo_orders USING COVERING INDEX demo_orders_user_open (user_id=?)"
+        ],
+        "fullScans": []
+      },
+      {
+        "name": "order history page",
+        "plan": [
+          "SEARCH demo_orders USING INDEX demo_orders_user (user_id=? AND seq<?)"
+        ],
+        "fullScans": []
+      },
+      {
+        "name": "order history page by symbol",
+        "plan": [
+          "SEARCH demo_orders USING INDEX demo_orders_user (user_id=? AND seq<?)"
+        ],
+        "fullScans": []
+      },
+      {
+        "name": "trade history page",
+        "plan": [
+          "SEARCH demo_trades USING INDEX demo_trades_user (user_id=? AND seq<?)"
+        ],
+        "fullScans": []
+      },
+      {
+        "name": "ledger history page",
+        "plan": [
+          "SEARCH demo_ledger USING INDEX demo_ledger_user (user_id=? AND seq<?)"
+        ],
+        "fullScans": []
+      },
+      {
+        "name": "balances of a user",
+        "plan": [
+          "SEARCH demo_balances USING INDEX sqlite_autoindex_demo_balances_1 (user_id=?)"
+        ],
+        "fullScans": []
+      },
+      {
+        "name": "matcher wake query",
+        "plan": [
+          "MERGE (UNION ALL)",
+          "LEFT",
+          "MERGE (UNION ALL)",
+          "LEFT",
+          "SEARCH demo_orders USING INDEX demo_orders_wake (symbol=? AND side=? AND wake_dir=? AND wake_price>?)",
+          "USE TEMP B-TREE FOR ORDER BY",
+          "RIGHT",
+          "SEARCH demo_orders USING INDEX demo_orders_wake (symbol=? AND side=? AND wake_dir=? AND wake_price<?)",
+          "USE TEMP B-TREE FOR ORDER BY",
+          "RIGHT",
+          "MERGE (UNION ALL)",
+          "LEFT",
+          "SEARCH demo_orders USING INDEX demo_orders_wake (symbol=? AND side=? AND wake_dir=? AND wake_price<?)",
+          "USE TEMP B-TREE FOR ORDER BY",
+          "RIGHT",
+          "SEARCH demo_orders USING INDEX demo_orders_wake (symbol=? AND side=? AND wake_dir=? AND wake_price>?)",
+          "USE TEMP B-TREE FOR ORDER BY"
+        ],
+        "fullScans": []
+      },
+      {
+        "name": "expiry sweep",
+        "plan": [
+          "SEARCH demo_orders USING INDEX demo_orders_expire (expire_at>? AND expire_at<?)"
+        ],
+        "fullScans": []
+      },
+      {
+        "name": "reconciliation: per-user ledger sum",
+        "plan": [
+          "SEARCH demo_ledger USING INDEX demo_ledger_user (user_id=?)"
+        ],
+        "fullScans": []
+      },
+      {
+        "name": "reconciliation: open order reservations",
+        "plan": [
+          "SEARCH demo_orders USING INDEX demo_orders_open (is_open=?)"
+        ],
+        "fullScans": []
+      },
+      {
+        "name": "reconciliation: all balances (global identity)",
+        "plan": [
+          "SCAN demo_balances"
+        ],
+        "fullScans": [
+          "SCAN demo_balances"
+        ]
+      },
+      {
+        "name": "reconciliation: system ledger sums (global identity)",
+        "plan": [
+          "SCAN system_ledger"
+        ],
+        "fullScans": [
+          "SCAN system_ledger"
+        ]
+      },
+      {
+        "name": "FK cascade lookup: trades of a deleted order",
+        "plan": [
+          "SEARCH demo_trades USING COVERING INDEX demo_trades_order (order_id=?)"
+        ],
+        "fullScans": []
+      },
+      {
+        "name": "ledger rows of an order",
+        "plan": [
+          "SCAN demo_ledger"
+        ],
+        "fullScans": [
+          "SCAN demo_ledger"
+        ]
+      },
+      {
+        "name": "system ledger rows of an order",
+        "plan": [
+          "SCAN system_ledger"
+        ],
+        "fullScans": [
+          "SCAN system_ledger"
+        ]
+      },
+      {
+        "name": "admin: trades in the last 24 h",
+        "plan": [
+          "SCAN demo_trades"
+        ],
+        "fullScans": [
+          "SCAN demo_trades"
+        ]
+      },
+      {
+        "name": "admin: open orders total",
+        "plan": [
+          "SEARCH demo_orders USING COVERING INDEX demo_orders_open (is_open=?)"
+        ],
+        "fullScans": []
+      },
+      {
+        "name": "notifications page",
+        "plan": [
+          "SEARCH notifications USING INDEX notifications_user (user_id=?)"
+        ],
+        "fullScans": []
+      },
+      {
+        "name": "audit trail of a user",
+        "plan": [
+          "SEARCH audit_log USING INDEX audit_log_user (user_id=?)"
+        ],
+        "fullScans": []
+      },
+      {
+        "name": "alerts to evaluate",
+        "plan": [
+          "SEARCH price_alerts USING INDEX price_alerts_enabled (enabled=? AND currency=?)"
+        ],
+        "fullScans": []
+      }
+    ]
+  },
+  "accountResetAndDelete": {
+    "ordersInDatabase": 202000,
+    "tradesInDatabase": 185000,
+    "withoutIndexDemoTradesOrder": {
+      "resetAccountMs": 1905.12,
+      "deleteUserMs": 1830.83
+    },
+    "withIndexDemoTradesOrder": {
+      "resetAccountMs": 3.77,
+      "deleteUserMs": 24.02
+    },
+    "note": "resetAccount and user deletion delete demo_orders rows; demo_trades.order_id is a foreign key with ON DELETE CASCADE. The index is migration 23."
+  },
+  "concurrentReadersAndWriter": {
+    "note": "worker threads, each with its own connection to the same file; the machine has 2 cores, so 3 busy threads already compete for CPU",
+    "readersAlone": {
+      "threads": 2,
+      "n": 15623,
+      "p50Ms": 0.263,
+      "p95Ms": 0.5,
+      "p99Ms": 0.707,
+      "maxMs": 9.903,
+      "unit": "one iteration = openOrders + order page + balances"
+    },
+    "writerAlone": {
+      "n": 6146,
+      "p50Ms": 0.256,
+      "p95Ms": 0.708,
+      "p99Ms": 8.356,
+      "maxMs": 49.44,
+      "ordersPerSec": 2049
+    },
+    "writerWhileTwoReadersRun": {
+      "n": 3762,
+      "p50Ms": 0.212,
+      "p95Ms": 4.766,
+      "p99Ms": 9.11,
+      "maxMs": 21.196,
+      "ordersPerSec": 1254
+    },
+    "readersWhileWriterRuns": {
+      "threads": 2,
+      "n": 12536,
+      "p50Ms": 0.33,
+      "p95Ms": 0.906,
+      "p99Ms": 3.936,
+      "maxMs": 11.299
+    },
+    "readerErrorsOfAnyKind": 0
+  },
+  "writerContention": {
+    "note": "three connections writing at once: BEGIN IMMEDIATE queues behind the lock for busy_timeout ms, then fails with SQLITE_BUSY. The production Database class sets 5000.",
+    "busyTimeout5000": {
+      "writers": 3,
+      "durationSec": 3,
+      "committed": 6320,
+      "committedPerSec": 2107,
+      "sqliteBusyErrors": 0,
+      "otherErrors": 0,
+      "otherErrorMessages": [],
+      "n": 6320,
+      "p50Ms": 0.319,
+      "p95Ms": 3.954,
+      "p99Ms": 9.238,
+      "maxMs": 838.872
+    },
+    "busyTimeout0": {
+      "writers": 3,
+      "durationSec": 3,
+      "committed": 4229,
+      "committedPerSec": 1410,
+      "sqliteBusyErrors": 354756,
+      "otherErrors": 0,
+      "otherErrorMessages": [],
+      "n": 4229,
+      "p50Ms": 0.452,
+      "p95Ms": 5.26,
+      "p99Ms": 8.611,
+      "maxMs": 18.011
+    },
+    "booksBalancedAfterwards": true
+  },
+  "writerStallDuringFullReconciliation": {
+    "fullReconciliationMs": 4409.04,
+    "writerOrdersTotal": 5178,
+    "writerMaxLatencyMs": 4447.891,
+    "writerP50MsOverall": 0.254,
+    "writerBusyErrors": 0,
+    "writerOrdersCompletedDuringRun": 143
+  },
+  "backupRestore": {
+    "idle": {
+      "backupMs": 3906,
+      "backupMb": 591.3,
+      "verifyReportIntegrity": "ok",
+      "restoredEqualsSourceForEveryTable": true,
+      "perTable": {
+        "users": {
+          "rows": 4998,
+          "restoredRows": 4998,
+          "sha256Equal": true
+        },
+        "demo_accounts": {
+          "rows": 4998,
+          "restoredRows": 4998,
+          "sha256Equal": true
+        },
+        "demo_balances": {
+          "rows": 9994,
+          "restoredRows": 9994,
+          "sha256Equal": true
+        },
+        "demo_orders": {
+          "rows": 227471,
+          "restoredRows": 227471,
+          "sha256Equal": true
+        },
+        "demo_trades": {
+          "rows": 210084,
+          "restoredRows": 210084,
+          "sha256Equal": true
+        },
+        "demo_ledger": {
+          "rows": 676636,
+          "restoredRows": 676636,
+          "sha256Equal": true
+        },
+        "demo_positions": {
+          "rows": 4996,
+          "restoredRows": 4996,
+          "sha256Equal": true
+        },
+        "system_ledger": {
+          "rows": 1097678,
+          "restoredRows": 1097678,
+          "sha256Equal": true
+        },
+        "system_balances": {
+          "rows": 7,
+          "restoredRows": 7,
+          "sha256Equal": true
+        }
+      },
+      "restoredReconciliationOk": true,
+      "restoredLedgerIntegrityOk": true
+    },
+    "duringWrites": {
+      "backupMs": 8909,
+      "backupMb": 616.5,
+      "writerCommittedWhileBackingUp": 9875,
+      "writerBusyErrors": 0,
+      "restoredOrders": 237346,
+      "restoredReconciliationOk": true,
+      "restoredLedgerIntegrityOk": true
+    }
+  },
+  "crashRecovery": {
+    "scope": "separate database of 6000 orders / 18300 ledger rows; a child process places market orders in a loop (or holds an uncommitted transaction of 2000 ledger rows) and is killed with SIGKILL, then the file is reopened",
+    "killsAttempted": 8,
+    "allConsistent": true,
+    "rounds": [
+      {
+        "round": 0,
+        "mode": "orders",
+        "orders": 6386,
+        "ledgerRows": 18879,
+        "integrityOk": true,
+        "reconciliationOk": true,
+        "partialEntries": 0,
+        "filledOrdersWithoutLedgerRows": 0,
+        "filledOrdersWithoutSystemRows": 0
+      },
+      {
+        "round": 1,
+        "mode": "orders",
+        "orders": 7250,
+        "ledgerRows": 20175,
+        "integrityOk": true,
+        "reconciliationOk": true,
+        "partialEntries": 0,
+        "filledOrdersWithoutLedgerRows": 0,
+        "filledOrdersWithoutSystemRows": 0
+      },
+      {
+        "round": 2,
+        "mode": "orders",
+        "orders": 8410,
+        "ledgerRows": 21915,
+        "integrityOk": true,
+        "reconciliationOk": true,
+        "partialEntries": 0,
+        "filledOrdersWithoutLedgerRows": 0,
+        "filledOrdersWithoutSystemRows": 0
+      },
+      {
+        "round": 3,
+        "mode": "orders",
+        "orders": 9433,
+        "ledgerRows": 23451,
+        "integrityOk": true,
+        "reconciliationOk": true,
+        "partialEntries": 0,
+        "filledOrdersWithoutLedgerRows": 0,
+        "filledOrdersWithoutSystemRows": 0
+      },
+      {
+        "round": 4,
+        "mode": "orders",
+        "orders": 11032,
+        "ledgerRows": 25851,
+        "integrityOk": true,
+        "reconciliationOk": true,
+        "partialEntries": 0,
+        "filledOrdersWithoutLedgerRows": 0,
+        "filledOrdersWithoutSystemRows": 0
+      },
+      {
+        "round": 5,
+        "mode": "orders",
+        "orders": 11729,
+        "ledgerRows": 26898,
+        "integrityOk": true,
+        "reconciliationOk": true,
+        "partialEntries": 0,
+        "filledOrdersWithoutLedgerRows": 0,
+        "filledOrdersWithoutSystemRows": 0
+      },
+      {
+        "round": 6,
+        "mode": "orders",
+        "orders": 12881,
+        "ledgerRows": 28626,
+        "integrityOk": true,
+        "reconciliationOk": true,
+        "partialEntries": 0,
+        "filledOrdersWithoutLedgerRows": 0,
+        "filledOrdersWithoutSystemRows": 0
+      },
+      {
+        "round": 7,
+        "mode": "open-tx",
+        "orders": 12881,
+        "ledgerRows": 28626,
+        "integrityOk": true,
+        "reconciliationOk": true,
+        "partialEntries": 0,
+        "filledOrdersWithoutLedgerRows": 0,
+        "filledOrdersWithoutSystemRows": 0
+      }
+    ]
+  },
+  "generatedAt": "2026-11-14T21:50:06.916Z",
+  "totalRuntimeSec": 386,
+  "failures": [],
+  "requestedLedgerRows": 500000
+}

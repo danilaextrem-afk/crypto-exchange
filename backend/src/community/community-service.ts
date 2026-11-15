@@ -17,6 +17,14 @@ export const REPORT_REASONS = ['spam', 'profit_promises', 'signals_selling', 'so
 export type ReportReason = (typeof REPORT_REASONS)[number];
 export const TARGET_TYPES = ['post', 'comment', 'profile'] as const;
 export type TargetType = (typeof TARGET_TYPES)[number];
+/** A small fixed set on purpose: no hype reactions. like = «нравится», useful = «полезно», question = «вопрос». */
+export const REACTION_KINDS = ['like', 'useful', 'question'] as const;
+export type ReactionKind = (typeof REACTION_KINDS)[number];
+export interface ReactionSummary {
+  counts: Record<ReactionKind, number>;
+  /** The viewer's own reactions on this target, in REACTION_KINDS order. */
+  mine: ReactionKind[];
+}
 
 export interface CommunityLimits {
   readonly newAccountCooldownMs: number;
@@ -26,6 +34,7 @@ export interface CommunityLimits {
   readonly comments: { capacity: number; refillPerSec: number };
   readonly reports: { capacity: number; refillPerSec: number };
   readonly profile: { capacity: number; refillPerSec: number };
+  readonly reactions: { capacity: number; refillPerSec: number };
 }
 
 export const DEFAULT_LIMITS: CommunityLimits = {
@@ -36,6 +45,7 @@ export const DEFAULT_LIMITS: CommunityLimits = {
   comments: { capacity: 8, refillPerSec: 1 / 10 },
   reports: { capacity: 5, refillPerSec: 1 / 20 },
   profile: { capacity: 10, refillPerSec: 1 / 30 },
+  reactions: { capacity: 20, refillPerSec: 1 / 2 },
 };
 
 export interface MemberView {
@@ -57,6 +67,7 @@ export interface PostView {
   editedAt: number | null;
   commentCount: number;
   mine: boolean;
+  reactions: ReactionSummary;
 }
 export interface CommentView {
   id: string;
@@ -66,6 +77,7 @@ export interface CommentView {
   createdAt: number;
   editedAt: number | null;
   mine: boolean;
+  reactions: ReactionSummary;
 }
 export interface Page<T> {
   items: T[];
@@ -136,7 +148,7 @@ interface ProfileRow {
 const STAFF_SQL = '(SELECT COUNT(*) FROM user_roles r WHERE r.user_id = p.user_id)';
 // Fixed SQL text built from constants (never from input); all values are bound parameters.
 const PROFILE_SELECT = 'SELECT p.id, p.user_id, p.display_name, p.bio, p.created_at, p.muted_until, ' + STAFF_SQL + ' AS staff FROM community_profiles p';
-const POST_FROM =
+export const POST_FROM =
   'SELECT x.seq, x.id, x.author_id, x.body, x.created_at, x.edited_at, x.deleted_at, x.hidden_at, ' +
   '(SELECT COUNT(*) FROM community_comments c WHERE c.post_id = x.id AND c.deleted_at IS NULL AND c.hidden_at IS NULL) AS comments, ' +
   'p.id AS m_id, p.display_name AS m_name, ' + STAFF_SQL + ' AS m_staff FROM community_posts x JOIN community_profiles p ON p.user_id = x.author_id';
@@ -145,6 +157,7 @@ const COMMENT_FROM =
   'p.id AS m_id, p.display_name AS m_name, ' + STAFF_SQL + ' AS m_staff FROM community_comments x JOIN community_profiles p ON p.user_id = x.author_id';
 const HIDE_SQL = { post: 'UPDATE community_posts SET hidden_at = ?, hidden_by = ?, hidden_reason = ? WHERE id = ?', comment: 'UPDATE community_comments SET hidden_at = ?, hidden_by = ?, hidden_reason = ? WHERE id = ?' } as const;
 const RESTORE_SQL = { post: 'UPDATE community_posts SET hidden_at = NULL, hidden_by = NULL, hidden_reason = NULL WHERE id = ?', comment: 'UPDATE community_comments SET hidden_at = NULL, hidden_by = NULL, hidden_reason = NULL WHERE id = ?' } as const;
+const emptySummary = (): ReactionSummary => ({ counts: { like: 0, useful: 0, question: 0 }, mine: [] });
 const notFound = () => new AppError(ErrorCodes.NOT_FOUND, 'Не найдено', 404);
 const conflict = (reason: string, message: string) => new AppError(ErrorCodes.INVALID_REQUEST, message, 409, { reason });
 
@@ -152,7 +165,7 @@ export class CommunityService {
   private readonly o: CommunityOptions;
   private readonly limits: CommunityLimits;
   private readonly newId: () => string;
-  private readonly limiters: Record<'posts' | 'comments' | 'reports' | 'profile', RateLimiter>;
+  private readonly limiters: Record<'posts' | 'comments' | 'reports' | 'profile' | 'reactions', RateLimiter>;
 
   constructor(options: CommunityOptions) {
     this.o = options;
@@ -160,7 +173,7 @@ export class CommunityService {
     this.newId = options.idFactory ?? (() => randomUUID());
     const now = () => options.clock.now();
     const make = (rule: { capacity: number; refillPerSec: number }) => new RateLimiter({ ...rule, maxKeys: 50_000, now });
-    this.limiters = { posts: make(this.limits.posts), comments: make(this.limits.comments), reports: make(this.limits.reports), profile: make(this.limits.profile) };
+    this.limiters = { posts: make(this.limits.posts), comments: make(this.limits.comments), reports: make(this.limits.reports), profile: make(this.limits.profile), reactions: make(this.limits.reactions) };
   }
 
   // ---------------------------------------------------------------- profiles
@@ -227,14 +240,18 @@ export class CommunityService {
     if (!d.allowed) throw new AppError(ErrorCodes.RATE_LIMITED, 'Слишком часто. Подождите немного.', 429, { reason: 'RATE_LIMITED', retryAfterMs: d.retryAfterMs });
   }
 
+  private assertNotMuted(profile: ProfileRow): void {
+    if (profile.muted_until !== null && Number(profile.muted_until) > this.o.clock.now()) {
+      throw new AppError(ErrorCodes.FORBIDDEN, 'Модератор временно ограничил вам публикации', 403, { reason: 'MUTED', mutedUntil: Number(profile.muted_until) });
+    }
+  }
+
   /** The member who may write: has a profile, is not muted, the account is old enough. */
   private writer(userId: string): ProfileRow {
     const profile = this.profileByUser(userId);
     if (profile === undefined) throw conflict('PROFILE_REQUIRED', 'Сначала выберите имя в сообществе');
+    this.assertNotMuted(profile);
     const now = this.o.clock.now();
-    if (profile.muted_until !== null && Number(profile.muted_until) > now) {
-      throw new AppError(ErrorCodes.FORBIDDEN, 'Модератор временно ограничил вам публикации', 403, { reason: 'MUTED', mutedUntil: Number(profile.muted_until) });
-    }
     const opens = this.accountCreatedAt(userId) + this.limits.newAccountCooldownMs;
     if (opens > now) throw new AppError(ErrorCodes.FORBIDDEN, 'Новый аккаунт: публиковать можно через несколько минут после регистрации', 403, { reason: 'NEW_ACCOUNT', retryAfterMs: opens - now, opensAt: opens });
     return profile;
@@ -251,8 +268,8 @@ export class CommunityService {
 
   // ---------------------------------------------------------------- posts
 
-  private presentPost(row: PostRow, viewer: string): PostView {
-    return { id: row.id, author: { id: row.m_id, displayName: row.m_name, staff: Number(row.m_staff) > 0 }, text: row.body, createdAt: Number(row.created_at), editedAt: row.edited_at === null ? null : Number(row.edited_at), commentCount: Number(row.comments), mine: row.author_id === viewer };
+  private presentPost(row: PostRow, viewer: string, reactions: ReactionSummary): PostView {
+    return { id: row.id, author: { id: row.m_id, displayName: row.m_name, staff: Number(row.m_staff) > 0 }, text: row.body, createdAt: Number(row.created_at), editedAt: row.edited_at === null ? null : Number(row.edited_at), commentCount: Number(row.comments), mine: row.author_id === viewer, reactions };
   }
 
   private postRow(id: string): PostRow | undefined {
@@ -274,7 +291,7 @@ export class CommunityService {
     void profile;
     const row = this.postRow(id);
     if (row === undefined) throw notFound();
-    return this.presentPost(row, userId);
+    return this.presentPost(row, userId, this.reactionsFor('post', [id], userId).get(id) ?? emptySummary());
   }
 
   listPosts(viewer: string, options: { limit: number; before: number | null; authorProfileId: string | null }): Page<PostView> {
@@ -284,22 +301,23 @@ export class CommunityService {
       if (p === undefined) throw notFound();
       authorUser = p.user_id;
     }
-    const rows = this.o.db.all<PostRow>(
-      POST_FROM + ' WHERE x.deleted_at IS NULL AND x.hidden_at IS NULL AND x.seq < ? AND (? IS NULL OR x.author_id = ?) ORDER BY x.seq DESC LIMIT ?',
-      options.before ?? Number.MAX_SAFE_INTEGER,
-      authorUser,
-      authorUser,
-      options.limit + 1,
-    );
+    // Two fixed statements instead of "(? IS NULL OR author_id = ?)": that form hides the author from the planner,
+    // which then walks the whole table by seq (measured in docs/final/db-check-result.json); this one uses community_posts_author.
+    const before = options.before ?? Number.MAX_SAFE_INTEGER;
+    const rows =
+      authorUser === null
+        ? this.o.db.all<PostRow>(POST_FROM + ' WHERE x.deleted_at IS NULL AND x.hidden_at IS NULL AND x.seq < ? ORDER BY x.seq DESC LIMIT ?', before, options.limit + 1)
+        : this.o.db.all<PostRow>(POST_FROM + ' WHERE x.author_id = ? AND x.deleted_at IS NULL AND x.hidden_at IS NULL AND x.seq < ? ORDER BY x.seq DESC LIMIT ?', authorUser, before, options.limit + 1);
     const page = rows.slice(0, options.limit);
     const last = page[page.length - 1];
-    return { items: page.map((r) => this.presentPost(r, viewer)), nextCursor: rows.length > options.limit && last !== undefined ? String(last.seq) : null };
+    const reactions = this.reactionsFor('post', page.map((r) => r.id), viewer);
+    return { items: page.map((r) => this.presentPost(r, viewer, reactions.get(r.id) ?? emptySummary())), nextCursor: rows.length > options.limit && last !== undefined ? String(last.seq) : null };
   }
 
   getPost(viewer: string, id: string): PostView {
     const row = this.postRow(id);
     if (row === undefined || row.deleted_at !== null || row.hidden_at !== null) throw notFound();
-    return this.presentPost(row, viewer);
+    return this.presentPost(row, viewer, this.reactionsFor('post', [id], viewer).get(id) ?? emptySummary());
   }
 
   editPost(userId: string, id: string, rawText: unknown): PostView {
@@ -324,8 +342,8 @@ export class CommunityService {
 
   // ---------------------------------------------------------------- comments
 
-  private presentComment(row: CommentRow, viewer: string): CommentView {
-    return { id: row.id, postId: row.post_id, author: { id: row.m_id, displayName: row.m_name, staff: Number(row.m_staff) > 0 }, text: row.body, createdAt: Number(row.created_at), editedAt: row.edited_at === null ? null : Number(row.edited_at), mine: row.author_id === viewer };
+  private presentComment(row: CommentRow, viewer: string, reactions: ReactionSummary): CommentView {
+    return { id: row.id, postId: row.post_id, author: { id: row.m_id, displayName: row.m_name, staff: Number(row.m_staff) > 0 }, text: row.body, createdAt: Number(row.created_at), editedAt: row.edited_at === null ? null : Number(row.edited_at), mine: row.author_id === viewer, reactions };
   }
 
   private commentRow(id: string): CommentRow | undefined {
@@ -352,7 +370,7 @@ export class CommunityService {
     });
     const row = this.commentRow(id);
     if (row === undefined) throw notFound();
-    return this.presentComment(row, userId);
+    return this.presentComment(row, userId, emptySummary());
   }
 
   listComments(viewer: string, postId: string, options: { limit: number; after: number | null }): Page<CommentView> {
@@ -361,7 +379,8 @@ export class CommunityService {
     const rows = this.o.db.all<CommentRow>(COMMENT_FROM + ' WHERE x.post_id = ? AND x.deleted_at IS NULL AND x.hidden_at IS NULL AND x.seq > ? ORDER BY x.seq ASC LIMIT ?', postId, options.after ?? 0, options.limit + 1);
     const page = rows.slice(0, options.limit);
     const last = page[page.length - 1];
-    return { items: page.map((r) => this.presentComment(r, viewer)), nextCursor: rows.length > options.limit && last !== undefined ? String(last.seq) : null };
+    const reactions = this.reactionsFor('comment', page.map((r) => r.id), viewer);
+    return { items: page.map((r) => this.presentComment(r, viewer, reactions.get(r.id) ?? emptySummary())), nextCursor: rows.length > options.limit && last !== undefined ? String(last.seq) : null };
   }
 
   editComment(userId: string, id: string, rawText: unknown): CommentView {
@@ -376,7 +395,7 @@ export class CommunityService {
     this.o.db.run('UPDATE community_comments SET body = ?, text_key = ?, edited_at = ? WHERE id = ? AND author_id = ?', clean.text, key, this.o.clock.now(), id, userId);
     const next = this.commentRow(id);
     if (next === undefined) throw notFound();
-    return this.presentComment(next, userId);
+    return this.presentComment(next, userId, this.reactionsFor('comment', [id], userId).get(id) ?? emptySummary());
   }
 
   deleteComment(userId: string, id: string): void {
@@ -384,6 +403,58 @@ export class CommunityService {
     if (row === undefined || row.deleted_at !== null) throw notFound();
     if (row.author_id !== userId) throw new AppError(ErrorCodes.FORBIDDEN, 'Это чужой комментарий', 403, { reason: 'NOT_OWNER' });
     this.o.db.run('UPDATE community_comments SET deleted_at = ? WHERE id = ? AND author_id = ?', this.o.clock.now(), id, userId);
+  }
+
+  // ---------------------------------------------------------------- reactions
+
+  /** Counts and the viewer's own reactions for several targets of one type, in two indexed queries (no N+1). */
+  private reactionsFor(type: 'post' | 'comment', ids: readonly string[], viewer: string): Map<string, ReactionSummary> {
+    const out = new Map<string, ReactionSummary>();
+    if (ids.length === 0) return out;
+    // The id list is one bound JSON parameter read with json_each: no SQL text is built from input.
+    const list = JSON.stringify(ids);
+    for (const id of ids) out.set(id, emptySummary());
+    const counts = this.o.db.all<{ target_id: string; kind: ReactionKind; n: number }>('SELECT target_id, kind, COUNT(*) AS n FROM community_reactions WHERE target_type = ? AND target_id IN (SELECT value FROM json_each(?)) GROUP BY target_id, kind', type, list);
+    for (const c of counts) {
+      const summary = out.get(c.target_id);
+      if (summary !== undefined) summary.counts[c.kind] = Number(c.n);
+    }
+    const mine = this.o.db.all<{ target_id: string; kind: ReactionKind }>('SELECT target_id, kind FROM community_reactions WHERE user_id = ? AND target_type = ? AND target_id IN (SELECT value FROM json_each(?))', viewer, type, list);
+    for (const m of mine) out.get(m.target_id)?.mine.push(m.kind);
+    for (const summary of out.values()) summary.mine.sort((a, b) => REACTION_KINDS.indexOf(a) - REACTION_KINDS.indexOf(b));
+    return out;
+  }
+
+  /** A target the public can see (not deleted, not hidden, and a comment's post too), else 404 — the same answer for missing and hidden (no IDOR probing). */
+  private assertReactable(type: 'post' | 'comment', id: string): void {
+    if (type === 'post') {
+      const r = this.postRow(id);
+      if (r === undefined || r.deleted_at !== null || r.hidden_at !== null) throw notFound();
+      return;
+    }
+    const c = this.commentRow(id);
+    if (c === undefined || c.deleted_at !== null || c.hidden_at !== null) throw notFound();
+    const p = this.postRow(c.post_id);
+    if (p === undefined || p.deleted_at !== null || p.hidden_at !== null) throw notFound();
+  }
+
+  /**
+   * Sets one reaction on or off (a state, not a flip: repeating the same request changes nothing).
+   * A reaction needs a profile and is refused while muted; taking one back is always allowed.
+   * No notifications are sent for reactions (no spam, nothing to aggregate): authors see the counts.
+   */
+  setReaction(userId: string, type: 'post' | 'comment', targetId: string, kind: ReactionKind, active: boolean): ReactionSummary {
+    this.take('reactions', userId);
+    const profile = this.profileByUser(userId);
+    if (profile === undefined) throw conflict('PROFILE_REQUIRED', 'Сначала выберите имя в сообществе');
+    this.assertReactable(type, targetId);
+    if (active) {
+      this.assertNotMuted(profile);
+      this.o.db.run('INSERT OR IGNORE INTO community_reactions (user_id, target_type, target_id, kind, created_at) VALUES (?, ?, ?, ?, ?)', userId, type, targetId, kind, this.o.clock.now());
+    } else {
+      this.o.db.run('DELETE FROM community_reactions WHERE user_id = ? AND target_type = ? AND target_id = ? AND kind = ?', userId, type, targetId, kind);
+    }
+    return this.reactionsFor(type, [targetId], userId).get(targetId) ?? emptySummary();
   }
 
   // ---------------------------------------------------------------- reports
@@ -471,15 +542,39 @@ export class CommunityService {
     return { userId: r.author_id, hidden: r.hidden_at !== null };
   }
 
-  hide(actor: string, ip: string | null, input: { targetType: 'post' | 'comment'; targetId: string; reason: string }): void {
+  hide(actor: string, ip: string | null, input: { targetType: 'post' | 'comment'; targetId: string; reason: string; purgeReactions?: boolean }): void {
     const owner = this.authorOf(input.targetType, input.targetId);
+    let purged = 0;
     this.o.db.transaction(() => {
       this.o.db.run(HIDE_SQL[input.targetType], this.o.clock.now(), actor, input.reason, input.targetId);
+      // Hidden content shows no counts anyway; purging also drops the reactions so a later restore starts clean.
+      if (input.purgeReactions === true) purged = this.deleteTargetReactions(input.targetType, input.targetId);
       if (!owner.hidden) {
         this.o.notifications.create(owner.userId, { kind: 'system', title: 'Материал скрыт модератором', body: `Ваш${input.targetType === 'post' ? 'а публикация' : ' комментарий'} скрыт(а) за нарушение правил сообщества. Причина: ${input.reason.slice(0, 200)}`, data: { type: 'community_hidden', targetType: input.targetType, targetId: input.targetId } });
       }
     });
-    this.actorAudit(actor, ip, { action: 'hide', target: input.targetType, id: input.targetId, owner: owner.userId });
+    this.actorAudit(actor, ip, { action: 'hide', target: input.targetType, id: input.targetId, owner: owner.userId, reactionsPurged: purged });
+  }
+
+  private deleteTargetReactions(type: 'post' | 'comment', id: string): number {
+    const n = Number(this.o.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM community_reactions WHERE target_type = ? AND target_id = ?', type, id)?.n ?? 0);
+    if (n > 0) this.o.db.run('DELETE FROM community_reactions WHERE target_type = ? AND target_id = ?', type, id);
+    return n;
+  }
+
+  private deleteUserReactions(userId: string): number {
+    const n = Number(this.o.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM community_reactions WHERE user_id = ?', userId)?.n ?? 0);
+    if (n > 0) this.o.db.run('DELETE FROM community_reactions WHERE user_id = ?', userId);
+    return n;
+  }
+
+  /** Removes every reaction a member has given (reaction abuse). Audited with the number removed. */
+  removeUserReactions(actor: string, ip: string | null, input: { profileId: string; reason: string }): { removed: number } {
+    const p = this.profileById(input.profileId);
+    if (p === undefined) throw notFound();
+    const removed = this.deleteUserReactions(p.user_id);
+    this.actorAudit(actor, ip, { action: 'reactions_remove', target: 'profile', id: p.id, removed, reason: input.reason.slice(0, 200) });
+    return { removed };
   }
 
   restore(actor: string, ip: string | null, input: { targetType: 'post' | 'comment'; targetId: string }): void {

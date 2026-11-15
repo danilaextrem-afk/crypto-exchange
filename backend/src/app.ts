@@ -1,5 +1,6 @@
 import { buildAssistantContext, topicsOf } from './ai/assistant-context.ts';
 import type { AssistantRequestContext } from './ai/assistant-context.ts';
+import { randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { createServer } from 'node:http';
@@ -52,6 +53,9 @@ import { AdminService } from './admin/admin-service.ts';
 import { FeatureFlags } from './admin/feature-flags.ts';
 import { FuturesService } from './futures/futures-service.ts';
 import { CommunityService } from './community/community-service.ts';
+import { createCompliance, defaultProviders } from './compliance/compliance-service.ts';
+import type { ComplianceBundle, ComplianceProviders } from './compliance/compliance-service.ts';
+import { defaultComplianceConfig } from './compliance/config.ts';
 import { LiquidityAggregator } from './liquidity/aggregator.ts';
 import { VENUES } from './liquidity/venues.ts';
 import { loadIntelligence, pairIntelligence } from './market-data/intelligence.ts';
@@ -77,6 +81,11 @@ export interface AppDeps {
   readonly snapshotStore?: SnapshotStore;
   /** LIVE trading test hooks (transport spy, mock venue, gates file, compliance). Production uses none. */
   readonly live?: Partial<Pick<LiveTradingDeps, 'transport' | 'venue' | 'wsFactory' | 'compliance' | 'readFile' | 'sleep' | 'priceReference' | 'venueTimeoutMs' | 'streamTiming'>>;
+  /**
+   * Replaces the compliance providers (identity, sanctions screening, GeoIP). Production never sets it:
+   * only the Null providers exist there. Providers of kind 'test' are refused when NODE_ENV=production.
+   */
+  readonly complianceProviders?: Partial<ComplianceProviders>;
 }
 
 export interface App {
@@ -87,6 +96,8 @@ export interface App {
   readonly ledger: DemoLedger;
   readonly futures: FuturesService;
   readonly flags: FeatureFlags;
+  /** Compliance layer; `compliance.gate` is the port live-trading code must ask before every live action (default: denies). */
+  readonly compliance: ComplianceBundle;
   readonly portfolio: PortfolioService;
   readonly notifications: NotificationsService;
   readonly alerts: AlertsService;
@@ -240,6 +251,11 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
     onLiquidated: (userId, position) => {
       audit.record('futures.liquidated', { userId, details: { positionId: position.positionId, symbol: position.symbol, side: position.side, leverage: position.leverage } });
       notifications.create(userId, { kind: 'system', title: `Демо-позиция ликвидирована: ${position.symbol}`, body: `${position.side === 'LONG' ? 'Лонг' : 'Шорт'} ${position.leverage}x достиг цены ликвидации, вся маржа позиции списана. Средства виртуальные (DEMO).`, data: { symbol: position.symbol } });
+    },
+    onTriggered: (userId, position, reason) => {
+      const stop = reason === 'STOP_LOSS';
+      audit.record(stop ? 'futures.stop_loss' : 'futures.take_profit', { userId, details: { positionId: position.positionId, symbol: position.symbol, side: position.side, closePrice: position.closePrice, realizedPnl: position.realizedPnl } });
+      notifications.create(userId, { kind: 'system', title: `${stop ? 'Сработал стоп-лосс' : 'Сработал тейк-профит'}: ${position.symbol}`, body: `${position.side === 'LONG' ? 'Лонг' : 'Шорт'} ${position.leverage}x закрыт по цене ${position.closePrice ?? '—'}, результат ${position.realizedPnl} ${config.markets.quoteAsset}. Средства виртуальные (DEMO).`, data: { symbol: position.symbol } });
     }, ...ids });
   const portfolio = new PortfolioService({ futures, ledger, marks, config: config.demo, quoteAsset: config.markets.quoteAsset, db, clock });
   const journal = new JournalService({ db, clock, events: (userId) => portfolio.events(userId), precision: config.demo.quotePrecision });
@@ -319,13 +335,28 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
   // Final release: staff roles and actions; feature flags and maintenance mode.
   const flags = new FeatureFlags({ db, clock });
   const admin = new AdminService({ db, clock, audit: (event, context) => audit.record(event, context), bootstrapAdmins: config.ops.adminEmails });
+  const providers: ComplianceProviders = { ...defaultProviders(), ...deps.complianceProviders };
+  if (config.nodeEnv === 'production' && Object.values(providers).some((p) => p.kind === 'test')) throw new Error('A test compliance provider can not be used when NODE_ENV=production');
+  const compliance = createCompliance({
+    db,
+    clock,
+    audit: (event, context) => audit.record(event, context),
+    config: config.compliance ?? defaultComplianceConfig(),
+    newId: deps.idFactory ?? (() => randomUUID()),
+    ipHash: (ip) => secrets.ipHash(ip),
+    providers,
+  });
   const community = new CommunityService({ db, clock, notifications, audit: (event, context) => audit.record(event, context), ...ids });
   accounts.setHooks({
     // Final release: every sign-in leaves a notice, so a stranger's sign-in does not go unnoticed.
     onSignedIn: (userId, client) =>
       notifications.create(userId, { kind: 'security', title: 'Новый вход в аккаунт', body: `Вход выполнен: ${client.slice(0, 60)}, ${new Date(clock.now()).toISOString().slice(0, 16).replace('T', ' ')} UTC. Если это были не вы — смените пароль и завершите все сеансы.` }),
     // Phase 12: a deleted account returns its DEMO funds to the system side, so the books still balance.
-    onBeforeDelete: (userId) => ledger.burnFunds(userId),
+    onBeforeDelete: (userId) => {
+      ledger.burnFunds(userId);
+      // Compliance records outlive the account for their retention period; the erasure request starts the clock.
+      compliance.onAccountDeleted(userId);
+    },
     onUserCreated: (userId) => {
       admin.bootstrap();
       ledger.ensureAccount(userId);
@@ -488,12 +519,14 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
       return result !== undefined && result.ok ? result.quote.ask.toString() : null;
     },
     audit: (event, context) => audit.record(event, context),
+    // The compliance layer's gate (default wiring denies every live action).
+    compliance: compliance.gate,
     ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
     ...(deps.idFactory ? { idFactory: deps.idFactory } : {}),
     ...deps.live,
   });
   const httpLog = logger.child({ component: 'http-api' });
-  const api = createHttpHandler({ config, clock, logger: httpLog, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist, candles, marketStats, metrics, securityMonitor, gauges, dbPing, integrity: () => checkIntegrity(db, () => clock.now()), journal, liquidity, reconciliation, admin, flags, futures, community, passkeys, live, adminStatus: () => ({
+  const api = createHttpHandler({ config, clock, logger: httpLog, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist, candles, marketStats, metrics, securityMonitor, gauges, dbPing, integrity: () => checkIntegrity(db, () => clock.now()), journal, liquidity, reconciliation, admin, flags, futures, community, compliance, passkeys, live, adminStatus: () => ({
     markets: hub.pairs.map((p) => ({ symbol: p.symbol, status: p.market.getState().status })),
     liquidity: liquidity.enabled ? liquidity.views().map((v) => ({ symbol: v.symbol, quality: v.quality, sources: v.consensus.sources })) : [],
     books: reconciliation.lastReport === null ? null : { ok: reconciliation.lastReport.ok, checkedAt: reconciliation.lastReport.checkedAt },
@@ -546,6 +579,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
   let started = false;
   let stopped = false;
   let auditTimer: unknown = null;
+  let complianceTimer: unknown = null;
   let snapshotTimer: unknown = null;
   let matchTimer: unknown = null;
   let backupTimer: unknown = null;
@@ -571,6 +605,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
     ledger,
     futures,
     flags,
+    compliance,
     portfolio,
     notifications,
     alerts,
@@ -620,6 +655,8 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
       };
       housekeeping();
       auditTimer = clock.setInterval(housekeeping, 6 * 3_600_000);
+      // Compliance: KYC expiry, periodic sanctions re-screening, retention purge.
+      complianceTimer = clock.setInterval(() => void compliance.runPeriodic(), 3_600_000);
       watchTimer = clock.setInterval(() => watcher.tick(), 15_000);
       // DEMO value history: once an hour every account gets today's value (if all prices are live),
       // so the history has a point for each day even when the user does not open the app.
@@ -660,9 +697,9 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
           logger.warn('Limit order matching failed', { error });
         }
         try {
-          futures.checkLiquidations();
+          futures.checkTriggers();
         } catch (error) {
-          logger.warn('Futures liquidation check failed', { error });
+          logger.warn('Futures trigger check failed', { error });
         }
       }, config.demo.limitCheckMs);
       await new Promise<void>((resolve, reject) => {
@@ -685,6 +722,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
       loopDelay.disable();
       if (watchTimer !== null) clock.clearInterval(watchTimer);
       if (auditTimer !== null) clock.clearInterval(auditTimer);
+      if (complianceTimer !== null) clock.clearInterval(complianceTimer);
       if (snapshotTimer !== null) clock.clearInterval(snapshotTimer);
       if (matchTimer !== null) clock.clearInterval(matchTimer);
       if (backupTimer !== null) clock.clearInterval(backupTimer);

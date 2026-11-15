@@ -5,6 +5,8 @@ import { ConfigError } from '../common/errors.ts';
 import type { LogLevel } from '../common/logger.ts';
 import { readPasskeyConfig } from '../security/webauthn/passkey-config.ts';
 import type { PasskeyConfig } from '../security/webauthn/passkey-config.ts';
+import type { ComplianceConfig } from '../compliance/config.ts';
+import { normalizeCountry } from '../compliance/config.ts';
 
 export type Env = Readonly<Record<string, string | undefined>>;
 
@@ -84,6 +86,22 @@ export interface SpreadSettings {
   readonly maxRawSpreadPercent: Decimal;
 }
 
+/** FUTURES_MAX_LEVERAGE_BY_PAIR="BTCUSDT:20,ETHUSDT:10": per-pair maximum leverage (1–20, a configured pair only). */
+function futuresLeverageByPair(r: Reader, symbols: readonly string[]): Record<string, number> {
+  const text = r.str('FUTURES_MAX_LEVERAGE_BY_PAIR', '', /^([A-Z0-9]{4,20}:\d{1,2})?(,[A-Z0-9]{4,20}:\d{1,2})*$/);
+  const out: Record<string, number> = {};
+  for (const part of text === '' ? [] : text.split(',')) {
+    const [symbol = '', value = ''] = part.split(':');
+    const leverage = Number(value);
+    if (!symbols.includes(symbol) || !Number.isInteger(leverage) || leverage < 1 || leverage > 20) {
+      r.problems.push(`FUTURES_MAX_LEVERAGE_BY_PAIR entry "${part}" must be a configured pair with leverage 1–20`);
+      continue;
+    }
+    out[symbol] = leverage;
+  }
+  return out;
+}
+
 export interface DemoConfig {
   readonly feePercent: Decimal;
   readonly initialQuoteBalance: Decimal;
@@ -99,6 +117,12 @@ export interface DemoConfig {
   readonly limitPriceBandPercent: Decimal;
   /** Phase 5: how often open limit orders are checked against the live price, ms. */
   readonly limitCheckMs: number;
+  /** Futures simulator risk limits (virtual funds): open positions per account. */
+  readonly futuresMaxOpenPositions: number;
+  /** Futures simulator: total isolated margin may be at most this share (%) of the account's DEMO equity. */
+  readonly futuresMaxMarginSharePercent: Decimal;
+  /** Futures simulator: a lower maximum leverage for some pairs (symbol → leverage); other pairs use the global maximum. */
+  readonly futuresMaxLeverageByPair: Readonly<Record<string, number>>;
 }
 
 export interface ApiConfig {
@@ -320,6 +344,8 @@ export interface AppConfig {
   readonly liquidity: LiquidityConfig;
   /** Passkeys (WebAuthn): RP ID, allowed origins; optional so that older code and tests keep working. */
   readonly passkeys?: PasskeyConfig;
+  /** Compliance layer (KYC/AML readiness); optional so that older code and tests keep working (then: everything live is denied). */
+  readonly compliance?: ComplianceConfig;
   /** Phase 10: notices about outages and suspicious traffic (optional for older code and tests). */
   readonly incidents?: IncidentConfig;
   /** LIVE trading infrastructure (src/live-trading). Off by default; optional for older code and tests. */
@@ -352,8 +378,6 @@ export interface LiveConfig {
   readonly gatesFile: string | undefined;
   /** Optional SHA-256 (hex) the gates file must match. */
   readonly gatesFileSha256: string | undefined;
-  /** ISO 3166-1 alpha-2 codes; empty = nobody. */
-  readonly allowedJurisdictions: readonly string[];
   /** Symbols LIVE orders may use; empty = none. */
   readonly allowedSymbols: readonly string[];
   /** Derivatives (linear) need this AND the admin flag live_derivatives. */
@@ -593,6 +617,9 @@ export function loadConfig(env: Env): AppConfig {
     maxOpenOrders: r.int('DEMO_MAX_OPEN_ORDERS', 50, 1, 500),
     limitPriceBandPercent: r.dec('DEMO_LIMIT_PRICE_BAND_PERCENT', '50', '0', '95', { exclusiveMin: true }),
     limitCheckMs: r.int('DEMO_LIMIT_CHECK_MS', 1_000, 100, 60_000),
+    futuresMaxOpenPositions: r.int('FUTURES_MAX_OPEN_POSITIONS', 20, 1, 100),
+    futuresMaxMarginSharePercent: r.dec('FUTURES_MAX_MARGIN_SHARE_PERCENT', '90', '0', '100', { exclusiveMin: true }),
+    futuresMaxLeverageByPair: futuresLeverageByPair(r, pairs.map((p) => p.symbol)),
   };
   if (demo.defaultMaxSlippagePercent.gt(demo.maxSlippagePercentLimit)) {
     r.problems.push('DEMO_DEFAULT_MAX_SLIPPAGE_PERCENT must not exceed DEMO_MAX_SLIPPAGE_PERCENT_LIMIT');
@@ -835,8 +862,6 @@ export function loadConfig(env: Env): AppConfig {
   for (const [name, value] of [['LIVE_BYBIT_REST_URL', liveRestOverride], ['LIVE_BYBIT_WS_URL', liveWsOverride]] as const) {
     if (value !== undefined && (production || !isLoopbackUrl(value))) r.problems.push(`${name} is for local tests only: a loopback URL outside production (the venue host is chosen by LIVE_VENUE_ENV)`);
   }
-  const jurisdictions = r.list('LIVE_ALLOWED_JURISDICTIONS').map((j) => j.toUpperCase());
-  if (jurisdictions.some((j) => !/^[A-Z]{2}$/.test(j))) r.problems.push('LIVE_ALLOWED_JURISDICTIONS must list ISO 3166-1 alpha-2 codes, e.g. DE,FR');
   const liveSymbols = r.list('LIVE_ALLOWED_SYMBOLS').map((s) => s.toUpperCase());
   if (liveSymbols.some((s) => !/^[A-Z0-9]{4,20}$/.test(s))) r.problems.push('LIVE_ALLOWED_SYMBOLS must list symbols like BTCUSDT');
   const gatesSha = r.optionalStr('LIVE_GATES_SHA256');
@@ -850,7 +875,6 @@ export function loadConfig(env: Env): AppConfig {
     wsUrlOverride: liveWsOverride,
     gatesFile: r.optionalStr('LIVE_GATES_FILE'),
     gatesFileSha256: gatesSha,
-    allowedJurisdictions: jurisdictions,
     allowedSymbols: liveSymbols,
     derivativesEnabled: r.bool('LIVE_DERIVATIVES_ENABLED', false),
     maxOrderNotional: r.dec('LIVE_MAX_ORDER_NOTIONAL', '100', '0', '10000000', { exclusiveMin: true }),
@@ -867,8 +891,47 @@ export function loadConfig(env: Env): AppConfig {
   if (live.maxDailyNotionalPerUser.gt(live.maxDailyNotionalGlobal)) r.problems.push('LIVE_MAX_DAILY_NOTIONAL_PER_USER must not exceed LIVE_MAX_DAILY_NOTIONAL_GLOBAL');
   // Venue credentials are sealed with the server secret: with LIVE on in production it must live outside the database.
   if (live.enabled && production && serverSecret === undefined) r.problems.push('LIVE_TRADING_ENABLED=true needs SERVER_SECRET in production (venue keys are encrypted with it)');
+  // Compliance (KYC/AML readiness): every default is the restrictive one; see src/compliance/config.ts.
+  const countryList = (name: string, items: string[]): string[] => {
+    const out: string[] = [];
+    for (const item of items) {
+      const code = normalizeCountry(item);
+      if (code === null) r.problems.push(`${name} must be a comma-separated list of two-letter ISO country codes`);
+      else if (!out.includes(code)) out.push(code);
+    }
+    return out;
+  };
+  const complianceSecret = r.str('COMPLIANCE_KYC_WEBHOOK_SECRET', '');
+  if (complianceSecret !== '' && complianceSecret.length < 32) r.problems.push('COMPLIANCE_KYC_WEBHOOK_SECRET must be at least 32 characters');
+  const complianceLiveEnabled = r.bool('COMPLIANCE_LIVE_ENABLED', false);
+  if (complianceLiveEnabled && production) r.problems.push('COMPLIANCE_LIVE_ENABLED=true is not accepted by this build: no identity, screening or broker provider is integrated');
+  const compliance: ComplianceConfig = {
+    liveEnabled: complianceLiveEnabled,
+    allowedCountries: countryList('COMPLIANCE_ALLOWED_COUNTRIES', r.list('COMPLIANCE_ALLOWED_COUNTRIES')),
+    deniedCountries: countryList('COMPLIANCE_DENIED_COUNTRIES', r.list('COMPLIANCE_DENIED_COUNTRIES')),
+    kycProvider: r.oneOf('COMPLIANCE_KYC_PROVIDER', 'none', ['none'] as const),
+    screeningProvider: r.oneOf('COMPLIANCE_SCREENING_PROVIDER', 'none', ['none'] as const),
+    geoIpProvider: r.oneOf('COMPLIANCE_GEOIP_PROVIDER', 'none', ['none'] as const),
+    kycWebhookSecret: complianceSecret,
+    webhookToleranceMs: r.int('COMPLIANCE_WEBHOOK_TOLERANCE_SECONDS', 300, 30, 3_600) * 1000,
+    kycValidityMs: r.int('COMPLIANCE_KYC_VALIDITY_DAYS', 365, 1, 3_650) * 86_400_000,
+    screeningIntervalMs: r.int('COMPLIANCE_SCREENING_INTERVAL_HOURS', 24, 1, 8_760) * 3_600_000,
+    screeningMaxAgeMs: r.int('COMPLIANCE_SCREENING_MAX_AGE_HOURS', 72, 1, 8_760) * 3_600_000,
+    monitor: {
+      maxOrderNotional: r.dec('COMPLIANCE_MAX_ORDER_NOTIONAL', '0', '0', '1000000000'),
+      maxDailyNotional: r.dec('COMPLIANCE_MAX_DAILY_NOTIONAL', '0', '0', '1000000000'),
+      maxOrdersPerHour: r.int('COMPLIANCE_MAX_ORDERS_PER_HOUR', 0, 0, 100_000),
+    },
+    retentionDays: {
+      kyc: r.int('COMPLIANCE_RETENTION_KYC_DAYS', 1825, 1, 36_500),
+      aml: r.int('COMPLIANCE_RETENTION_AML_DAYS', 1825, 1, 36_500),
+      consent: r.int('COMPLIANCE_RETENTION_CONSENT_DAYS', 1825, 1, 36_500),
+      monitoring: r.int('COMPLIANCE_RETENTION_MONITORING_DAYS', 365, 1, 36_500),
+    },
+  };
+  if (compliance.screeningMaxAgeMs < compliance.screeningIntervalMs) r.problems.push('COMPLIANCE_SCREENING_MAX_AGE_HOURS must not be shorter than COMPLIANCE_SCREENING_INTERVAL_HOURS');
   if (r.problems.length > 0) throw new ConfigError(r.problems);
-  return { nodeEnv, host, port, logLevel, trustProxy, trustProxyHops, databasePath, backup, remoteBackup, market, markets, spread, demo, api, auth, ws, coingecko, alerts, ai, support, email, ops, incidents, securityMonitor, liquidity, passkeys, live };
+  return { nodeEnv, host, port, logLevel, trustProxy, trustProxyHops, databasePath, backup, remoteBackup, market, markets, spread, demo, api, auth, ws, coingecko, alerts, ai, support, email, ops, incidents, securityMonitor, liquidity, passkeys, compliance, live };
 }
 
 function toNumber(value: Decimal | undefined): number | null {

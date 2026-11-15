@@ -24,7 +24,6 @@ export function liveConfig(mock: MockBybitV5 | null, env: Record<string, string>
     LIVE_TRADING_ENABLED: 'true',
     ...(mock !== null ? { LIVE_BYBIT_REST_URL: mock.url, LIVE_BYBIT_WS_URL: mock.wsUrl } : {}),
     LIVE_GATES_FILE: GATES_PATH,
-    LIVE_ALLOWED_JURISDICTIONS: 'DE',
     LIVE_ALLOWED_SYMBOLS: 'BTCUSDT',
     LIVE_UNKNOWN_GRACE_MS: '10000',
     LIVE_RECONCILE_INTERVAL_MS: '5000',
@@ -41,7 +40,7 @@ export interface LiveHarness {
   readonly logs: string[];
   readonly flags: { live_trading: boolean; live_derivatives: boolean };
   readonly gateFile: { text: string | null };
-  readonly compliance: { allowed: boolean; jurisdiction: string | null };
+  readonly compliance: { allowed: boolean };
   readonly strong: { ok: boolean };
   readonly secrets: ServerSecrets;
   user(id?: string): string;
@@ -58,7 +57,7 @@ export async function liveHarness(options: { env?: Record<string, string>; deps?
   const logger = options.logger ?? createLogger({ level: 'debug', sink: (line) => logs.push(line) });
   const flags = { live_trading: true, live_derivatives: false };
   const gateFile: { text: string | null } = { text: gatesDoc() };
-  const compliance = { allowed: true, jurisdiction: 'DE' as string | null };
+  const compliance = { allowed: true };
   const strong = { ok: true };
   const secrets = new ServerSecrets(db, 'test-server-secret-'.padEnd(48, 'x'));
   const live = createLiveMode({
@@ -69,7 +68,7 @@ export async function liveHarness(options: { env?: Record<string, string>; deps?
     secrets,
     flags: { isLiveOn: (key) => flags[key] },
     strongAuth: () => strong.ok,
-    compliance: { check: () => ({ allowed: compliance.allowed, reason: 'test', jurisdiction: compliance.jurisdiction }) },
+    compliance: { evaluate: (_u: string, action: 'live.link_account' | 'live.trade_spot' | 'live.trade_derivatives') => (compliance.allowed ? { allowed: true as const, action, evaluatedAt: Date.now() } : { allowed: false as const, action, evaluatedAt: Date.now(), reasons: ['KYC_NOT_STARTED' as const, 'SANCTIONS_MATCH' as const] }) },
     priceReference: () => '60000',
     readFile: (path) => (path === GATES_PATH ? gateFile.text : null),
     venueTimeoutMs: 400,

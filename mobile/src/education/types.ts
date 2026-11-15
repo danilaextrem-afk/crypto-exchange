@@ -32,6 +32,21 @@ export interface Lesson {
   quiz: QuizQuestion[];
 }
 
+export type FaqGroupId = 'account' | 'demo' | 'futures' | 'chart' | 'community' | 'ai';
+
+export interface FaqGroup {
+  id: FaqGroupId;
+  title: string;
+}
+
+export interface FaqEntry {
+  id: string;
+  group: FaqGroupId;
+  question: string;
+  /** 2–4 sentences. */
+  answer: string;
+}
+
 export interface Course {
   id: CourseId;
   title: string;
