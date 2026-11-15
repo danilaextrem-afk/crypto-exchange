@@ -60,7 +60,8 @@ await new Promise((resolve, reject) => {
 
 const require = createRequire(join(root, 'tools', 'web-preview', 'e2e.mjs'));
 const { chromium } = require('playwright');
-const browser = await chromium.launch();
+// CI uses Playwright's bundled Chromium; E2E_BROWSER_PATH points at a system Chrome for local runs.
+const browser = await chromium.launch(process.env.E2E_BROWSER_PATH ? { executablePath: process.env.E2E_BROWSER_PATH, args: ['--no-sandbox'] } : {});
 const results = [];
 const pageErrors = [];
 let failed = false;
@@ -288,7 +289,7 @@ for (const [label, viewport] of [
     await p.getByRole('button', { name: 'У меня есть аккаунт' }).click();
     await p.getByLabel('Почта').fill(email);
     await p.getByLabel('Пароль', { exact: true }).fill(password);
-    await p.getByRole('button', { name: 'Войти' }).last().click();
+    await p.getByRole('button', { name: 'Войти', exact: true }).last().click();
     await p.getByText('Демо-счёт').first().waitFor({ timeout: 20_000 });
     await p.getByRole('tab', { name: 'Торговля' }).click();
     await p.getByText('LIVE', { exact: true }).first().waitFor({ timeout: 20_000 });

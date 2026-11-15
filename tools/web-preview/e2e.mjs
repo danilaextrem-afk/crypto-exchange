@@ -83,7 +83,8 @@ async function step(name, fn) {
 }
 
 let backend = await startBackend();
-const browser = await chromium.launch();
+// CI uses Playwright's bundled Chromium; E2E_BROWSER_PATH points at a system Chrome for local runs.
+const browser = await chromium.launch(process.env.E2E_BROWSER_PATH ? { executablePath: process.env.E2E_BROWSER_PATH, args: ['--no-sandbox'] } : {});
 const page = await browser.newPage({ viewport: { width: 460, height: 900 }, deviceScaleFactor: 2 });
 page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
 if (process.env.E2E_DEBUG) {
@@ -427,11 +428,11 @@ try {
     await button('У меня есть аккаунт').click();
     await page.getByLabel('Почта').fill(email);
     await page.getByLabel('Пароль', { exact: true }).fill('wrong-pass-1');
-    await page.getByRole('button', { name: 'Войти' }).click();
+    await page.getByRole('button', { name: 'Войти', exact: true }).click();
     await text('Неверная почта или пароль').waitFor({ timeout: 10_000 });
     await shot('23-login-error');
     await page.getByLabel('Пароль', { exact: true }).fill(password);
-    await page.getByRole('button', { name: 'Войти' }).click();
+    await page.getByRole('button', { name: 'Войти', exact: true }).click();
     // Signed in = the tab bar and the dashboard are there («Демо-счёт» alone also appears on the
     // login screen's subtitle).
     await page.locator('.tab', { hasText: 'Главная' }).waitFor({ timeout: 15_000 });
@@ -448,7 +449,7 @@ try {
     await button('У меня есть аккаунт').click();
     await page.getByLabel('Почта').fill(email);
     await page.getByLabel('Пароль', { exact: true }).fill(password);
-    await page.getByRole('button', { name: 'Войти' }).click();
+    await page.getByRole('button', { name: 'Войти', exact: true }).click();
     await page.locator('.tab', { hasText: 'Главная' }).waitFor({ timeout: 15_000 });
   };
   const ask = async (question) => {
@@ -714,16 +715,16 @@ try {
     await button('У меня есть аккаунт').click();
     await page.getByLabel('Почта').fill(email);
     await page.getByLabel('Пароль', { exact: true }).fill(password);
-    await page.getByRole('button', { name: 'Войти' }).click();
+    await page.getByRole('button', { name: 'Войти', exact: true }).click();
     // The password alone is not enough now.
     await text('Код входа').waitFor({ timeout: 10_000 });
     await page.getByLabel('Код из приложения').fill(totp(secret));
-    await page.getByRole('button', { name: 'Войти' }).click();
+    await page.getByRole('button', { name: 'Войти', exact: true }).click();
     // The code used to switch it on is spent (same 30 s step): refused. The next one is accepted.
     await text('уже использован').waitFor({ timeout: 10_000 });
     await shot('49-mfa-code-step');
     await page.getByLabel('Код из приложения').fill(totp(secret, 1));
-    await page.getByRole('button', { name: 'Войти' }).click();
+    await page.getByRole('button', { name: 'Войти', exact: true }).click();
     await page.locator('.tab', { hasText: 'Главная' }).waitFor({ timeout: 15_000 });
   });
   await step('final release: admin panel — role from ADMIN_EMAILS, overview, users, maintenance switched on and off with the password, security trail', async () => {
