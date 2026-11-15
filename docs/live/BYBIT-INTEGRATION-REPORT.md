@@ -158,5 +158,5 @@ documented; the code then fails closed or keeps the feature behind an interface.
 
 VeltriX does **not** use proxies, alternate hosts or regional domains to reach Bybit. A 403 from the venue is
 surfaced as `VENUE_UNAVAILABLE_REGION` (or the rate-limit variant), the order is not retried, and the
-Operations runbook decides. Serving users only from allowed jurisdictions is a Legal-gate decision
-(`LIVE_ALLOWED_JURISDICTIONS`, empty by default = nobody).
+Operations runbook decides. Serving users only from allowed jurisdictions is enforced by the compliance
+layer's gate (`COMPLIANCE_ALLOWED_COUNTRIES`, empty by default = nobody) and is a Legal-gate decision.
