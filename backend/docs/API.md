@@ -649,6 +649,27 @@ Phase 12. Только с `OPS_TOKEN` (как остальные `/v1/ops/*`). �
 | `FEATURE_DISABLED` | 503 / 409 | функция не настроена на сервере (обращения без вебхука; подтверждение почты выключено) |
 | `INTERNAL_ERROR` | 500 | внутренняя ошибка; подробности только в журнале сервера |
 
+### Причины (`error.details.reason`)
+
+Код `INVALID_REQUEST` (400/409) и `FORBIDDEN` (403) уточняются полем `details.reason`; клиент может переключаться по нему.
+
+| Причина | HTTP | Значение |
+|---|---|---|
+| `PROFILE_REQUIRED` | 409 | сначала нужен профиль сообщества: `POST /v1/community/profile` |
+| `NAME_TAKEN` | 409 | публичное имя занято |
+| `NAME_RESERVED` | 400 | имя зарезервировано (так называют себя сотрудники) |
+| `DUPLICATE_CONTENT` | 409 | такой текст за сутки уже публиковался |
+| `ALREADY_REPORTED` | 409 | жалоба на эту цель уже подана |
+| `ALREADY_RESOLVED` | 409 | жалоба уже рассмотрена |
+| `SELF`, `STAFF` | 409 | модерация: нельзя ограничить себя или сотрудника |
+| `MUTED` | 403 | модератор временно ограничил публикации (`mutedUntil`) |
+| `NEW_ACCOUNT` | 403 | новый аккаунт ещё не может публиковать (`opensAt`) |
+| `NOT_OWNER` | 403 | чужая публикация или комментарий |
+| `TOO_MANY_LINKS`, `RULES_PROFIT_PROMISE`, `RULES_SIGNALS`, `RULES_SOLICITATION` | 400 | нарушены правила текста |
+| `DAILY_LIMIT`, `RATE_LIMITED` | 429 | лимиты сообщества |
+
+Причины комплаенса (`VERSION_MISMATCH`, `SELF_REVIEW`, …) — в разделе «Комплаенс».
+
 Ответы без тела JSON — когда запрос не дошёл до API:
 
 - `408 Request Timeout` — запрос или его заголовки не пришли целиком за `API_REQUEST_TIMEOUT_MS` (не больше 10 с для заголовков). Сюда же относится соединение, которое клиент открыл заранее и не использовал. Браузеры и OkHttp (Android) в этом случае сами повторяют запрос на новом соединении.
@@ -660,6 +681,77 @@ Phase 12. Только с `OPS_TOKEN` (как остальные `/v1/ops/*`). �
 ## Сообщество 🔒 (флаг `community`; подробно: `docs/final/COMMUNITY.md`)
 
 Маршруты `/v1/community/*` описаны в `docs/final/COMMUNITY.md` (они собраны в модуле `community-routes.ts`). При выключенном флаге все отвечают `403 FEATURE_DISABLED`.
+
+Все маршруты ниже требуют сеанса и включённого флага `community`; ошибки — обычные (`details.reason` перечислены в разделе «Коды ошибок» → «Причины»).
+
+### `GET /v1/community/rules` 🔒
+Фиксированные правила, версия и лимиты длины.
+
+### `GET /v1/community/me` 🔒
+Свой профиль (или `null`), мут и время, когда откроются публикации нового аккаунта.
+
+### `POST /v1/community/profile` 🔒
+Тело `{ displayName, bio? }`: создать или изменить профиль; имя уникально (`409`, `reason: NAME_TAKEN`).
+
+### `GET /v1/community/profiles/{id}` 🔒
+Публичный вид профиля `mbr_…`: имя, о себе, дата, число публикаций; почты и id аккаунта нет.
+
+### `GET /v1/community/posts` 🔒
+Лента: `?limit=` ≤ 50, `?before=`, `?author=mbr_…`.
+
+### `POST /v1/community/posts` 🔒
+Тело `{ text }` (≤ 2000 символов): `201` с публикацией.
+
+### `GET /v1/community/posts/{id}` 🔒
+Одна публикация; скрытая, удалённая и несуществующая — одинаковый `404`.
+
+### `PATCH /v1/community/posts/{id}` 🔒
+Тело `{ text }`: правка своей публикации (чужая — `403`, `reason: NOT_OWNER`).
+
+### `DELETE /v1/community/posts/{id}` 🔒
+Мягкое удаление своей публикации.
+
+### `GET /v1/community/posts/{id}/comments` 🔒
+Комментарии: `?limit=` ≤ 100, `?after=`.
+
+### `POST /v1/community/posts/{id}/comments` 🔒
+Тело `{ text }` (≤ 1000 символов).
+
+### `POST /v1/community/posts/{id}/reactions` 🔒
+Реакция на публикацию, см. ниже.
+
+### `POST /v1/community/comments/{id}/reactions` 🔒
+Реакция на комментарий, см. ниже.
+
+### `PATCH /v1/community/comments/{id}` 🔒
+Тело `{ text }`: правка своего комментария.
+
+### `DELETE /v1/community/comments/{id}` 🔒
+Удаление своего комментария.
+
+### `POST /v1/community/reports` 🔒
+Тело `{ targetType: "post" | "comment" | "profile", targetId, reason, details? }`; одна жалоба на цель (`409`, `reason: ALREADY_REPORTED`).
+
+### `GET /v1/community/moderation/reports` 🔒
+Очередь жалоб (`?status=open|resolved`); право `community.moderate`.
+
+### `POST /v1/community/moderation/hide` 🔒
+Тело `{ targetType, targetId, reason, purgeReactions? }`; право `community.moderate`.
+
+### `POST /v1/community/moderation/restore` 🔒
+Тело `{ targetType, targetId }`; право `community.moderate`.
+
+### `POST /v1/community/moderation/mute` 🔒
+Тело `{ profileId, hours: "1" | "6" | "24" | "72" | "168" | "720", reason }`; право `community.moderate`.
+
+### `POST /v1/community/moderation/unmute` 🔒
+Тело `{ profileId }`; право `community.moderate`.
+
+### `POST /v1/community/moderation/reactions/remove` 🔒
+Тело `{ profileId, reason }`: снимает все реакции участника, ответ `{ removed }`.
+
+### `POST /v1/community/moderation/reports/{id}/resolve` 🔒
+Тело `{ resolution: "actioned" | "dismissed" }`; право `community.moderate`.
 
 **Реакции** — `POST /v1/community/posts/{id}/reactions` и `POST /v1/community/comments/{id}/reactions` (нужен сеанс). Тело `{ kind: "like" | "useful" | "question", active?: boolean }` (по умолчанию `true`; состояние, а не переключатель: повтор безвреден). Ответ `{ counts: { like, useful, question }, mine: ReactionKind[] }`. `404` для скрытого, удалённого и несуществующего; `403` с причиной `MUTED` при муте (снять свою можно); `409`, если ещё нет профиля сообщества; `429` по лимиту. Уведомлений нет. Публикации и комментарии во всех ответах содержат `reactions` в том же виде.
 
