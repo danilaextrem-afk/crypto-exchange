@@ -622,7 +622,7 @@ Phase 12. Только с `OPS_TOKEN` (как остальные `/v1/ops/*`). �
 
 Архитектура — `docs/live/LIVE-ARCHITECTURE.md`, ворота — `docs/live/RELEASE-GATES.md`. Ответы: `{ "ok": true, "data": { "mode": "LIVE", … } }`. Все суммы — как их сообщила биржа (`source: "venue-reported"`) со временем получения. Типы LIVE отдельные от DEMO (`src/live-trading/types.ts`), таблицы — `live_*`.
 
-**Ворота на каждом запросе.** Глобальные: `LIVE_TRADING_ENABLED=true`, подписанный файл ворот (`LIVE_GATES_FILE`), флаг `live_trading`. Пользовательские: привязанный аккаунт биржи, 2FA или passkey, разрешение комплаенса для действия (`live.link_account`, `live.trade_spot`, `live.trade_derivatives`; по умолчанию — отказ). Закрыто → `403 LIVE_TRADING_CLOSED`, `details.reasons: [{ code, gate?, compliance? }]`, где `code`: `LIVE_ENV_DISABLED`, `GATES_FILE_MISSING`, `GATES_FILE_INVALID`, `GATES_FILE_HASH_MISMATCH`, `GATES_ENV_MISMATCH`, `GATE_NOT_PASSED` (с `gate`), `FLAG_LIVE_TRADING_OFF`, `ACCOUNT_NOT_LINKED`, `STRONG_AUTH_REQUIRED`, `COMPLIANCE_DENIED` (с публичными причинами комплаенса, например `KYC_NOT_STARTED`, `JURISDICTION_NOT_ALLOWED`, `ACCOUNT_UNDER_REVIEW`). В биржу при этом ничего не отправляется. Исключения без ворот — `GET /v1/live/status` и `DELETE /v1/live/links/{id}`: оба ничего не отправляют в биржу.
+**Ворота на каждом запросе.** Глобальные: `LIVE_TRADING_ENABLED=true`, подписанный файл ворот (`LIVE_GATES_FILE`), флаг `live_trading`. Пользовательские: привязанный аккаунт биржи, 2FA или passkey, разрешение комплаенса для действия (`live.link_account`, `live.trade_spot`, `live.trade_derivatives`; по умолчанию — отказ). Закрыто → `403 LIVE_TRADING_CLOSED`, `details.reasons: [{ code, gate?, compliance? }]`, где `code`: `LIVE_ENV_DISABLED`, `GATES_FILE_MISSING`, `GATES_FILE_INVALID`, `GATES_FILE_HASH_MISMATCH`, `GATES_PUBLIC_KEY_MISSING`, `GATES_SIGNATURE_MISSING`, `GATES_SIGNATURE_INVALID` (файл ворот подписывается отдельной подписью Ed25519, ключ — `LIVE_GATES_PUBLIC_KEY`), `GATES_ENV_MISMATCH`, `GATE_NOT_PASSED` (с `gate`), `FLAG_LIVE_TRADING_OFF`, `ACCOUNT_NOT_LINKED`, `STRONG_AUTH_REQUIRED` (сам этот сеанс должен быть открыт со вторым фактором — кодом 2FA или passkey; одного подключённого 2FA мало), `COMPLIANCE_DENIED` (с публичными причинами комплаенса, например `KYC_NOT_STARTED`, `JURISDICTION_NOT_ALLOWED`, `ACCOUNT_UNDER_REVIEW`). В биржу при этом ничего не отправляется. Исключения без релизных ворот — `GET /v1/live/status`, `DELETE /v1/live/links/{id}` (ничего не отправляют в биржу) и отмена уже существующих своих заявок (`POST /v1/live/orders/{id}/cancel`, `POST /v1/live/links/{id}/cancel-all`): она снижает риск и работает и после выключения флага `live_trading` («аварийный выключатель») или закрытия пользовательских ворот; в биржу отмена уходит, только пока LIVE включён в окружении и файл ворот действителен. Создание и изменение заявок при закрытых воротах невозможны.
 
 ### `GET /v1/live/status` 🔒
 Какие ворота закрыты (глобальные, шесть релизных, пользовательские), привязка без секретов, доступность способов привязки. `{ open, global: { open, reasons, releaseGates }, user: { open, reasons }, link, access, custody }`.
@@ -631,10 +631,13 @@ Phase 12. Только с `OPS_TOKEN` (как остальные `/v1/ops/*`). �
 Привязки пользователя: `{ items: [{ linkId, venue, venueEnv, method, keyHint, canTrade, permissions, status, createdAt, validatedAt, unlinkedAt }] }`. Ключ и секрет не возвращаются никогда.
 
 ### `POST /v1/live/links` 🔒
-Тело `{ apiKey, apiSecret, password }` (пароль проверяется заново). Сервер спрашивает биржу `GET /v5/user/query-api` и отклоняет ключ (`422 VENUE_KEY_REJECTED`, `details.problems`): `WITHDRAW_OR_TRANSFER_PERMISSION` (любое право группы Wallet), `FORBIDDEN_PERMISSION` (права вне торговли), `NO_IP_RESTRICTION` (нет привязки к IP или `*`), `NOT_UNIFIED_ACCOUNT`, `KEY_MISMATCH`. Секрет хранится только зашифрованным (AES-256-GCM, `SERVER_SECRET`), в журнал не пишется. `201 { link }`.
+Тело `{ apiKey, apiSecret, password }` (сеанс со вторым фактором и пароль заново). Без `SERVER_SECRET` привязка отклоняется (`403 LIVE_NOT_AVAILABLE`, `details.reason: SERVER_SECRET_REQUIRED`). Сервер спрашивает биржу `GET /v5/user/query-api` и отклоняет ключ (`422 VENUE_KEY_REJECTED`, `details.problems`): `WITHDRAW_OR_TRANSFER_PERMISSION` (любое право группы Wallet), `FORBIDDEN_PERMISSION` (права вне торговли), `NO_IP_RESTRICTION` (нет привязки к IP или `*`), `NOT_UNIFIED_ACCOUNT`, `KEY_MISMATCH`. Секрет хранится только зашифрованным (AES-256-GCM, `SERVER_SECRET`), в журнал не пишется. `201 { link }`.
 
 ### `DELETE /v1/live/links/{id}` 🔒
-Отвязка: зашифрованный секрет стирается, поток событий останавливается. Работает и при закрытых воротах. Чужая или неизвестная привязка — `404`.
+Тело `{ password }`; сеанс со вторым фактором. Отвязка: зашифрованный секрет стирается, поток событий останавливается. Работает и при закрытых воротах. Пока у привязки есть незавершённые заявки — `409 LIVE_OPEN_ORDERS` (`details.orders`): сначала `POST /v1/live/links/{id}/cancel-all`. Чужая или неизвестная привязка — `404`.
+
+### `POST /v1/live/links/{id}/cancel-all` 🔒
+Отменяет все незавершённые заявки этой привязки (через её же ключ): `{ results: [{ orderId, state, error }] }`.
 
 ### `GET /v1/live/oauth/authorize` 🔒
 Broker OAuth Bybit. Без одобренного Bybit приложения (`LIVE_BROKER_OAUTH_*`) — `403 LIVE_NOT_AVAILABLE`. Иначе `{ url, expiresAt }` (одноразовый `state`, 10 минут).
@@ -652,7 +655,7 @@ Broker OAuth Bybit. Без одобренного Bybit приложения (`L
 Заявки пользователя из журнала VeltriX, новые сначала: `?limit=` (до 200), `?before=<createdAt>`. `{ items, nextBefore }`.
 
 ### `POST /v1/live/orders` 🔒
-Тело `{ idempotencyKey, category?, symbol, side, type, qty, price?, timeInForce? }`: `category` `spot` (по умолчанию) или `linear`, `type` `MARKET` | `LIMIT`, `timeInForce` `GTC` | `IOC` | `FOK` | `POST_ONLY`. Проверки до отправки: правила инструмента биржи, `LIVE_ALLOWED_SYMBOLS`, лимиты `LIVE_MAX_ORDER_NOTIONAL`, `LIVE_MAX_DAILY_NOTIONAL_PER_USER`, `LIVE_MAX_DAILY_NOTIONAL_GLOBAL` (`422 RISK_LIMIT`, `details.limit`). Один `idempotencyKey` — ровно одна заявка у биржи: повтор с теми же полями — `200 { replayed: true }`, с другими — `409 IDEMPOTENCY_CONFLICT`. Ответ `201` (`ACKED` или `REJECTED`) или `202` (`UNKNOWN`: исход неизвестен, сервер выясняет его запросом по `orderLinkId`, повторно заявку не отправляет). Состояния: `CREATED` → `SENT` → `ACKED` | `REJECTED` | `UNKNOWN` → `PARTIALLY_FILLED` → `FILLED` | `CANCELLED`.
+Тело `{ idempotencyKey, category?, symbol, side, type, qty, price?, timeInForce? }`: `category` `spot` (по умолчанию) или `linear`, `type` `MARKET` | `LIMIT`, `timeInForce` `GTC` | `IOC` | `FOK` | `POST_ONLY`. Проверки до отправки: правила инструмента биржи, `LIVE_ALLOWED_SYMBOLS`, свежая опорная цена (нет — `RISK_LIMIT` с `PRICE_REFERENCE`; стоимость = количество × max(цена заявки, опорная цена), для MARKET — опорная цена с запасом), лимиты `LIVE_MAX_ORDER_NOTIONAL`, `LIVE_MAX_DAILY_NOTIONAL_PER_USER`, `LIVE_MAX_DAILY_NOTIONAL_GLOBAL` (`422 RISK_LIMIT`, `details.limit`). Один `idempotencyKey` — ровно одна заявка у биржи: повтор с теми же полями — `200 { replayed: true }`, с другими — `409 IDEMPOTENCY_CONFLICT`. Ответ `201` (`ACKED` или `REJECTED`) или `202` (`UNKNOWN`: исход неизвестен — таймаут, 5xx, нераспознанный ответ или код биржи вне проверенного списка отказов; сервер выясняет исход запросом по `orderLinkId`, повторно заявку не отправляет, резерв лимита сохраняется). Окно ограничения частоты этого аккаунта — `429 RATE_LIMITED`, заявка не создаётся и не отправляется. Состояния: `CREATED` → `SENT` → `ACKED` | `REJECTED` | `UNKNOWN` → `PARTIALLY_FILLED` → `FILLED` | `CANCELLED`.
 
 ### `GET /v1/live/orders/{id}` 🔒
 `{ order, events, executions }`: заявка, её журнал переходов (только добавление) и исполнения биржи (комиссии — по данным биржи). Чужая — `404`.
@@ -661,7 +664,7 @@ Broker OAuth Bybit. Без одобренного Bybit приложения (`L
 Изменение открытой LIMIT-заявки: `{ qty?, price? }`.
 
 ### `POST /v1/live/orders/{id}/cancel` 🔒
-Отмена. Ответ биржи асинхронный: сервер читает фактическое состояние.
+Отмена своей существующей заявки (ключом той привязки, через которую она отправлена). Ответ биржи асинхронный: сервер читает фактическое состояние.
 
 ### `GET /v1/live/executions` 🔒
 Исполнения пользователя (`?limit=` до 500), без повторов (ключ — `execId` биржи).
@@ -670,7 +673,7 @@ Broker OAuth Bybit. Без одобренного Bybit приложения (`L
 Право `overview.read`. Флаги `live_trading` и `live_derivatives` (по умолчанию выключены; в общий список `GET /v1/admin/flags` не входят).
 
 ### `PATCH /v1/admin/live/flags/{id}` 🔒
-Право `flags.manage`, двухфакторный вход, тело `{ enabled, password }` (пароль заново), запись `admin.flag_changed` в журнал. Флаг — лишь одни из ворот.
+Право `flags.manage`, сеанс, открытый со вторым фактором, тело `{ enabled, password }` (пароль заново), запись `admin.flag_changed` в журнал. Флаг — лишь одни из ворот.
 
 ### `GET /v1/admin/live/reconciliation` 🔒
 Право `overview.read`. Открытые расхождения журнала VeltriX и биржи (`issues`) и состояние адаптера (`venue`: часы, лимиты, последняя ошибка). Расхождения не исправляются автоматически.
@@ -708,6 +711,7 @@ Broker OAuth Bybit. Без одобренного Bybit приложения (`L
 | `LIVE_TRADING_CLOSED` | 403 | LIVE: закрыты ворота (`details.reasons`); в биржу ничего не отправлено |
 | `LIVE_NOT_AVAILABLE` | 403 | LIVE: функция есть только как интерфейс (Broker OAuth без одобрения Bybit) |
 | `RISK_LIMIT` | 422 | LIVE: заявка не прошла лимит риска (`details.limit`) и не отправлена |
+| `LIVE_OPEN_ORDERS` | 409 | LIVE: у привязки есть незавершённые заявки (`details.orders`) |
 | `VENUE_KEY_REJECTED` | 422 | LIVE: ключ нельзя привязать (`details.problems`) |
 | `VENUE_REJECTED` | 422 | LIVE: биржа отказала (`details.venueKind`, `details.retCode`) |
 | `VENUE_UNAVAILABLE` | 502 | LIVE: биржа не ответила пригодно (таймаут, 5xx, неверный ответ) |

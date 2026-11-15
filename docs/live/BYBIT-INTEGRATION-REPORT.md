@@ -54,7 +54,8 @@ documented; the code then fails closed or keeps the feature behind an interface.
 
 ### 2.2 Rate limits — VERIFIED (docs: rate-limit, error)
 - IP: 600 requests / 5 s per IP; a 403 "access too frequent" → close sessions and wait ≥ 10 minutes.
-- API (per UID, rolling 1 s): retCode `10006`. Headers `X-Bapi-Limit-Status` (remaining), `X-Bapi-Limit`
+- API (per UID, rolling 1 s, per endpoint): retCode `10006`. → the adapter keeps one bucket per (API key, endpoint);
+  the IP-level 403 ban window applies to all keys. Headers `X-Bapi-Limit-Status` (remaining), `X-Bapi-Limit`
   (limit), `X-Bapi-Limit-Reset-Timestamp` (reset time after exceeding, else current time).
 - Per endpoint (UTA): create / amend / cancel 10/s linear & inverse (spot "upgradable", spot default value
   not rendered — UNVERIFIED); realtime, history, execution list, wallet-balance, position list 50/s.
@@ -76,6 +77,10 @@ documented; the code then fails closed or keeps the feature behind an interface.
   Rejected / Deactivated only for 24 h; "data returned from this endpoint may delay".
 - `orderStatus`: open `New`, `PartiallyFilled`, `Untriggered`; closed `Rejected`, `PartiallyFilledCanceled`,
   `Filled`, `Cancelled`, `Triggered`, `Deactivated`.
+- **Unknown-outcome codes (verified on the error page):** 10000 "Server Timeout", 10016 "Server error",
+  170007 "Timeout waiting for response from backend server". These, duplicate-`orderLinkId` codes and every
+  code not on the explicit definitive list in `src/live-trading/errors.ts` are treated as UNKNOWN (resolved by
+  querying `orderLinkId`), never as a refusal.
 - Relevant retCodes: 10001 param error, 10002 time window, 10003 invalid key, 10004 sign error, 10005
   permission denied, 10006 rate limit, 10007 auth failed, 10010 unmatched IP, 10016 server error, 10024
   compliance rules triggered, 10027 transactions banned, 33004 key expired, 110001 / 170213 order does not
