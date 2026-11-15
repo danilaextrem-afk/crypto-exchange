@@ -32,5 +32,6 @@ export const community = {
   restore: (targetType: 'post' | 'comment', targetId: string) => api.request<{ restored: boolean }>('POST', `${BASE}/moderation/restore`, { targetType, targetId }),
   mute: (profileId: string, hours: string, reason: string) => api.request<{ mutedUntil: number }>('POST', `${BASE}/moderation/mute`, { profileId, hours, reason }),
   unmute: (profileId: string) => api.request<{ unmuted: boolean }>('POST', `${BASE}/moderation/unmute`, { profileId }),
+  removeReactions: (profileId: string, reason: string) => api.request<{ removed: number }>('POST', `${BASE}/moderation/reactions/remove`, { profileId, reason }),
   resolve: (reportId: string, resolution: 'actioned' | 'dismissed') => api.request<{ resolved: number }>('POST', `${BASE}/moderation/reports/${id(reportId)}/resolve`, { resolution }),
 };

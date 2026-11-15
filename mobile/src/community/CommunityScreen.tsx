@@ -434,6 +434,7 @@ function ModerationCard({ item, onChanged }: { item: ReportItem; onChanged: () =
         {contentType !== null && t.state === 'hidden' ? <Button label="Вернуть" variant="secondary" compact loading={busy === 'restore'} onPress={() => void run('restore', () => community.restore(contentType, item.targetId))} /> : null}
         {t.author !== null && t.mutedUntil === null ? <Button label="Мут автора" variant="secondary" compact onPress={() => setMuteHours(muteHours === null ? '24' : null)} /> : null}
         {t.author !== null && t.mutedUntil !== null ? <Button label="Снять мут" variant="secondary" compact loading={busy === 'unmute'} onPress={() => void run('unmute', () => community.unmute(item.targetType === 'profile' ? item.targetId : t.author?.id ?? ''))} /> : null}
+        {t.author !== null ? <Button label="Снять реакции автора" variant="secondary" compact loading={busy === 'reactions'} onPress={() => void run('reactions', () => community.removeReactions(t.author?.id ?? '', reason))} /> : null}
       </View>
       {muteHours !== null && t.author !== null ? (
         <View style={styles.gap}>
