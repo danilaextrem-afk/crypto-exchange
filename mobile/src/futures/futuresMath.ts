@@ -243,3 +243,12 @@ export function reconcilePositions(previous: readonly FuturesPosition[] | null, 
     return old !== undefined && samePosition(old, p) ? old : p;
   });
 }
+
+/** `percent` % of `amount`, rounded down to `fraction` digits (quick margin shares; never above the amount). */
+export function shareOf(amount: string | null, percent: number, fraction = 2): string | null {
+  const a = parse(amount);
+  if (a === null || a.n < 0 || !Number.isInteger(percent) || percent < 0 || percent > 100) return null;
+  const scale = Math.max(a.s, fraction);
+  const total = (rescale(a, scale) * BigInt(percent)) / 100n;
+  return trimZeros(format(total / pow10(scale - fraction), fraction));
+}

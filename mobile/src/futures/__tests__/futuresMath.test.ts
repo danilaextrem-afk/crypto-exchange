@@ -117,3 +117,18 @@ describe('futures math (display only, exact decimals)', () => {
     expect(reconcilePositions(null, next)).toEqual(next);
   });
 });
+
+import { shareOf } from '../futuresMath';
+
+describe('quick margin shares', () => {
+  it('rounds down, never above the amount', () => {
+    expect(shareOf('1000', 25)).toBe('250');
+    expect(shareOf('99.99', 10)).toBe('9.99');
+    expect(shareOf('0.5', 50)).toBe('0.25');
+    expect(shareOf('10', 100)).toBe('10');
+    expect(shareOf('0.019', 50)).toBe('0');
+    expect(shareOf(null, 25)).toBeNull();
+    expect(shareOf('10', 101)).toBeNull();
+    expect(shareOf('10', 12.5)).toBeNull();
+  });
+});
