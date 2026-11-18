@@ -24,7 +24,7 @@ export function ConversationsSheet({ visible, onClose, chat, title }: { visible:
           <View style={styles.grabber} />
           <View style={styles.head}>
             <View style={styles.headText}>
-              <Mono color={colors.accent}>{title}</Mono>
+              <Mono color={colors.textSecondary}>{title}</Mono>
               <Text accessibilityRole="header" style={[typography.title, styles.primary]}>
                 Диалоги
               </Text>
@@ -94,13 +94,13 @@ export function ConversationList({ chat, onPicked, scroll = true }: { chat: Chat
                           }}
                           style={({ pressed }) => [styles.rowMain, pressed && styles.pressed]}
                         >
-                          <Text numberOfLines={1} style={[typography.bodyStrong, styles.primary]}>
+                          <Text numberOfLines={1} style={[typography.bodyStrong, active ? styles.onLime : styles.primary]}>
                             {c.title}
                           </Text>
-                          <Mono>{`${c.messageCount} сообщ. · ${clock(c.updatedAt)}`}</Mono>
+                          <Mono color={active ? colors.onSheetMuted : colors.textTertiary}>{`${c.messageCount} сообщ. · ${clock(c.updatedAt)}`}</Mono>
                         </Pressable>
                         <Pressable accessibilityRole="button" accessibilityLabel={`Удалить диалог: ${c.title}`} hitSlop={8} onPress={() => setConfirm(c.id)} style={({ pressed }) => [styles.trash, pressed && styles.pressed]}>
-                          <MaterialIcons name="delete-outline" size={20} color={colors.textTertiary} />
+                          <MaterialIcons name="delete-outline" size={20} color={active ? colors.onSheet : colors.textTertiary} />
                         </Pressable>
                       </View>
                       {confirm === c.id ? (
@@ -138,17 +138,7 @@ function ConfirmRow({ text, busy, onYes, onNo }: { text: string; busy: boolean; 
 const styles = StyleSheet.create({
   wrap: { flex: 1, justifyContent: 'flex-end' },
   backdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: colors.overlay },
-  sheet: {
-    maxHeight: '86%',
-    backgroundColor: colors.surface,
-    borderTopLeftRadius: radius.xl,
-    borderTopRightRadius: radius.xl,
-    borderWidth: 1,
-    borderColor: colors.border,
-    paddingHorizontal: sizes.screenPadding,
-    paddingTop: spacing.sm,
-    gap: spacing.md,
-  },
+  sheet: { maxHeight: '86%', backgroundColor: colors.surface, borderTopLeftRadius: radius.xxl, borderTopRightRadius: radius.xxl, borderWidth: 1, borderColor: colors.hairline, paddingHorizontal: sizes.screenPadding, paddingTop: spacing.sm, gap: spacing.md },
   grabber: { alignSelf: 'center', width: 40, height: 4, borderRadius: 2, backgroundColor: colors.borderStrong },
   head: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   headText: { gap: spacing.xs },
@@ -160,8 +150,9 @@ const styles = StyleSheet.create({
   list: { flexGrow: 0 },
   listContent: { gap: spacing.lg, paddingBottom: spacing.sm },
   group: { gap: spacing.xs },
-  row: { flexDirection: 'row', alignItems: 'center', borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surfaceSunken },
-  rowActive: { borderColor: colors.accentBorder },
+  row: { flexDirection: 'row', alignItems: 'center', borderRadius: radius.xl, backgroundColor: colors.surfaceHigh },
+  onLime: { color: colors.onSheet },
+  rowActive: { backgroundColor: colors.sheet },
   rowMain: { flex: 1, minHeight: sizes.touchTarget + 8, justifyContent: 'center', gap: 2, paddingHorizontal: spacing.md, paddingVertical: spacing.sm },
   trash: { width: sizes.touchTarget, height: sizes.touchTarget, alignItems: 'center', justifyContent: 'center' },
   clearAll: { alignSelf: 'center', minHeight: sizes.touchTarget, justifyContent: 'center' },

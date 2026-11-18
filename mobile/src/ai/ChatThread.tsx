@@ -13,7 +13,7 @@ import { Banner } from '../ui/kit';
 import { tapHaptic } from '../ui/motion';
 import { chatItems, isSending, ticketDraftFromChat } from './chatState';
 import type { ChatItem, PendingMessage } from './chatState';
-import { clock, Mono, MONO, TypingDots, useKeyboardVisible } from './terminal';
+import { clock, Mono, TypingDots, useKeyboardVisible } from './terminal';
 import type { Chat } from './useChat';
 
 export interface ChatHero {
@@ -40,7 +40,7 @@ interface Props {
   readonly onEscalate?: (draft: { subject: string; message: string }) => void;
 }
 
-/** The accent rule of each speaker: lime = Assistant, ice white = Support, amber = help-center fallback. */
+/** The tick before each answer's author: lime = Assistant, ice white = Support, amber = help-center fallback. */
 const ruleColor = (product: AiProduct, message: AiMessageView): string =>
   message.source === 'fallback' ? colors.warning : product === 'assistant' ? colors.accent : colors.textPrimary;
 
@@ -130,7 +130,7 @@ export function ChatThread({ product, chat, status, hero, disclaimer, draft, onO
             hitSlop={6}
             style={({ pressed }) => [styles.send, !canSend && styles.sendOff, pressed && canSend && styles.sendPressed]}
           >
-            <MaterialIcons name="arrow-upward" size={22} color={canSend ? colors.textOnAccent : colors.textDisabled} />
+            <MaterialIcons name="arrow-upward" size={22} color={canSend ? colors.onSheet : colors.textDisabled} />
           </Pressable>
         </View>
         <View style={styles.metaRow}>
@@ -149,7 +149,7 @@ function Hero({ hero, disabled, onPick }: { hero: ChatHero; disabled: boolean; o
   return (
     <View style={styles.hero}>
       <AiOrb tone={hero.tone ?? 'accent'} />
-      <Mono color={colors.accent}>{hero.eyebrow}</Mono>
+      <Mono color={colors.textSecondary}>{hero.eyebrow}</Mono>
       <Text accessibilityRole="header" style={[typography.display, styles.heroTitle]}>
         {hero.title}
       </Text>
@@ -157,11 +157,14 @@ function Hero({ hero, disabled, onPick }: { hero: ChatHero; disabled: boolean; o
       <View style={styles.scopeRow}>
         {hero.scope.map((item) => (
           <View key={item} style={styles.scope}>
-            <Mono color={colors.textSecondary}>{item}</Mono>
+            <Text style={[typography.caption, styles.scopeText]}>{item}</Text>
           </View>
         ))}
       </View>
-      <Mono style={styles.suggestionsLabel}>{hero.suggestionsLabel}</Mono>
+      <View style={styles.suggestionsLabel}>
+        <View style={styles.tick} />
+        <Mono color={colors.textSecondary}>{hero.suggestionsLabel}</Mono>
+      </View>
       {hero.suggestions.map((suggestion, i) => (
         <Pressable
           key={suggestion}
@@ -173,7 +176,9 @@ function Hero({ hero, disabled, onPick }: { hero: ChatHero; disabled: boolean; o
         >
           <Text style={styles.suggestionIndex}>{String(i + 1).padStart(2, '0')}</Text>
           <Text style={[typography.bodyStrong, styles.suggestionText]}>{suggestion}</Text>
-          <MaterialIcons name="north-east" size={18} color={colors.textTertiary} />
+          <View style={styles.suggestionGo}>
+            <MaterialIcons name="north-east" size={16} color={colors.textPrimary} />
+          </View>
         </Pressable>
       ))}
     </View>
@@ -190,7 +195,7 @@ function QuestionRow({ message, pending, chat }: { message?: AiMessageView; pend
         {label}
       </Mono>
       <View style={[styles.questionBox, failed && styles.questionFailed]}>
-        <Text selectable style={[typography.body, styles.primary]}>
+        <Text selectable style={[typography.body, failed ? styles.primary : styles.onLime]}>
           {message?.content ?? pending?.text}
         </Text>
       </View>
@@ -222,10 +227,12 @@ function AnswerCard({ product, message, onOpenArticle, onEscalate }: { product: 
   const who = fallback ? 'СПРАВОЧНЫЙ ЦЕНТР' : product === 'assistant' ? 'VELTRIX AI' : 'AI SUPPORT';
   return (
     <View style={styles.answer}>
-      <View style={[styles.rule, { backgroundColor: ruleColor(product, message) }]} />
       <View style={styles.answerBody}>
         <View style={styles.answerHead}>
-          <Mono color={fallback ? colors.warning : colors.textSecondary}>{who}</Mono>
+          <View style={styles.who}>
+            <View style={[styles.tick, { backgroundColor: ruleColor(product, message) }]} />
+            <Mono color={fallback ? colors.warning : colors.textSecondary}>{who}</Mono>
+          </View>
           <Mono>{clock(message.createdAt)}</Mono>
         </View>
         {fallback ? <Text style={[typography.caption, styles.fallbackNote]}>Справочный центр · AI не ответил</Text> : null}
@@ -244,7 +251,7 @@ function AnswerCard({ product, message, onOpenArticle, onEscalate }: { product: 
                 onPress={() => onOpenArticle?.(article.id)}
                 style={({ pressed }) => [styles.ref, pressed && styles.pressed]}
               >
-                <MaterialIcons name="article" size={14} color={colors.textSecondary} />
+                <MaterialIcons name="article" size={16} color={colors.textPrimary} />
                 <Text numberOfLines={1} style={[typography.caption, styles.refText]}>
                   {article.title}
                 </Text>
@@ -304,10 +311,12 @@ function TypingRow({ product, startedAt }: { product: AiProduct; startedAt: numb
   const seconds = Math.max(0, Math.floor((now - startedAt) / 1_000));
   return (
     <View style={styles.answer} accessibilityLiveRegion="polite">
-      <View style={[styles.rule, { backgroundColor: product === 'assistant' ? colors.accent : colors.textPrimary }]} />
       <View style={styles.answerBody}>
         <View style={styles.answerHead}>
-          <Mono color={colors.textSecondary}>{product === 'assistant' ? 'VELTRIX AI · ГОТОВИТ ОТВЕТ' : 'AI SUPPORT · ГОТОВИТ ОТВЕТ'}</Mono>
+          <View style={styles.who}>
+            <View style={[styles.tick, { backgroundColor: product === 'assistant' ? colors.accent : colors.textPrimary }]} />
+            <Mono color={colors.textSecondary}>{product === 'assistant' ? 'VELTRIX AI · ГОТОВИТ ОТВЕТ' : 'AI SUPPORT · ГОТОВИТ ОТВЕТ'}</Mono>
+          </View>
           <Mono>{`${seconds} с`}</Mono>
         </View>
         <TypingDots color={product === 'assistant' ? colors.accent : colors.textPrimary} />
@@ -351,7 +360,7 @@ function LikelyArticles({ text, onOpen }: { text: string; onOpen: (id: string) =
       <ScrollView horizontal style={styles.likelyList} showsHorizontalScrollIndicator={false} contentContainerStyle={styles.likelyRow} keyboardShouldPersistTaps="handled">
         {matches.map((m) => (
           <Pressable key={m.id} accessibilityRole="button" accessibilityLabel={`Статья: ${m.title}`} onPress={() => onOpen(m.id)} style={({ pressed }) => [styles.ref, pressed && styles.pressed]}>
-            <MaterialIcons name="article" size={14} color={colors.textSecondary} />
+            <MaterialIcons name="article" size={16} color={colors.textPrimary} />
             <Text numberOfLines={1} style={[typography.caption, styles.refText]}>
               {m.title}
             </Text>
@@ -384,7 +393,7 @@ function LanguageSwitch({ value, onChange }: { value: Chat['language']; onChange
               tapHaptic();
               onChange(l.value);
             }}
-            hitSlop={{ top: 12, bottom: 12, left: 2, right: 2 }}
+            hitSlop={{ top: 8, bottom: 8, left: 2, right: 2 }}
             style={[styles.langItem, on && styles.langOn]}
           >
             <Text style={[styles.langText, on && styles.langTextOn]}>{l.label}</Text>
@@ -398,11 +407,11 @@ function LanguageSwitch({ value, onChange }: { value: Chat['language']; onChange
 const styles = StyleSheet.create({
   metaRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   metaText: { flex: 1 },
-  lang: { flexDirection: 'row', borderRadius: radius.sm, borderWidth: 1, borderColor: colors.border, overflow: 'hidden' },
-  langItem: { minWidth: 40, minHeight: 28, paddingHorizontal: spacing.xs, alignItems: 'center', justifyContent: 'center' },
-  langOn: { backgroundColor: colors.surfaceHigh },
-  langText: { fontSize: 11, fontWeight: '700', color: colors.textTertiary, letterSpacing: 0.5 },
-  langTextOn: { color: colors.textPrimary },
+  lang: { flexDirection: 'row', backgroundColor: colors.blackSheet, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.hairlineStrong, padding: 3 },
+  langItem: { minWidth: 42, minHeight: 30, paddingHorizontal: spacing.sm, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center' },
+  langOn: { backgroundColor: colors.sheet },
+  langText: { fontSize: 12, fontWeight: '700', color: colors.textSecondary },
+  langTextOn: { color: colors.onSheet },
   root: { flex: 1 },
   primary: { color: colors.textPrimary },
   secondary: { color: colors.textSecondary },
@@ -412,102 +421,47 @@ const styles = StyleSheet.create({
   hero: { gap: spacing.md },
   heroTitle: { color: colors.textPrimary },
   scopeRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs },
-  scope: { borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm, paddingHorizontal: spacing.sm, paddingVertical: spacing.xs },
-  suggestionsLabel: { marginTop: spacing.md },
-  suggestion: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.md,
-    minHeight: sizes.touchTarget + 8,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.md,
-    borderRadius: radius.md,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  suggestionIndex: { fontFamily: MONO, fontSize: 12, color: colors.accent, letterSpacing: 0.5 },
+  scope: { backgroundColor: colors.surfaceHigh, borderRadius: radius.pill, paddingHorizontal: spacing.md, paddingVertical: 5 },
+  scopeText: { color: colors.textPrimary, fontWeight: '600' },
+  tick: { width: 3, height: 12, borderRadius: 2, backgroundColor: colors.accent },
+  who: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  onLime: { color: colors.onSheet },
+  suggestionsLabel: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginTop: spacing.md },
+  suggestion: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, minHeight: sizes.touchTarget + 12, paddingLeft: spacing.lg, paddingRight: spacing.md, paddingVertical: spacing.md, borderRadius: radius.xl, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.hairline },
+  suggestionGo: { width: 32, height: 32, borderRadius: 16, backgroundColor: colors.surfaceHigh, alignItems: 'center', justifyContent: 'center' },
+  suggestionIndex: { fontSize: 13, fontWeight: '800', color: colors.sheet },
   suggestionText: { flex: 1, color: colors.textPrimary },
   list: { paddingHorizontal: sizes.screenPadding, paddingVertical: spacing.md, gap: spacing.md },
   question: { alignSelf: 'flex-end', maxWidth: '88%', alignItems: 'flex-end', gap: spacing.xs },
   questionLabel: { marginRight: spacing.xs },
-  questionBox: {
-    backgroundColor: colors.surfaceHigh,
-    borderRadius: radius.md,
-    borderTopRightRadius: radius.sm / 2,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    borderWidth: 1,
-    borderColor: colors.borderStrong,
-  },
-  questionFailed: { borderColor: colors.negative },
+  questionBox: { backgroundColor: colors.sheet, borderRadius: radius.xl, borderBottomRightRadius: radius.sm, paddingHorizontal: spacing.lg, paddingVertical: spacing.md },
+  questionFailed: { backgroundColor: colors.surface, borderWidth: 1.5, borderColor: colors.negative },
   failed: { alignItems: 'flex-end', gap: spacing.xs },
   failedText: { color: colors.negative, textAlign: 'right' },
   failedActions: { flexDirection: 'row', gap: spacing.sm, flexWrap: 'wrap', justifyContent: 'flex-end' },
-  smallAction: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.xs,
-    minHeight: 36,
-    paddingHorizontal: spacing.md,
-    borderRadius: radius.pill,
-    borderWidth: 1,
-    borderColor: colors.borderStrong,
-    backgroundColor: colors.surface,
-  },
-  answer: { flexDirection: 'row', backgroundColor: colors.surface, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, overflow: 'hidden' },
-  rule: { width: 3 },
-  answerBody: { flex: 1, padding: spacing.md, gap: spacing.sm },
+  smallAction: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, minHeight: 36, paddingHorizontal: spacing.md, borderRadius: radius.pill, backgroundColor: colors.surfaceHigh },
+  answer: { backgroundColor: colors.surface, borderRadius: radius.xl, borderWidth: 1, borderColor: colors.hairline },
+  answerBody: { padding: spacing.lg, gap: spacing.sm },
   answerHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing.sm },
   fallbackNote: { color: colors.warning },
   refs: { gap: spacing.xs, marginTop: spacing.xs },
-  ref: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.xs,
-    alignSelf: 'flex-start',
-    maxWidth: '100%',
-    minHeight: 32,
-    paddingHorizontal: spacing.sm,
-    borderRadius: radius.sm,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surfaceSunken,
-  },
-  refText: { color: colors.textSecondary, flexShrink: 1 },
+  ref: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, alignSelf: 'flex-start', maxWidth: '100%', minHeight: 34, paddingHorizontal: spacing.md, borderRadius: radius.pill, backgroundColor: colors.surfaceHigh },
+  refText: { color: colors.textPrimary, flexShrink: 1, fontWeight: '600' },
   escalate: { alignSelf: 'flex-start', marginTop: spacing.xs },
-  prefilled: { flexDirection: 'row', gap: spacing.sm, alignItems: 'flex-start', paddingHorizontal: spacing.lg, paddingVertical: spacing.sm, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
+  prefilled: { flexDirection: 'row', gap: spacing.sm, alignItems: 'flex-start', marginHorizontal: sizes.screenPadding, marginTop: spacing.sm, padding: spacing.md, borderRadius: radius.lg, backgroundColor: colors.surface },
   prefilledText: { flex: 1, color: colors.textSecondary },
   rateRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, marginTop: spacing.xs },
-  rate: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+  rate: { width: 38, height: 38, borderRadius: 19, backgroundColor: colors.surfaceHigh, alignItems: 'center', justifyContent: 'center' },
   rateNote: { color: colors.textTertiary, marginLeft: spacing.xs },
   likely: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingHorizontal: sizes.screenPadding, paddingTop: spacing.sm },
   likelyLabel: { flexShrink: 0 },
   likelyList: { flex: 1 },
   likelyRow: { gap: spacing.xs },
-  composer: {
-    paddingHorizontal: sizes.screenPadding,
-    paddingTop: spacing.sm,
-    gap: spacing.xs,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: colors.border,
-    backgroundColor: colors.background,
-  },
-  inputShell: {
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-    gap: spacing.sm,
-    backgroundColor: colors.surface,
-    borderRadius: radius.lg,
-    borderWidth: 1,
-    borderColor: colors.border,
-    paddingLeft: spacing.md,
-    paddingRight: spacing.xs,
-    paddingVertical: spacing.xs,
-  },
+  composer: { paddingHorizontal: sizes.screenPadding, paddingTop: spacing.sm, gap: spacing.sm, backgroundColor: colors.background },
+  inputShell: { flexDirection: 'row', alignItems: 'flex-end', gap: spacing.sm, backgroundColor: colors.surfaceHigh, borderRadius: 26, paddingLeft: spacing.lg, paddingRight: 6, paddingVertical: 6 },
   input: { flex: 1, minHeight: 40, maxHeight: 132, paddingTop: spacing.sm, paddingBottom: spacing.sm, color: colors.textPrimary, fontSize: 15, lineHeight: 21 },
-  send: { width: 44, height: 44, borderRadius: radius.md, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' },
-  sendOff: { backgroundColor: colors.surfaceHigh },
-  sendPressed: { backgroundColor: colors.accentPressed },
-  meta: { fontFamily: MONO, fontSize: 11, lineHeight: 14, letterSpacing: 0.3, color: colors.textTertiary },
+  send: { width: 44, height: 44, borderRadius: 22, backgroundColor: colors.sheet, alignItems: 'center', justifyContent: 'center' },
+  sendOff: { backgroundColor: colors.surface },
+  sendPressed: { backgroundColor: colors.sheetPressed },
+  meta: { fontSize: 11, lineHeight: 15, color: colors.textTertiary },
 });

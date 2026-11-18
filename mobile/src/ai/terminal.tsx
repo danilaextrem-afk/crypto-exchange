@@ -1,12 +1,11 @@
-import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { ReactNode, useEffect, useRef, useState } from 'react';
-import { Animated, Keyboard, Platform, Pressable, StyleProp, StyleSheet, Text, View, ViewStyle } from 'react-native';
+import { Animated, Keyboard, Platform, StyleSheet, Text, View } from 'react-native';
 
 import { ScreenHeader } from '../components';
 import { colors, radius, sizes, spacing, typography } from '../theme';
-import { IconButton, LimeSheet, sheetInk } from '../ui/kit';
+import { IconButton, LimeSheet } from '../ui/kit';
 import { useLayout } from '../ui/layout';
-import { tapHaptic, useReduceMotion } from '../ui/motion';
+import { useReduceMotion } from '../ui/motion';
 
 /**
  * Building blocks of the AI sections in the app's single visual system (design v3 «Lime Sheet»):
@@ -58,28 +57,6 @@ export function Mono({ children, color = colors.textTertiary, style }: { childre
   return <Text style={[typography.label, { color }, style]}>{children}</Text>;
 }
 
-/** A large rounded graphite panel: the container of answers, diagnostics, tickets, articles. */
-export function Plate({ children, style }: { children: ReactNode; style?: StyleProp<ViewStyle> }) {
-  return <View style={[styles.plateGraphite, style]}>{children}</View>;
-}
-
-/** Primary action: lime-sheet pill with black type (the plain #C6FF00 button is not used here). */
-export function LimeButton({ label, onPress, disabled = false, style }: { label: string; onPress: () => void; disabled?: boolean; style?: StyleProp<ViewStyle> }) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      accessibilityState={{ disabled }}
-      disabled={disabled}
-      onPressIn={() => tapHaptic('light')}
-      onPress={onPress}
-      style={({ pressed }) => [styles.limeButton, pressed && styles.limePressed, disabled && styles.limeOff, style]}
-    >
-      <Text style={[typography.bodyStrong, { color: colors.onSheet }]}>{label}</Text>
-    </Pressable>
-  );
-}
-
 /** Phone header: round back button, large bold title, round actions. On a computer the shell header stays. */
 export function AiHeader({ title, subtitle, onBack, right }: { title: string; subtitle?: string; onBack: () => void; right?: ReactNode }) {
   const { desktop } = useLayout();
@@ -94,8 +71,6 @@ export function AiHeader({ title, subtitle, onBack, right }: { title: string; su
     </View>
   );
 }
-
-export { sheetInk };
 
 /** Three dots that breathe while the AI prepares an answer. */
 export function TypingDots({ color = colors.accent }: { color?: string }) {
@@ -152,16 +127,12 @@ export function clock(at: number): string {
 }
 
 const styles = StyleSheet.create({
-  statusPill: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: colors.onSheet, borderRadius: radius.pill, paddingHorizontal: spacing.md, paddingVertical: 5, flexShrink: 1 },
+  statusPill: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: colors.onSheet, borderRadius: radius.pill, paddingHorizontal: spacing.md - 2, paddingVertical: 4, flexShrink: 1 },
   statusPillGraphite: { backgroundColor: colors.surfaceHigh },
-  statusText: { fontWeight: '700', flexShrink: 1 },
+  statusText: { fontWeight: '700', fontSize: 12, lineHeight: 16, flexShrink: 1 },
   pills: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs },
-  plate: { marginHorizontal: sizes.screenPadding, marginBottom: spacing.sm, padding: spacing.md, gap: spacing.sm },
+  plate: { marginHorizontal: sizes.screenPadding, marginBottom: spacing.sm, padding: spacing.md, gap: spacing.sm, borderRadius: 24 },
   plateDesk: { marginHorizontal: spacing.md, marginTop: spacing.sm, padding: spacing.md, gap: spacing.sm },
-  plateGraphite: { backgroundColor: colors.surface, borderRadius: radius.xl, borderWidth: 1, borderColor: colors.hairlineStrong, padding: spacing.lg, gap: spacing.sm },
-  limeButton: { minHeight: sizes.buttonHeight, borderRadius: radius.pill, backgroundColor: colors.sheet, alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.xl },
-  limePressed: { backgroundColor: colors.sheetPressed },
-  limeOff: { opacity: 0.4 },
   header: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingHorizontal: sizes.screenPadding, paddingTop: spacing.sm, paddingBottom: spacing.md },
   headerTitle: { flex: 1, color: colors.textPrimary },
   headerRight: { flexDirection: 'row', gap: spacing.sm },
