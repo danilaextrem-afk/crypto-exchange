@@ -4,6 +4,7 @@
  * not look right fails the whole answer (VenueError MALFORMED_RESPONSE) instead of being half-used.
  * Field names: docs/live/BYBIT-INTEGRATION-REPORT.md §2.
  */
+import { Decimal } from '../../common/decimal.ts';
 import { VenueError } from '../errors.ts';
 import type { InstrumentRules, KeyInfo, LiveCategory, LiveOrderState, LiveOrderType, LiveSide, VenueBalance, VenueExecution, VenueOrder, VenuePosition } from '../types.ts';
 
@@ -39,16 +40,27 @@ function str(o: Json, key: string, pattern: RegExp, what: string): string {
   return v;
 }
 
+/** A decimal string the rest of the system can compute with (Decimal's precision); anything else is malformed. */
 function dec(o: Json, key: string, what: string, unsigned = true): string {
-  return str(o, key, unsigned ? UNSIGNED : DECIMAL, what);
+  const v = str(o, key, unsigned ? UNSIGNED : DECIMAL, what);
+  if (Decimal.tryParse(v) === null) throw malformed(`${what}.${key}`);
+  return v;
 }
 
 /** '' or missing → null (e.g. avgPrice of an order without fills). */
 function optDec(o: Json, key: string, what: string): string | null {
   const v = o[key];
   if (v === undefined || v === '' || v === null) return null;
-  if (typeof v !== 'string' || !UNSIGNED.test(v)) throw malformed(`${what}.${key}`);
+  if (typeof v !== 'string' || !UNSIGNED.test(v) || Decimal.tryParse(v) === null) throw malformed(`${what}.${key}`);
   return v;
+}
+
+/** No trigger: missing, '' or any spelling of zero ('0', '0.00'); never a trigger at price 0. */
+function optTrigger(o: Json, what: string): string | null {
+  const v = o.triggerPrice;
+  if (v === undefined || v === '') return null;
+  const text = dec(o, 'triggerPrice', what);
+  return Decimal.parse(text).isZero() ? null : text;
 }
 
 function ms(o: Json, key: string, what: string): number {
@@ -141,7 +153,7 @@ export function parseOrder(value: unknown, fallbackCategory: LiveCategory | null
     cumExecValue: dec(o, 'cumExecValue', 'order'),
     leavesQty: dec(o, 'leavesQty', 'order'),
     rejectReason: typeof reject === 'string' && reject !== '' && reject !== 'EC_NoError' ? reject.slice(0, 100) : null,
-    triggerPrice: o.triggerPrice === undefined || o.triggerPrice === '' || o.triggerPrice === '0' ? null : dec(o, 'triggerPrice', 'order'),
+    triggerPrice: optTrigger(o, 'order'),
     createdTime: ms(o, 'createdTime', 'order'),
     updatedTime: ms(o, 'updatedTime', 'order'),
   };
