@@ -46,6 +46,9 @@ export interface MockOrder {
   cumExecValue: string;
   leavesQty: string;
   rejectReason: string;
+  triggerPrice: string;
+  takeProfit: string;
+  stopLoss: string;
   createdTime: string;
   updatedTime: string;
 }
@@ -81,10 +84,20 @@ const dec = (n: number, digits = 8): string => {
 export class MockBybitV5 {
   readonly keys = new Map<string, MockKey>();
   readonly orders = new Map<string, MockOrder>();
+  /** Spot orderFilter of each order (Order | StopOrder | tpslOrder); listing and cancel need the matching filter. */
+  readonly filters = new Map<string, string>();
+  /** Raw create bodies (to check what the adapter sent). */
+  readonly createBodies: Array<Record<string, unknown>> = [];
   readonly executions: MockExecution[] = [];
   balances: Array<{ coin: string; walletBalance: string; locked: string; equity: string; usdValue: string }> = [{ coin: 'USDT', walletBalance: '1000', locked: '0', equity: '1000', usdValue: '1000' }];
   /** Server clock = local clock + this. */
   serverOffsetMs = 0;
+  private filterOk(o: MockOrder, q: URLSearchParams | Record<string, unknown>): boolean {
+    if (o.category !== 'spot') return true;
+    const wanted = q instanceof URLSearchParams ? (q.get('orderFilter') ?? 'Order') : String(q.orderFilter ?? 'Order');
+    return (this.filters.get(o.orderId) ?? 'Order') === wanted;
+  }
+
   /** Requests seen (path + whether the signature was valid). */
   readonly requests: Array<{ method: string; path: string; query: string; body: string; signed: boolean; signatureOk: boolean; headers: Record<string, string> }> = [];
   readonly faults = new Map<string, Fault[]>();
@@ -211,6 +224,9 @@ export class MockBybitV5 {
     if (path === '/v5/market/time') return this.send(res, 200, this.envelope({ timeSecond: String(Math.floor(this.now() / 1000)), timeNano: `${this.now()}000000` }));
     if (path === '/v5/market/instruments-info') {
       const symbol = url.searchParams.get('symbol') ?? '';
+      if (url.searchParams.get('category') === 'linear') {
+        return this.send(res, 200, this.envelope({ category: 'linear', list: symbol === 'BTCUSDT' ? [{ symbol: 'BTCUSDT', baseCoin: 'BTC', quoteCoin: 'USDT', status: 'Trading', lotSizeFilter: { qtyStep: '0.001', minOrderQty: '0.001', maxOrderQty: '1190', maxMktOrderQty: '500', minNotionalValue: '5' }, priceFilter: { tickSize: '0.10', minPrice: '0.10', maxPrice: '1999999.80' } }] : [] }));
+      }
       return this.send(res, 200, this.envelope({ category: 'spot', list: symbol === 'BTCUSDT' ? [{ symbol: 'BTCUSDT', baseCoin: 'BTC', quoteCoin: 'USDT', status: 'Trading', lotSizeFilter: { basePrecision: '0.000001', quotePrecision: '0.00000001', minOrderQty: '0.000048', maxOrderQty: '71.73956243', minOrderAmt: '1', maxOrderAmt: '2000000' }, priceFilter: { tickSize: '0.01' } }] : [] }));
     }
     // ---- everything below is private: authenticate like the docs say
@@ -245,12 +261,12 @@ export class MockBybitV5 {
         return { category: q.get('category'), list: [], nextPageCursor: '' };
       case '/v5/order/realtime': {
         const link = q.get('orderLinkId');
-        const list = [...this.orders.values()].filter((o) => (link !== null ? o.orderLinkId === link && ['New', 'PartiallyFilled', 'Untriggered'].includes(o.orderStatus) : ['New', 'PartiallyFilled', 'Untriggered'].includes(o.orderStatus)));
+        const list = [...this.orders.values()].filter((o) => this.filterOk(o, q) && (link !== null ? o.orderLinkId === link && ['New', 'PartiallyFilled', 'Untriggered'].includes(o.orderStatus) : ['New', 'PartiallyFilled', 'Untriggered'].includes(o.orderStatus)));
         return { category: q.get('category'), list, nextPageCursor: '' };
       }
       case '/v5/order/history': {
         const link = q.get('orderLinkId');
-        const list = [...this.orders.values()].filter((o) => (link !== null ? o.orderLinkId === link : true) && !['New', 'PartiallyFilled', 'Untriggered'].includes(o.orderStatus));
+        const list = [...this.orders.values()].filter((o) => this.filterOk(o, q) && (link !== null ? o.orderLinkId === link : true) && !['New', 'PartiallyFilled', 'Untriggered'].includes(o.orderStatus));
         return { category: q.get('category'), list, nextPageCursor: '' };
       }
       case '/v5/execution/list': {
@@ -264,8 +280,11 @@ export class MockBybitV5 {
         if ([...this.orders.values()].some((o) => o.orderLinkId === orderLinkId)) return this.envelope({}, 170141, 'Duplicate clientOrderId');
         if (key.readOnly === 1) return this.envelope({}, 10005, 'Permission denied');
         const now = String(this.now());
-        const order: MockOrder = { orderId: String(this.nextOrder++), orderLinkId, category: String(b.category), symbol: String(b.symbol), side: b.side as 'Buy' | 'Sell', orderType: b.orderType as 'Market' | 'Limit', price: String(b.price ?? '0'), qty: String(b.qty), orderStatus: 'New', avgPrice: '', cumExecQty: '0', cumExecValue: '0', leavesQty: String(b.qty), rejectReason: 'EC_NoError', createdTime: now, updatedTime: now };
+        this.createBodies.push(b);
+        const conditional = b.triggerPrice !== undefined;
+        const order: MockOrder = { orderId: String(this.nextOrder++), orderLinkId, category: String(b.category), symbol: String(b.symbol), side: b.side as 'Buy' | 'Sell', orderType: b.orderType as 'Market' | 'Limit', price: String(b.price ?? '0'), qty: String(b.qty), orderStatus: conditional ? 'Untriggered' : 'New', avgPrice: '', cumExecQty: '0', cumExecValue: '0', leavesQty: String(b.qty), rejectReason: 'EC_NoError', triggerPrice: String(b.triggerPrice ?? ''), takeProfit: String(b.takeProfit ?? ''), stopLoss: String(b.stopLoss ?? ''), createdTime: now, updatedTime: now };
         this.orders.set(order.orderId, order);
+        if (order.category === 'spot') this.filters.set(order.orderId, String(b.orderFilter ?? 'Order'));
         this.push('order', [order]);
         return { orderId: order.orderId, orderLinkId };
       }
@@ -273,8 +292,9 @@ export class MockBybitV5 {
         const b = json();
         const order = [...this.orders.values()].find((o) => o.orderLinkId === b.orderLinkId);
         if (order === undefined) return this.envelope({}, 170213, 'Order does not exist.');
-        if (!['New', 'PartiallyFilled'].includes(order.orderStatus)) return this.envelope({}, 110008, 'The order has been completed or cancelled.');
+        if (!['New', 'PartiallyFilled', 'Untriggered'].includes(order.orderStatus)) return this.envelope({}, 110008, 'The order has been completed or cancelled.');
         if (typeof b.price === 'string') order.price = b.price;
+        if (typeof b.triggerPrice === 'string') order.triggerPrice = b.triggerPrice;
         if (typeof b.qty === 'string') {
           order.qty = b.qty;
           order.leavesQty = dec(Number(b.qty) - Number(order.cumExecQty));
@@ -285,10 +305,10 @@ export class MockBybitV5 {
       }
       case '/v5/order/cancel': {
         const b = json();
-        const order = [...this.orders.values()].find((o) => o.orderLinkId === b.orderLinkId);
+        const order = [...this.orders.values()].find((o) => o.orderLinkId === b.orderLinkId && this.filterOk(o, b));
         if (order === undefined) return this.envelope({}, 170213, 'Order does not exist.');
-        if (!['New', 'PartiallyFilled'].includes(order.orderStatus)) return this.envelope({}, 110008, 'The order has been completed or cancelled.');
-        order.orderStatus = Number(order.cumExecQty) > 0 ? 'PartiallyFilledCanceled' : 'Cancelled';
+        if (!['New', 'PartiallyFilled', 'Untriggered'].includes(order.orderStatus)) return this.envelope({}, 110008, 'The order has been completed or cancelled.');
+        order.orderStatus = order.orderStatus === 'Untriggered' ? 'Deactivated' : Number(order.cumExecQty) > 0 ? 'PartiallyFilledCanceled' : 'Cancelled';
         order.leavesQty = '0';
         order.updatedTime = String(this.now() + 1);
         this.push('order', [order]);
@@ -297,6 +317,19 @@ export class MockBybitV5 {
       default:
         return this.envelope({}, 10017, 'Route not found');
     }
+  }
+
+  /** The trigger price was reached: Untriggered → Triggered → New (same orderId), pushed on the stream. */
+  trigger(orderLinkId: string): MockOrder {
+    const order = [...this.orders.values()].find((o) => o.orderLinkId === orderLinkId);
+    if (order === undefined || order.orderStatus !== 'Untriggered') throw new Error(`mock: ${orderLinkId} is not untriggered`);
+    order.orderStatus = 'Triggered';
+    order.updatedTime = String(this.now() + 1);
+    this.push('order', [{ ...order }]);
+    order.orderStatus = 'New';
+    order.updatedTime = String(this.now() + 2);
+    this.push('order', [{ ...order }]);
+    return order;
   }
 
   /** Fills part of an order: one execution, order update; both pushed on the private stream. */

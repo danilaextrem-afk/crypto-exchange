@@ -121,8 +121,12 @@ export class MfaService {
   }
 
   /** Finishes a sign-in: the user and client the challenge was issued for. Consumes the challenge on success. */
-  complete(challenge: string, code: string, ip: string | null): { userId: string; client: string } {
-    return this.consume(challenge, (userId) => this.verify(userId, code, ip));
+  complete(challenge: string, code: string, ip: string | null): { userId: string; client: string; method: 'totp' | 'recovery' } {
+    let method: 'totp' | 'recovery' = 'totp';
+    const done = this.consume(challenge, (userId) => {
+      method = this.verify(userId, code, ip);
+    });
+    return { ...done, method };
   }
 
   /** Passkeys: the account a live sign-in challenge belongs to (nothing is consumed or counted), or null. */
@@ -166,7 +170,7 @@ export class MfaService {
   }
 
   /** A current TOTP code (not used before) or an unused recovery code. */
-  private verify(userId: string, code: string, ip: string | null): void {
+  private verify(userId: string, code: string, ip: string | null): 'totp' | 'recovery' {
     const { db, secrets, clock } = this.options;
     this.guard(userId, ip);
     const clean = code.trim().toLowerCase().replace(/\s/g, '');
@@ -175,7 +179,7 @@ export class MfaService {
       if (hit.changes === 1) {
         this.failures.clear('mfa', userId);
         this.options.audit('auth.mfa_recovery_used', { userId, ip });
-        return;
+        return 'recovery';
       }
       this.fail(userId, ip, 'Код восстановления не подошёл или уже использован.');
     }
@@ -186,6 +190,7 @@ export class MfaService {
     if (step === null || step <= Number(row?.totp_last_step ?? 0)) this.fail(userId, ip, step === null ? 'Неверный код.' : 'Этот код уже использован. Дождитесь следующего.');
     db.run('UPDATE users SET totp_last_step = ? WHERE id = ? AND totp_last_step < ?', step, userId, step);
     this.failures.clear('mfa', userId);
+    return 'totp';
   }
 
   private guard(userId: string, ip: string | null): void {
