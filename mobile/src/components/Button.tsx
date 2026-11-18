@@ -18,6 +18,7 @@ interface ButtonProps {
   /** What a screen reader says; defaults to the label (set it when the label is only a symbol). */
   accessibilityLabel?: string;
   accessibilityHint?: string;
+  testID?: string;
 }
 
 const LOOK: Record<ButtonVariant, { bg: string; border: string; fg: string; pressed: string }> = {
@@ -33,7 +34,7 @@ const SPRING = { damping: 18, stiffness: 220, mass: 1, useNativeDriver: true } a
 const COMPACT_SLOP = { top: 4, bottom: 4, left: 0, right: 0 };
 
 /** Primary = soft-lime sheet pill with black type: the one action that matters on a screen. */
-export function Button({ label, onPress, variant = 'primary', disabled = false, loading = false, compact = false, style, accessibilityLabel, accessibilityHint }: ButtonProps) {
+export function Button({ label, onPress, variant = 'primary', disabled = false, loading = false, compact = false, style, accessibilityLabel, accessibilityHint, testID }: ButtonProps) {
   const isDisabled = disabled || loading;
   const look = LOOK[variant];
   const scale = useRef(new Animated.Value(1)).current;
@@ -51,6 +52,7 @@ export function Button({ label, onPress, variant = 'primary', disabled = false, 
   return (
     <Animated.View style={[{ transform: [{ scale }] }, style]}>
       <Pressable
+        testID={testID}
         accessibilityRole="button"
         accessibilityLabel={accessibilityLabel ?? label}
         accessibilityHint={accessibilityHint}
