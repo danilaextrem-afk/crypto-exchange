@@ -389,9 +389,38 @@ try {
     await shot('51-futures-open-position');
     const reserved = await available();
     if (!(before - reserved >= 99 && before - reserved < 102)) throw new Error(`margin not reserved: before ${before}, after open ${reserved}`);
-    await button('Закрыть позицию').click();
+    // The live card: lime hero, risk gauge, liquidation distance.
+    await page.getByTestId('futures-hero-pnl').waitFor({ timeout: 10_000 });
+    await page.getByLabel('Близость к ликвидации').first().waitFor();
+    // Details sheet: TP / SL by % of margin (converted to a price), saved on the server; then a quick 25 % partial close.
+    await page.locator('[data-testid^="futures-details-"]').first().click();
+    await page.getByTestId('futures-position-sheet').waitFor({ timeout: 10_000 });
+    await page.getByLabel('Тейк-профит — % от маржи').click();
+    await page.getByLabel(/^Тейк-профит, % от маржи/).fill('10');
+    await page.getByTestId('futures-tp-converted').getByText(/Цена уровня: \d/).waitFor({ timeout: 5_000 });
+    await page.getByLabel('Стоп-лосс — % от маржи').click();
+    await page.getByLabel(/^Стоп-лосс, % от маржи/).fill('25');
+    await page.getByTestId('futures-sl-converted').getByText(/Цена уровня: \d/).waitFor({ timeout: 5_000 });
+    await page.getByRole('button', { name: 'Сохранить уровни' }).click();
+    await text('Результат на тейк-профите').waitFor({ timeout: 10_000 });
+    await text('Результат на стоп-лоссе').waitFor();
+    await shot('54-futures-sheet-levels');
+    await page.getByLabel('Закрыть 25 процентов').click();
+    await page.getByTestId('futures-sheet-close').click();
+    const readResult = async () => {
+      const banner = await page.getByText(/Закрыто .* Результат/).first().innerText();
+      const n = Number((banner.match(/Результат:\s*([−-]?[\d.]+)/)?.[1] ?? 'NaN').replace('−', '-'));
+      if (!Number.isFinite(n)) throw new Error(`no result in the banner: ${banner}`);
+      return n;
+    };
+    await page.getByText(/Закрыто .* Результат/).first().waitFor({ timeout: 15_000 });
+    const partialResult = await readResult();
+    // 75 % remain, with the levels kept.
+    await text('Результат сейчас').waitFor({ timeout: 10_000 });
+    await text('Тейк-профит ').first().waitFor();
+    await page.getByRole('button', { name: 'Закрыть позицию' }).click();
     await text('Результат сейчас').waitFor({ state: 'hidden', timeout: 15_000 });
-    await page.getByText(/Закрыто .* Результат/).first().waitFor({ timeout: 10_000 });
+    const finalResult = await readResult();
     await text('Открытых позиций нет').waitFor();
     await shot('52-futures-closed');
     // The closed position is in the history with its reason.
@@ -402,9 +431,7 @@ try {
     const after = await available();
     // The ledger identity, read off the screen: free after = free before − fees + the result shown in the banner.
     // Fees: 0.1 % of the notional (margin 100 × 5x = 500) at opening and at closing = 1.0 USDT.
-    const banner = await page.getByText(/Закрыто .* Результат/).first().innerText();
-    const shown = Number((banner.match(/Результат:\s*([−-]?[\d.]+)/)?.[1] ?? 'NaN').replace('−', '-'));
-    if (!Number.isFinite(shown)) throw new Error(`no result in the banner: ${banner}`);
+    const shown = partialResult + finalResult;
     if (Math.abs(after - (before - 1.0 + shown)) > 0.05) throw new Error(`balance does not match: before ${before}, after ${after}, shown result ${shown} (expected ${before - 1.0 + shown})`);
     await page.getByRole('button', { name: 'Назад' }).click();
   });
