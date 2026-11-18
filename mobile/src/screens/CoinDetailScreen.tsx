@@ -24,7 +24,7 @@ import type { ChartPeriod, Coin } from '../types/market';
 import { DEFAULT_CHART_PERIOD, getPriceRange, PERIOD_LABELS, periodChangePercent } from '../utils/chart';
 import { formatChartDate, formatCompactUsd, formatPrice, NO_DATA_LABEL, withNoDataLabel } from '../utils/format';
 import { readable } from '../ui/layout';
-import { Card, LimeSheet, sheetInk } from '../ui/kit';
+import { LimeSheet, sheetInk } from '../ui/kit';
 import { useLayout } from '../ui/layout';
 
 interface CoinDetailScreenProps {
