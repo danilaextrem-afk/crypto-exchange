@@ -29,12 +29,12 @@ export function CategoryChips({ chips, selectedKey, onSelect }: CategoryChipsPro
             style={[
               styles.chip,
               {
-                backgroundColor: active ? colors.surfaceHigh : colors.surface,
-                borderColor: active ? colors.borderStrong : colors.border,
+                backgroundColor: active ? colors.sheet : colors.surfaceElevated,
+                borderColor: active ? colors.sheet : colors.hairlineStrong,
               },
             ]}
           >
-            <Text style={[typography.bodyStrong, { color: active ? colors.textPrimary : colors.textSecondary }]}>
+            <Text style={[typography.bodyStrong, { color: active ? colors.onSheet : colors.textSecondary }]}>
               {label}
             </Text>
           </Pressable>

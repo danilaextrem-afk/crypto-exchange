@@ -2,15 +2,15 @@ import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { ReactNode, useEffect, useRef, useState } from 'react';
 import { Animated, Pressable, StyleProp, StyleSheet, Switch, Text, TextInput, TextInputProps, View, ViewStyle } from 'react-native';
 
-import { colors, elevation, numeric, radius, sizes, spacing, typography } from '../theme';
+import { colors, numeric, radius, sizes, spacing, typography } from '../theme';
 import { useLayout } from './layout';
 import { useReduceMotion } from './motion';
 
 /**
- * VeltriX UI kit — design system v2 «Obsidian Terminal».
- * Panels are graphite with a light hairline on top and a soft drop shadow (light falling on metal);
- * lime glows only around the one action or live state that matters. Labels are the uppercase
- * "terminal" voice; numbers are tabular.
+ * VeltriX UI kit — design system v3 «Lime Sheet» on every screen.
+ * Deep black ground; the main thing of a screen sits on a soft-lime sheet with black type; lists and
+ * forms sit on large rounded graphite panels; the chosen value of a switch is a lime capsule.
+ * No glow, no glass. Labels are the uppercase voice; numbers are tabular.
  */
 
 export function Card({ children, style, accent = false }: { children: ReactNode; style?: StyleProp<ViewStyle>; accent?: boolean }) {
@@ -141,7 +141,7 @@ export function TextField({ label, error, hint, secure = false, ...input }: Fiel
       <View style={[styles.inputWrap, focused && styles.inputFocused, error ? styles.inputError : null]}>
         <TextInput
           placeholderTextColor={colors.textTertiary}
-          selectionColor={colors.accent}
+          selectionColor={colors.sheet}
           {...input}
           secureTextEntry={secure && !visible}
           accessibilityLabel={label}
@@ -201,8 +201,8 @@ export function ToggleRow({ title, subtitle, value, onChange, disabled = false }
         value={value}
         disabled={disabled}
         onValueChange={onChange}
-        trackColor={{ false: colors.surfaceHigh, true: colors.accent }}
-        thumbColor={value ? colors.textOnAccent : colors.textSecondary}
+        trackColor={{ false: colors.surfaceHigh, true: colors.sheet }}
+        thumbColor={value ? colors.onSheet : colors.textSecondary}
       />
     </View>
   );
@@ -301,17 +301,27 @@ export function PageHeader({ eyebrow, title, subtitle, right }: { eyebrow?: stri
  * for switching views inside one panel, not for choosing a value.
  */
 export function Tabs<T extends string>({ options, value, onChange, accessibilityLabel }: { options: readonly { value: T; label: string; count?: number }[]; value: T; onChange: (value: T) => void; accessibilityLabel?: string }) {
+  // Phone: the lime capsule of Segmented. Computer: the quiet underline of the terminal.
+  const { desktop } = useLayout();
   return (
-    <View style={styles.tabs} accessibilityRole="tablist" accessibilityLabel={accessibilityLabel}>
+    <View style={desktop ? styles.tabs : styles.tabsCapsule} accessibilityRole="tablist" accessibilityLabel={accessibilityLabel}>
       {options.map((option) => {
         const active = option.value === value;
+        const count = option.count !== undefined ? <Text style={{ color: desktop ? (active ? colors.accent : colors.textTertiary) : active ? colors.onSheetMuted : colors.textTertiary }}>{`  ${option.count}`}</Text> : null;
         return (
-          <Pressable key={option.value} accessibilityRole="tab" accessibilityState={{ selected: active }} aria-selected={active} onPress={() => onChange(option.value)} style={({ hovered }: { pressed: boolean; hovered?: boolean }) => [styles.tab, hovered && !active && styles.tabHover]}>
-            <Text style={[typography.caption, styles.tabText, { color: active ? colors.textPrimary : colors.textTertiary }]}>
+          <Pressable
+            key={option.value}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: active }}
+            aria-selected={active}
+            onPress={() => onChange(option.value)}
+            style={({ hovered }: { pressed: boolean; hovered?: boolean }) => [desktop ? styles.tab : styles.tabCapsule, !desktop && active && styles.tabCapsuleActive, hovered && !active && styles.tabHover]}
+          >
+            <Text style={[typography.caption, styles.tabText, { color: active ? (desktop ? colors.textPrimary : colors.onSheet) : desktop ? colors.textTertiary : colors.textSecondary }]}>
               {option.label}
-              {option.count !== undefined ? <Text style={{ color: active ? colors.accent : colors.textTertiary }}>{`  ${option.count}`}</Text> : null}
+              {count}
             </Text>
-            <View style={[styles.tabLine, active && styles.tabLineActive]} />
+            {desktop ? <View style={[styles.tabLine, active && styles.tabLineActive]} /> : null}
           </Pressable>
         );
       })}
@@ -331,7 +341,7 @@ export function Chip({ label, selected = false, onPress, accessibilityLabel, dot
       style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [styles.chip, selected && styles.chipSelected, (pressed || hovered) && !selected && styles.chipHover]}
     >
       {dot !== undefined ? <View style={[styles.chipDot, { backgroundColor: dot }]} /> : null}
-      <Text style={[typography.caption, styles.chipText, { color: selected ? colors.accent : colors.textSecondary }]}>{label}</Text>
+      <Text style={[typography.caption, styles.chipText, { color: selected ? colors.onSheet : colors.textSecondary }]}>{label}</Text>
     </Pressable>
   );
 }
@@ -392,7 +402,51 @@ export function RoundAction({ icon, label, onPress }: { icon: keyof typeof Mater
   );
 }
 
+/** Graphite placeholder block with a subtle shimmer (a still block when the system asks to reduce motion). */
+export function Skeleton({ width = '100%', height = 16, radius: r = radius.md, style }: { width?: number | `${number}%`; height?: number; radius?: number; style?: StyleProp<ViewStyle> }) {
+  const pulse = useRef(new Animated.Value(0.55)).current;
+  const reduceMotion = useReduceMotion();
+  useEffect(() => {
+    if (reduceMotion) {
+      pulse.setValue(0.8);
+      return;
+    }
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulse, { toValue: 1, duration: 900, useNativeDriver: true }),
+        Animated.timing(pulse, { toValue: 0.55, duration: 900, useNativeDriver: true }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [pulse, reduceMotion]);
+  return <Animated.View accessibilityElementsHidden importantForAccessibility="no" style={[{ width, height, borderRadius: r, backgroundColor: colors.surfaceHigh, opacity: pulse }, style]} />;
+}
+
+/** Checkbox row: black tick on a lime box when checked, a graphite box when not. */
+export function CheckRow({ label, subtitle, checked, onChange, disabled = false }: { label: string; subtitle?: string; checked: boolean; onChange: (checked: boolean) => void; disabled?: boolean }) {
+  return (
+    <Pressable
+      accessibilityRole="checkbox"
+      accessibilityLabel={label}
+      accessibilityState={{ checked, disabled }}
+      aria-checked={checked}
+      disabled={disabled}
+      onPress={() => onChange(!checked)}
+      style={({ pressed }) => [styles.row, pressed && styles.rowPressed, disabled && { opacity: 0.5 }]}
+    >
+      <View style={[styles.checkBox, checked && styles.checkBoxOn]}>{checked ? <MaterialIcons name="check" size={18} color={colors.onSheet} /> : null}</View>
+      <View style={styles.rowText}>
+        <Text style={[typography.bodyStrong, { color: colors.textPrimary }]}>{label}</Text>
+        {subtitle ? <Text style={[typography.caption, { color: colors.textSecondary }]}>{subtitle}</Text> : null}
+      </View>
+    </Pressable>
+  );
+}
+
 const styles = StyleSheet.create({
+  checkBox: { width: 26, height: 26, borderRadius: 8, borderWidth: 1.5, borderColor: colors.borderStrong, backgroundColor: colors.surfaceHigh, alignItems: 'center', justifyContent: 'center' },
+  checkBoxOn: { backgroundColor: colors.sheet, borderColor: colors.sheet },
   limeSheet: { backgroundColor: colors.sheet, borderRadius: radius.xxl, padding: spacing.xl, gap: spacing.sm },
   blackSheet: { backgroundColor: colors.blackSheet, borderRadius: radius.xxl, padding: spacing.lg, borderWidth: 1, borderColor: colors.hairline },
   inkPill: { alignSelf: 'flex-start', backgroundColor: colors.onSheet, borderRadius: radius.pill, paddingHorizontal: spacing.md, paddingVertical: 5 },
@@ -404,26 +458,29 @@ const styles = StyleSheet.create({
   roundPressed: { transform: [{ scale: 0.95 }] },
   roundCircle: { width: 52, height: 52, borderRadius: 26, borderWidth: 1.5, borderColor: colors.onSheetLine, alignItems: 'center', justifyContent: 'center' },
   roundLabel: { color: colors.onSheet, fontWeight: '600', fontSize: 12, letterSpacing: -0.2 },
-  card: { backgroundColor: colors.surface, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.hairlineStrong, padding: spacing.lg, boxShadow: elevation.panel },
-  cardAccent: { borderColor: colors.accentBorder, boxShadow: `${elevation.panel}, ${elevation.glowSoft}` },
-  panel: { backgroundColor: colors.surface, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.hairlineStrong, boxShadow: elevation.panel, overflow: 'hidden' },
-  panelGlow: { borderColor: colors.accentBorder, boxShadow: `${elevation.panel}, ${elevation.glowSoft}` },
-  panelHead: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 40, paddingHorizontal: spacing.md, paddingTop: spacing.sm, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.hairline },
+  card: { backgroundColor: colors.surface, borderRadius: radius.xl, borderWidth: 1, borderColor: colors.hairline, padding: spacing.lg },
+  cardAccent: { borderColor: colors.sheetBorder },
+  panel: { backgroundColor: colors.surface, borderRadius: radius.xl, borderWidth: 1, borderColor: colors.hairline, overflow: 'hidden' },
+  panelGlow: { borderColor: colors.sheetBorder },
+  panelHead: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 44, paddingHorizontal: spacing.lg, paddingTop: spacing.md },
   panelHeadPadded: {},
   panelTitle: { color: colors.textSecondary },
-  panelBody: { padding: spacing.md },
+  panelBody: { padding: spacing.lg },
   panelFill: { flex: 1, minHeight: 0 },
   pageHeader: { flexDirection: 'row', alignItems: 'flex-end', gap: spacing.lg, flexWrap: 'wrap', marginBottom: spacing.lg },
   pageHeaderRight: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
-  eyebrow: { color: colors.accent, marginBottom: 2 },
+  eyebrow: { color: colors.textSecondary, marginBottom: 2 },
   tabs: { flexDirection: 'row', gap: spacing.lg, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.hairlineStrong },
+  tabsCapsule: { flexDirection: 'row', gap: 2, backgroundColor: colors.blackSheet, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.hairlineStrong, padding: 4 },
+  tabCapsule: { flex: 1, minHeight: 36, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.md },
+  tabCapsuleActive: { backgroundColor: colors.sheet },
   tab: { paddingTop: spacing.sm, minHeight: 40, justifyContent: 'space-between' },
   tabHover: { opacity: 0.85 },
   tabText: { fontWeight: '700' },
   tabLine: { height: 2, marginTop: spacing.sm, borderRadius: 1, backgroundColor: 'transparent' },
-  tabLineActive: { backgroundColor: colors.accent, boxShadow: elevation.glowSoft },
-  chip: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 30, paddingHorizontal: spacing.sm + 2, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.hairlineStrong, backgroundColor: colors.surfaceSunken },
-  chipSelected: { borderColor: colors.accentBorder, backgroundColor: colors.accentSoft },
+  tabLineActive: { backgroundColor: colors.accent },
+  chip: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 32, paddingHorizontal: spacing.md, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.hairlineStrong, backgroundColor: colors.surfaceElevated },
+  chipSelected: { borderColor: colors.sheet, backgroundColor: colors.sheet },
   chipHover: { backgroundColor: colors.surfaceElevated },
   chipDot: { width: 8, height: 2, borderRadius: 1 },
   chipText: { fontWeight: '700' },
@@ -440,7 +497,7 @@ const styles = StyleSheet.create({
   segment: { flex: 1, minHeight: 40, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.sm },
   // Selection is a raised neutral segment, as in iOS: lime stays the colour of the main action.
   // v3: the chosen value is a soft lime pill with black type (owner's reference).
-  segmentActive: { backgroundColor: colors.sheet, boxShadow: '0 4px 14px -6px rgba(210, 245, 160, 0.45)' },
+  segmentActive: { backgroundColor: colors.sheet },
   segmentedDesk: { backgroundColor: colors.surfaceSunken, padding: 3 },
   segmentActiveDesk: { backgroundColor: colors.surfaceHigh, borderWidth: 1, borderColor: colors.borderStrong, boxShadow: '0 1px 0 0 rgba(255, 255, 255, 0.06) inset, 0 4px 12px -4px rgba(0, 0, 0, 0.6)' },
   segmentText: { fontWeight: '700' },
@@ -450,27 +507,27 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     minHeight: sizes.inputHeight,
-    borderRadius: radius.lg,
+    borderRadius: radius.xl,
     borderWidth: 1,
-    borderColor: colors.hairlineStrong,
-    backgroundColor: colors.surfaceElevated,
+    borderColor: 'transparent',
+    backgroundColor: colors.surfaceHigh,
     paddingHorizontal: spacing.lg,
     gap: spacing.sm,
   },
-  inputFocused: { borderColor: colors.accentBorder, boxShadow: '0 0 0 3px rgba(198, 255, 0, 0.10)' },
+  inputFocused: { borderColor: colors.sheet },
   inputError: { borderColor: colors.negative },
   input: { flex: 1, color: colors.textPrimary, paddingVertical: spacing.md },
   fieldError: { color: colors.negative, marginTop: spacing.xs },
   fieldHint: { color: colors.textTertiary, marginTop: spacing.xs },
   row: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, minHeight: 56, paddingVertical: spacing.sm },
   rowPressed: { opacity: 0.7 },
-  rowIcon: { width: 34, height: 34, borderRadius: radius.md, backgroundColor: colors.surfaceHigh, alignItems: 'center', justifyContent: 'center' },
+  rowIcon: { width: 38, height: 38, borderRadius: 19, backgroundColor: colors.surfaceHigh, alignItems: 'center', justifyContent: 'center' },
   rowText: { flex: 1, gap: 2 },
-  divider: { height: StyleSheet.hairlineWidth, backgroundColor: colors.border, marginVertical: spacing.xs },
-  banner: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, borderRadius: radius.md, padding: spacing.md },
+  divider: { height: StyleSheet.hairlineWidth, backgroundColor: colors.hairlineStrong, marginVertical: spacing.xs },
+  banner: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, borderRadius: radius.lg, padding: spacing.md + 2 },
   kv: { flex: 1, gap: 2 },
-  iconButton: { width: 44, height: 44, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center' },
+  iconButton: { width: 44, height: 44, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.hairlineStrong, backgroundColor: colors.surfaceElevated, alignItems: 'center', justifyContent: 'center' },
   iconButtonLarge: { width: sizes.buttonHeight, height: sizes.buttonHeight },
-  badge: { position: 'absolute', top: -4, right: -4, minWidth: 20, height: 20, borderRadius: 10, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4 },
-  badgeText: { fontSize: 11, fontWeight: '800', color: colors.textOnAccent },
+  badge: { position: 'absolute', top: -4, right: -4, minWidth: 20, height: 20, borderRadius: 10, backgroundColor: colors.sheet, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4 },
+  badgeText: { fontSize: 11, fontWeight: '800', color: colors.onSheet },
 });
