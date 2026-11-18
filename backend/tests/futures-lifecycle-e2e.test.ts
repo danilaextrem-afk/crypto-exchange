@@ -45,8 +45,8 @@ async function setMarket(user: TestUser, price: number): Promise<void> {
   }, 8_000, `quote near ${price}`);
 }
 
-const open = (user: TestUser, side: 'LONG' | 'SHORT', leverage: number, margin: string) =>
-  http(stack, '/v1/futures/positions', jsonPost({ clientRequestId: key('fo'), symbol: SYMBOL, side, leverage, margin }, user.auth));
+const open = (user: TestUser, side: 'LONG' | 'SHORT', leverage: number, margin: string, protection: { stopLoss?: string; takeProfit?: string } = {}) =>
+  http(stack, '/v1/futures/positions', jsonPost({ clientRequestId: key('fo'), symbol: SYMBOL, side, leverage, margin, ...protection }, user.auth));
 const close = (user: TestUser, positionId: string) =>
   http(stack, `/v1/futures/positions/${positionId}/close`, jsonPost({ clientRequestId: key('fc') }, user.auth));
 const position = async (user: TestUser, positionId: string) =>
@@ -149,6 +149,83 @@ describe('futures lifecycle E2E (virtual funds)', () => {
     const again = await close(user, pos.positionId);
     assert.deepEqual([again.status, again.body.error.code], [409, 'INVALID_REQUEST']);
     assert.equal((await free(user)).toString(), before.sub(margin).sub(openFee).toString());
+  });
+
+  /**
+   * Waits for the BACKGROUND checker to close the position. Only /history is polled: unlike the open-positions
+   * read it does not run the trigger check, so this proves the timer-driven path on the real stack.
+   */
+  const closedByChecker = (user: TestUser, positionId: string) =>
+    waitFor(async () => {
+      const items = (await http(stack, '/v1/futures/history?limit=20', { headers: user.auth })).body.data.items;
+      return items.find((p: { positionId: string }) => p.positionId === positionId) ?? null;
+    }, 10_000, 'position closed by the background checker');
+
+  /** free_after = free_before − fees + realizedPnl (the margin returns, so only fees and PnL remain). */
+  const assertBooked = async (user: TestUser, before: Decimal, closed: { fees: string; realizedPnl: string }) =>
+    assert.equal((await free(user)).toString(), before.sub(D(closed.fees)).add(D(closed.realizedPnl)).toString(), 'balance = before − fees + realized PnL');
+
+  it('STOP LOSS: the market falls through the stop → closed by the background checker, once, loss and balance exact', async () => {
+    const user = await register(stack);
+    await setMarket(user, 60_000);
+    const before = await free(user);
+
+    const opened = await open(user, 'LONG', 5, '1000', { stopLoss: '59000', takeProfit: '65000' });
+    assert.equal(opened.status, 201, JSON.stringify(opened.body));
+    const pos = opened.body.data.position;
+    assert.deepEqual([pos.stopLoss, pos.takeProfit], ['59000', '65000']);
+
+    await setMarket(user, 58_500); // gaps below the stop
+    const closed = await closedByChecker(user, pos.positionId);
+    assert.deepEqual([closed.status, closed.closeReason, closed.margin, closed.quantity], ['CLOSED', 'STOP_LOSS', '0', '0']);
+    assert.ok(D(closed.realizedPnl).isNegative(), 'a stop loss realizes a loss');
+    assert.ok(D(closed.realizedPnl).neg().lt(D(pos.margin)), 'the loss is smaller than the margin: the stop acted before the liquidation');
+    assert.ok(Number(closed.closePrice) < 59_000 && Number(closed.closePrice) > 58_000, `closed at the market bid, got ${closed.closePrice}`);
+    await assertBooked(user, before, closed);
+
+    // Once: the price keeps moving (through the take profit too) and nothing about the closed position changes.
+    await setMarket(user, 66_000);
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    const again = await position(user, pos.positionId);
+    assert.deepEqual([again.status, again.closeReason, again.realizedPnl, again.fees], ['CLOSED', 'STOP_LOSS', closed.realizedPnl, closed.fees]);
+    await assertBooked(user, before, closed);
+    assert.equal((await http(stack, '/v1/futures/history?limit=20', { headers: user.auth })).body.data.items.filter((p: { positionId: string }) => p.positionId === pos.positionId).length, 1);
+  });
+
+  it('TAKE PROFIT on a SHORT: the market falls to the target → closed by the background checker with a profit', async () => {
+    const user = await register(stack);
+    await setMarket(user, 63_000);
+    const before = await free(user);
+
+    const opened = await open(user, 'SHORT', 5, '800', { stopLoss: '66000', takeProfit: '61500' });
+    assert.equal(opened.status, 201, JSON.stringify(opened.body));
+    const pos = opened.body.data.position;
+
+    await setMarket(user, 61_000);
+    const closed = await closedByChecker(user, pos.positionId);
+    assert.deepEqual([closed.status, closed.closeReason], ['CLOSED', 'TAKE_PROFIT']);
+    assert.ok(D(closed.realizedPnl).isPositive());
+    const expected = (Number(pos.entryPrice) - Number(closed.closePrice)) * Number(pos.quantity);
+    assert.ok(Math.abs(Number(closed.realizedPnl) - expected) < 1e-6, `pnl ${closed.realizedPnl} vs ${expected}`);
+    await assertBooked(user, before, closed);
+  });
+
+  it('a protection added later by API fires too, and the stop is refused above the market for a LONG (nothing booked)', async () => {
+    const user = await register(stack);
+    await setMarket(user, 60_000);
+    const before = await free(user);
+    const opened = await open(user, 'LONG', 5, '500');
+    const pos = opened.body.data.position;
+
+    const wrong = await http(stack, `/v1/futures/positions/${pos.positionId}/protection`, jsonPost({ clientRequestId: key('fp'), stopLoss: '61000' }, user.auth));
+    assert.deepEqual([wrong.status, wrong.body.error.code], [400, 'INVALID_STOP_LOSS']);
+    const set = await http(stack, `/v1/futures/positions/${pos.positionId}/protection`, jsonPost({ clientRequestId: key('fp'), stopLoss: '59000' }, user.auth));
+    assert.equal(set.status, 201, JSON.stringify(set.body));
+
+    await setMarket(user, 58_800);
+    const closed = await closedByChecker(user, pos.positionId);
+    assert.equal(closed.closeReason, 'STOP_LOSS');
+    await assertBooked(user, before, closed);
   });
 
   it('every ledger still balances after the whole lifecycle (double-entry reconciliation)', async () => {
