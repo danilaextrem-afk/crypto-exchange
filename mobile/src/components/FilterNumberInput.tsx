@@ -39,7 +39,7 @@ export function FilterNumberInput({
         style={[
           typography.body,
           styles.input,
-          { borderColor: invalid ? colors.negative : colors.border, color: colors.textPrimary },
+          { borderColor: invalid ? colors.negative : 'transparent', color: colors.textPrimary },
         ]}
       />
     </View>
@@ -51,9 +51,10 @@ const styles = StyleSheet.create({
   label: { marginBottom: spacing.xs },
   input: {
     height: sizes.inputHeight - 8,
-    backgroundColor: colors.surfaceElevated,
+    backgroundColor: colors.surfaceHigh,
     borderWidth: 1,
-    borderRadius: radius.md,
+    borderColor: 'transparent',
+    borderRadius: radius.lg,
     paddingHorizontal: spacing.md,
     paddingVertical: 0,
   },

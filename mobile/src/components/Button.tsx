@@ -1,7 +1,7 @@
 import { useRef } from 'react';
 import { ActivityIndicator, Animated, Pressable, StyleProp, StyleSheet, Text, ViewStyle } from 'react-native';
 
-import { colors, elevation, radius, sizes, spacing, typography } from '../theme';
+import { colors, radius, sizes, spacing, typography } from '../theme';
 import { tapHaptic, useReduceMotion } from '../ui/motion';
 
 export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
@@ -22,10 +22,10 @@ interface ButtonProps {
 }
 
 const LOOK: Record<ButtonVariant, { bg: string; border: string; fg: string; pressed: string }> = {
-  primary: { bg: colors.accent, border: colors.accent, fg: colors.textOnAccent, pressed: colors.accentPressed },
-  secondary: { bg: colors.surfaceElevated, border: colors.borderStrong, fg: colors.textPrimary, pressed: colors.surfaceHigh },
+  primary: { bg: colors.sheet, border: colors.sheet, fg: colors.onSheet, pressed: colors.sheetPressed },
+  secondary: { bg: colors.surfaceElevated, border: colors.hairlineStrong, fg: colors.textPrimary, pressed: colors.surfaceHigh },
   ghost: { bg: 'transparent', border: 'transparent', fg: colors.textPrimary, pressed: colors.surfaceElevated },
-  danger: { bg: colors.negativeMuted, border: 'rgba(255, 95, 87, 0.4)', fg: colors.negative, pressed: 'rgba(255, 95, 87, 0.22)' },
+  danger: { bg: colors.dangerSheet, border: colors.dangerBorder, fg: colors.negative, pressed: 'rgba(255, 95, 87, 0.22)' },
 };
 
 /** Spring, not a timed curve: it starts from the current scale, so a quick second tap is never queued. */
@@ -33,7 +33,7 @@ const SPRING = { damping: 18, stiffness: 220, mass: 1, useNativeDriver: true } a
 /** Compact buttons are 36 pt tall; the touch area is extended to 44 pt (HIG → Accessibility → Buttons and controls). */
 const COMPACT_SLOP = { top: 4, bottom: 4, left: 0, right: 0 };
 
-/** Primary = electric lime pill: the one action that matters on a screen. */
+/** Primary = soft-lime sheet pill with black type: the one action that matters on a screen. */
 export function Button({ label, onPress, variant = 'primary', disabled = false, loading = false, compact = false, style, accessibilityLabel, accessibilityHint, testID }: ButtonProps) {
   const isDisabled = disabled || loading;
   const look = LOOK[variant];
@@ -66,14 +66,13 @@ export function Button({ label, onPress, variant = 'primary', disabled = false, 
           styles.base,
           compact && styles.compact,
           { backgroundColor: pressed ? look.pressed : look.bg, borderColor: look.border },
-          variant === 'primary' && !isDisabled && styles.glow,
-          isDisabled && styles.disabled,
+          isDisabled && !loading && (variant === 'primary' ? styles.disabledPrimary : styles.disabled),
         ]}
       >
         {loading ? (
           <ActivityIndicator color={look.fg} />
         ) : (
-          <Text style={[compact ? typography.caption : typography.bodyStrong, styles.text, { color: look.fg }]}>{label}</Text>
+          <Text style={[compact ? typography.caption : typography.bodyStrong, styles.text, { color: isDisabled && !loading && variant === 'primary' ? colors.textDisabled : look.fg }]}>{label}</Text>
         )}
       </Pressable>
     </Animated.View>
@@ -91,7 +90,7 @@ const styles = StyleSheet.create({
   },
   compact: { minHeight: 36, paddingHorizontal: spacing.lg },
   text: { fontWeight: '700' },
-  disabled: { opacity: 0.4 },
-  // The one lime action on a screen carries a soft glow: light, not decoration (design system v2).
-  glow: { boxShadow: elevation.glow },
+  disabled: { opacity: 0.45 },
+  // A disabled main action is graphite, never a faded (olive) lime.
+  disabledPrimary: { backgroundColor: colors.surfaceHigh, borderColor: colors.hairlineStrong },
 });
