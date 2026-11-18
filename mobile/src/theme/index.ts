@@ -90,6 +90,10 @@ export const colors = {
   onSheetMuted: 'rgba(10, 13, 10, 0.62)',
   onSheetLine: 'rgba(10, 13, 10, 0.85)',
   blackSheet: '#000000',
+  sheetBorder: 'rgba(210, 245, 160, 0.30)',
+  sheetSoft: 'rgba(210, 245, 160, 0.12)',
+  dangerSheet: 'rgba(255, 95, 87, 0.12)',
+  dangerBorder: 'rgba(255, 95, 87, 0.38)',
 
   // Design system v2 («Obsidian Terminal»): glass, soft hairlines and the lime glow.
   surfaceGlass: 'rgba(23, 27, 27, 0.78)',

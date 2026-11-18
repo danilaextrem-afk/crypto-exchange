@@ -22,9 +22,9 @@ export function PeriodSelector({ value, onChange }: PeriodSelectorProps) {
             accessibilityLabel={`Период ${period}`}
             accessibilityState={{ selected: active }}
             onPress={() => onChange(period)}
-            style={[styles.item, { backgroundColor: active ? colors.surfaceHigh : 'transparent' }]}
+            style={[styles.item, { backgroundColor: active ? colors.sheet : 'transparent' }]}
           >
-            <Text style={[typography.bodyStrong, { color: active ? colors.textPrimary : colors.textSecondary }]}>
+            <Text style={[typography.bodyStrong, { color: active ? colors.onSheet : colors.textSecondary }]}>
               {period}
             </Text>
           </Pressable>
@@ -37,8 +37,10 @@ export function PeriodSelector({ value, onChange }: PeriodSelectorProps) {
 const styles = StyleSheet.create({
   row: {
     flexDirection: 'row',
-    backgroundColor: colors.surfaceElevated,
-    borderRadius: radius.md,
+    backgroundColor: colors.blackSheet,
+    borderWidth: 1,
+    borderColor: colors.hairlineStrong,
+    borderRadius: radius.pill,
     padding: spacing.xs,
   },
   item: {
@@ -46,6 +48,6 @@ const styles = StyleSheet.create({
     minHeight: 40,
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: radius.sm,
+    borderRadius: radius.pill,
   },
 });
