@@ -23,6 +23,8 @@ import {
 } from '../utils/explorer';
 import { formatTime } from '../utils/format';
 import { readable, useLayout } from '../ui/layout';
+import { InkPill, LimeSheet, sheetInk } from '../ui/kit';
+import { formatPercent } from '../utils/format';
 import { CoinTableHeader, CoinTableRow } from '../components/CoinTableRow';
 import { MarketPulse } from './MarketPulse';
 
@@ -140,8 +142,31 @@ export default function MarketsExplorerScreen({ onCoinPress }: MarketsExplorerSc
     );
   }
 
+  const movers = useMemo(() => {
+    const withChange = source.coins.filter((c) => c.change24hPercent !== null && c.change24hPercent !== undefined);
+    if (withChange.length === 0) return null;
+    const sorted = [...withChange].sort((a, b) => (b.change24hPercent ?? 0) - (a.change24hPercent ?? 0));
+    return { best: sorted[0]!, worst: sorted[sorted.length - 1]! };
+  }, [source.coins]);
+  const ink = sheetInk(desktop);
+
   const header = (
     <View style={styles.header}>
+      {source.status === 'ready' && !desktop ? (
+        <View style={styles.padded}>
+          <LimeSheet style={styles.hero}>
+            <Text style={[typography.label, { color: ink.muted }]}>Монет в списке</Text>
+            <Text style={[styles.heroNumber, { color: ink.ink }]} accessibilityLabel={`Монет в списке: ${loadedCount}`}>{String(explored.coins.length)}</Text>
+            <Text style={[typography.caption, { color: ink.muted }]}>{`из ${loadedCount} загруженных · CoinGecko`}</Text>
+            {movers !== null ? (
+              <View style={styles.heroPills}>
+                <InkPill label={`▲ ${movers.best.symbol} ${formatPercent(movers.best.change24hPercent ?? null, false)}`} />
+                <InkPill label={`▼ ${movers.worst.symbol} ${formatPercent(movers.worst.change24hPercent ?? null, false)}`} />
+              </View>
+            ) : null}
+          </LimeSheet>
+        </View>
+      ) : null}
       <View style={styles.padded}>
         <SearchInput value={query} onChangeText={setQuery} />
       </View>
@@ -185,10 +210,10 @@ export default function MarketsExplorerScreen({ onCoinPress }: MarketsExplorerSc
           onPress={() => setFiltersOpen((open) => !open)}
           style={[
             styles.filterButton,
-            { borderColor: activeCount > 0 ? colors.accent : colors.border },
+            { borderColor: activeCount > 0 ? colors.sheet : colors.hairlineStrong },
           ]}
         >
-          <Text style={[typography.bodyStrong, { color: activeCount > 0 ? colors.accent : colors.textPrimary }]}>
+          <Text style={[typography.bodyStrong, { color: activeCount > 0 ? colors.sheet : colors.textPrimary }]}>
             {`Фильтры${activeCount > 0 ? ` · ${activeCount}` : ''} ${filtersOpen ? '▲' : '▼'}`}
           </Text>
         </Pressable>
@@ -283,13 +308,16 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderRadius: radius.pill,
     paddingHorizontal: spacing.lg,
-    backgroundColor: colors.surface,
+    backgroundColor: colors.surfaceElevated,
   },
+  hero: { marginBottom: spacing.lg },
+  heroNumber: { fontSize: 48, lineHeight: 54, fontWeight: '700', letterSpacing: -1.6 },
+  heroPills: { flexDirection: 'row', gap: spacing.sm, flexWrap: 'wrap', marginTop: spacing.sm },
   banner: {
     marginHorizontal: sizes.screenPadding,
     marginTop: spacing.md,
     padding: spacing.md,
-    borderRadius: radius.md,
+    borderRadius: radius.lg,
     backgroundColor: colors.warningMuted,
   },
   summary: { marginHorizontal: sizes.screenPadding, marginTop: spacing.md },
