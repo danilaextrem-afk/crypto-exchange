@@ -15,6 +15,7 @@ import { FakeAiProvider } from './fake-ai-provider.ts';
 import { FakeBybitServer } from './fake-bybit-server.ts';
 import { FakeCoinGeckoServer } from './fake-coingecko-server.ts';
 import { FakeVenuesServer } from './fake-venues-server.ts';
+import { startFakeControl } from './fake-control.ts';
 
 const bybit = new FakeBybitServer({
   deltaIntervalMs: 200,
@@ -82,12 +83,16 @@ process.stdout.write(
   ].join('\n'),
 );
 
+// FAKE_CONTROL_PORT=<port>: test-only control channel (see fake-control.ts); refused in a production configuration.
+const control = await startFakeControl(process.env, bybit);
+
 const stop = async () => {
   await app.stop();
   await bybit.stop();
   await coingecko.stop();
   await venues.stop();
   tickets.close();
+  control?.close();
   process.exit(0);
 };
 process.on('SIGINT', () => void stop());

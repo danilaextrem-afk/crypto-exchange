@@ -94,6 +94,7 @@ function Quiz({ lesson, progress, dispatch }: { lesson: Lesson; progress: Educat
                 key={o.text}
                 accessibilityRole="radio"
                 accessibilityState={{ selected }}
+                aria-checked={selected}
                 disabled={checked}
                 onPress={() => setAnswers((a) => ({ ...a, [x.id]: oi }))}
                 style={[styles.option, selected && styles.optionSelected, showRight && styles.optionRight, showWrong && styles.optionWrong]}
@@ -195,6 +196,7 @@ function FaqItem({ entry, expanded, onToggle }: { entry: FaqEntry; expanded: boo
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ expanded }}
+        aria-expanded={expanded}
         accessibilityLabel={entry.question}
         onPress={onToggle}
         style={({ pressed }) => [styles.faqHead, pressed && styles.pressed]}

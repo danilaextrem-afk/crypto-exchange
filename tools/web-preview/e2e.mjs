@@ -83,7 +83,8 @@ async function step(name, fn) {
 }
 
 let backend = await startBackend();
-const browser = await chromium.launch();
+// CI uses Playwright's bundled Chromium; E2E_BROWSER_PATH points at a system Chrome for local runs.
+const browser = await chromium.launch(process.env.E2E_BROWSER_PATH ? { executablePath: process.env.E2E_BROWSER_PATH, args: ['--no-sandbox'] } : {});
 const page = await browser.newPage({ viewport: { width: 460, height: 900 }, deviceScaleFactor: 2 });
 page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
 if (process.env.E2E_DEBUG) {
