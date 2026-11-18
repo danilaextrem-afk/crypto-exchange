@@ -47,7 +47,7 @@ export interface LiveRouteDeps<R> {
   /** Password re-check of a signed-in user (with the re-check lockout). */
   confirmPassword(userId: string, password: string, ip: string): Promise<unknown>;
   /** Staff gate (role + permission + two-factor sign-in). */
-  staff(userId: string, permission: 'flags.manage' | 'overview.read', ip: string): unknown;
+  staff(userId: string, permission: 'flags.manage' | 'overview.read' | 'finance.read', ip: string): unknown;
   audit(event: 'live.link_added' | 'live.link_removed' | 'live.order_placed' | 'live.order_amend_requested' | 'live.order_cancel_requested' | 'admin.flag_changed', context: { userId: string; ip: string; details?: Record<string, string | number | boolean | null> }): void;
   readonly now: () => number;
   /** Admin flag store (LIVE flags only). */
@@ -341,7 +341,8 @@ export function liveRoutes<R>(deps: LiveRouteDeps<R>): Array<LiveRoute<R>> {
       pattern: /^\/v1\/admin\/live\/reconciliation$/,
       auth: true,
       handler: ({ auth, ip }) => {
-        deps.staff(auth.userId, 'overview.read', ip);
+        // Per-user order mismatches with amounts: financial records, admin only (not support or moderators).
+        deps.staff(auth.userId, 'finance.read', ip);
         return ok({ issues: live.store.openIssues(), venue: live.rawVenue.health() });
       },
     },

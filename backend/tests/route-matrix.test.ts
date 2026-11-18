@@ -17,6 +17,7 @@
  * Routes the matrix can only classify, not exercise, are listed in EXERCISED_ELSEWHERE and printed.
  */
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { after, before, describe, it } from 'node:test';
 import type { RouteInfo } from '../src/api/http-api.ts';
 import { ROLE_PERMISSIONS } from '../src/admin/admin-service.ts';
@@ -233,12 +234,32 @@ const SHARED: Record<string, string> = {
   'POST /v1/community/posts/{id}/reactions': 'sets the caller\'s own reaction state only',
   'POST /v1/community/comments/{id}/reactions': 'sets the caller\'s own reaction state only',
 };
+/**
+ * LIVE routes with an {id}: in this stack every LIVE gate is closed, so an attack here would prove nothing.
+ * They are attacked with a real foreign id, with every gate opened against the mock venue, in
+ * tests/live-http.test.ts ("keeps other users out (IDOR)"); the check below fails if that file stops
+ * attacking any of them.
+ */
+const OWNED_LIVE: Record<string, RegExp> = {
+  'DELETE /v1/live/links/{id}': /call\('DELETE', `\/v1\/live\/links\/\$\{aliceLink\}`, bob/,
+  'POST /v1/live/links/{id}/cancel-all': /call\('POST', `\/v1\/live\/links\/\$\{aliceLink\}\/cancel-all`, bob/,
+  'GET /v1/live/orders/{id}': /call\('GET', `\/v1\/live\/orders\/\$\{id\}`, bob/,
+  'PATCH /v1/live/orders/{id}': /call\('PATCH', `\/v1\/live\/orders\/\$\{id\}`, bob/,
+  'POST /v1/live/orders/{id}/cancel': /call\('POST', `\/v1\/live\/orders\/\$\{id\}\/cancel`, bob/,
+};
 const SELF_KEYED = new Set(['DELETE /v1/watchlist/{id}']); // {id} is a coin id; rows are keyed by (session user, coin)
 const PUBLIC_IDS = new Set(['GET /v1/support/articles/{id}', 'GET /v1/cg/{id}']);
 
 describe('matrix 3: IDOR / BOLA on every {id} route', () => {
+  it('every LIVE {id} route is attacked with a foreign id in tests/live-http.test.ts', () => {
+    const src = readFileSync(new URL('./live-http.test.ts', import.meta.url), 'utf8');
+    const live = routes.filter((r) => hasParam(r) && !isStaff(r)).map(template).filter((n) => n.includes('/v1/live/'));
+    assert.deepEqual(live.filter((n) => !(n in OWNED_LIVE)), [], 'new LIVE {id} route without an IDOR attack');
+    for (const [name, attack] of Object.entries(OWNED_LIVE)) assert.match(src, attack, `${name}: the IDOR attack in live-http.test.ts is gone`);
+    assert.ok(src.includes('.status, 404'), 'the attacks must expect 404');
+  });
   it('every route with a path parameter is OWNED, SHARED, STAFF, SELF_KEYED or PUBLIC (else: unclassified)', () => {
-    const unclassified = routes.filter((r) => hasParam(r) && !isStaff(r)).map(template).filter((n) => !OWNED.has(n) && !(n in SHARED) && !SELF_KEYED.has(n) && !PUBLIC_IDS.has(n));
+    const unclassified = routes.filter((r) => hasParam(r) && !isStaff(r)).map(template).filter((n) => !OWNED.has(n) && !(n in OWNED_LIVE) && !(n in SHARED) && !SELF_KEYED.has(n) && !PUBLIC_IDS.has(n));
     assert.deepEqual(unclassified, []);
     const stale = [...OWNED, ...Object.keys(SHARED), ...SELF_KEYED, ...PUBLIC_IDS].filter((n) => !routes.some((r) => template(r) === n));
     assert.deepEqual(stale, [], 'registered here but not in the route table');
@@ -348,6 +369,9 @@ const STAFF_PERMISSION: Record<string, Permission> = {
   'GET /v1/community/moderation/reports': 'community.moderate', 'POST /v1/community/moderation/hide': 'community.moderate', 'POST /v1/community/moderation/restore': 'community.moderate',
   'POST /v1/community/moderation/mute': 'community.moderate', 'POST /v1/community/moderation/reactions/remove': 'community.moderate', 'POST /v1/community/moderation/unmute': 'community.moderate',
   'POST /v1/community/moderation/reports/{id}/resolve': 'community.moderate',
+  'GET /v1/admin/live/flags': 'overview.read', 'PATCH /v1/admin/live/flags/{id}': 'flags.manage',
+  // Per-user LIVE order mismatches are financial records: admin only, not support or moderators.
+  'GET /v1/admin/live/reconciliation': 'finance.read',
 };
 
 describe('matrix 4: staff routes', () => {

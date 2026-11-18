@@ -1136,7 +1136,7 @@ export interface DeviceSessionView {
 
 // ---------------------------------------------------------------- Final release: admin panel
 
-export type StaffPermission = 'overview.read' | 'users.read' | 'users.email' | 'users.suspend' | 'users.sessions' | 'roles.manage' | 'tickets.read' | 'tickets.update' | 'community.moderate' | 'flags.manage' | 'security.read' | 'compliance';
+export type StaffPermission = 'overview.read' | 'users.read' | 'users.email' | 'users.suspend' | 'users.sessions' | 'roles.manage' | 'tickets.read' | 'tickets.update' | 'community.moderate' | 'flags.manage' | 'security.read' | 'compliance' | 'finance.read';
 
 export interface AdminMeView {
   readonly roles: readonly StaffRole[];
