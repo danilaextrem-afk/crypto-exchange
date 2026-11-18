@@ -65,7 +65,7 @@ export function LeverageControl({ value, min, max, presets, onChange }: { value:
           accessibilityLabel="Ползунок плеча"
           accessibilityValue={{ min, max, now: value, text: `${value}x` }}
           accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
-          onAccessibilityAction={(e) => onChange(Math.max(min, Math.min(max, value + (e.nativeEvent.actionName === 'increment' ? 1 : -1))))}
+          onAccessibilityAction={(e: { nativeEvent: { actionName: string } }) => onChange(Math.max(min, Math.min(max, value + (e.nativeEvent.actionName === 'increment' ? 1 : -1))))}
           onLayout={(e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width)}
           onStartShouldSetResponder={() => true}
           onMoveShouldSetResponder={() => true}
@@ -133,7 +133,7 @@ export function LevelField({ kind, side, price, onPrice, entry, quantity, levera
         ))}
       </View>
       {mode === 'price' ? (
-        <TextField label={`${name}, цена`} value={price} onChangeText={(t) => edit(t)} keyboardType="decimal-pad" inputMode="decimal" placeholder={clearHint ?? 'Необязательно'} error={error} />
+        <TextField label={`${name}, цена`} value={price} onChangeText={(t) => edit(t)} keyboardType="decimal-pad" placeholder={clearHint ?? 'Необязательно'} error={error} />
       ) : (
         <>
           <TextField
@@ -141,7 +141,7 @@ export function LevelField({ kind, side, price, onPrice, entry, quantity, levera
             value={text}
             onChangeText={edit}
             keyboardType="decimal-pad"
-            inputMode="decimal"
+           
             placeholder={entry === null ? 'Сначала нужна цена входа' : 'Например, 25'}
             error={error}
           />

@@ -121,7 +121,7 @@ function OpenForm({ limits, pairs, available, onOpened }: { limits: FuturesLimit
       <Segmented options={pairs.map((p) => ({ value: p.symbol, label: `${p.baseAsset}/${p.quoteAsset}` }))} value={symbol} onChange={setSymbol} accessibilityLabel="Пара" />
       <SideSwitch value={side} onChange={setSide} />
       <LeverageControl value={leverage} min={limits.minLeverage} max={maxLeverage} presets={LEVERAGE_PRESETS.filter((l) => l <= maxLeverage)} onChange={setWanted} />
-      <TextField label={`Маржа, ${limits.quoteAsset}`} value={margin} onChangeText={(t) => setMargin(sanitizeAmount(t, 2))} keyboardType="decimal-pad" inputMode="decimal" placeholder="Например, 100" error={issue !== null && issue.field !== 'leverage' ? issue.message : null} hint="Сумма из свободных виртуальных средств (изолированная маржа); размер позиции = маржа × плечо" />
+      <TextField label={`Маржа, ${limits.quoteAsset}`} value={margin} onChangeText={(t) => setMargin(sanitizeAmount(t, 2))} keyboardType="decimal-pad" placeholder="Например, 100" error={issue !== null && issue.field !== 'leverage' ? issue.message : null} hint="Сумма из свободных виртуальных средств (изолированная маржа); размер позиции = маржа × плечо" />
       <View style={styles.row} accessibilityRole="radiogroup" accessibilityLabel="Доля свободных средств">
         {[10, 25, 50].map((pct) => {
           const value = shareOf(available, pct);
