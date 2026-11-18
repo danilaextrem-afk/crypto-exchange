@@ -656,6 +656,7 @@ Broker OAuth Bybit. Без одобренного Bybit приложения (`L
 
 ### `POST /v1/live/orders` 🔒
 Тело `{ idempotencyKey, category?, symbol, side, type, qty, price?, timeInForce? }`: `category` `spot` (по умолчанию) или `linear`, `type` `MARKET` | `LIMIT`, `timeInForce` `GTC` | `IOC` | `FOK` | `POST_ONLY`. Проверки до отправки: правила инструмента биржи, `LIVE_ALLOWED_SYMBOLS`, свежая опорная цена (нет — `RISK_LIMIT` с `PRICE_REFERENCE`; стоимость = количество × max(цена заявки, опорная цена), для MARKET — опорная цена с запасом), лимиты `LIVE_MAX_ORDER_NOTIONAL`, `LIVE_MAX_DAILY_NOTIONAL_PER_USER`, `LIVE_MAX_DAILY_NOTIONAL_GLOBAL` (`422 RISK_LIMIT`, `details.limit`). Один `idempotencyKey` — ровно одна заявка у биржи: повтор с теми же полями — `200 { replayed: true }`, с другими — `409 IDEMPOTENCY_CONFLICT`. Ответ `201` (`ACKED` или `REJECTED`) или `202` (`UNKNOWN`: исход неизвестен — таймаут, 5xx, нераспознанный ответ или код биржи вне проверенного списка отказов; сервер выясняет исход запросом по `orderLinkId`, повторно заявку не отправляет, резерв лимита сохраняется). Окно ограничения частоты этого аккаунта — `429 RATE_LIMITED`, заявка не создаётся и не отправляется. Состояния: `CREATED` → `SENT` → `ACKED` | `REJECTED` | `UNKNOWN` → `PARTIALLY_FILLED` → `FILLED` | `CANCELLED`.
+Пока у ордера того же аккаунта по тому же символу неизвестен исход (`SENT`/`UNKNOWN`), новый ордер с другим `idempotencyKey` не отправляется: `409 ORDER_OUTCOME_PENDING` — иначе он мог бы исполниться вторым, если первый дошёл до биржи. Повтор с тем же ключом отвечает первым результатом. Ордер, закрытый как `VENUE_NO_RECORD`, продолжает учитываться в дневном лимите.
 
 ### `GET /v1/live/orders/{id}` 🔒
 `{ order, events, executions }`: заявка, её журнал переходов (только добавление) и исполнения биржи (комиссии — по данным биржи). Чужая — `404`.
@@ -697,6 +698,7 @@ Broker OAuth Bybit. Без одобренного Bybit приложения (`L
 | `METHOD_NOT_ALLOWED` | 405 | метод не поддерживается (`Allow`) |
 | `EMAIL_TAKEN` | 409 | почта уже зарегистрирована |
 | `IDEMPOTENCY_CONFLICT` | 409 | `clientOrderId` уже использован с другими параметрами |
+| `ORDER_OUTCOME_PENDING` | 409 | LIVE: у ордера этого аккаунта по этому символу неизвестен исход (отправлен, ответа нет); новый ордер не отправлен до выяснения (`details.orderId`) |
 | `LIMIT_REACHED` | 409 / 429 | достигнут лимит оповещений или обращений |
 | `PAYLOAD_TOO_LARGE` | 413 | тело больше `API_BODY_LIMIT_BYTES` |
 | `UNSUPPORTED_MEDIA_TYPE` | 415 | тело не `application/json` |

@@ -48,6 +48,14 @@ describe('Review findings', () => {
       const { order } = await place(user, `idem-r1-${String(i++).padStart(6, '0')}`);
       assert.equal(order.state, 'UNKNOWN', JSON.stringify(fault));
       assert.ok(h.live.store.dailyNotional(user, dayStart()).gt(before), 'reservation kept while UNKNOWN');
+      // While its outcome is unknown, no second order on this symbol is sent (it could execute twice).
+      await assert.rejects(place(user, `idem-r1-again-${i}`), (e: Error & { code?: string }) => e.code === 'ORDER_OUTCOME_PENDING');
+      // The venue has no record of it after the grace period: closed (and flagged), still inside the limit.
+      h.db.run('UPDATE live_orders SET sent_at = sent_at - 600000 WHERE id = ?', order.orderId);
+      const opened = h.live.links.credentials(user);
+      const row = h.live.store.order(user, order.orderId);
+      assert.ok(opened && row);
+      assert.equal((await h.live.orders.resolve(row, opened.creds, 'reconciliation')).reject_code, 'VENUE_NO_RECORD');
     }
     h.mock.fault('/v5/order/create', { kind: 'retCode', retCode: 170131 });
     assert.equal((await place(user, 'idem-r1-reject')).order.state, 'REJECTED');

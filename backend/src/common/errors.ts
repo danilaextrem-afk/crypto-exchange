@@ -43,6 +43,8 @@ export const ErrorCodes = {
   UNSUPPORTED_MEDIA_TYPE: 'UNSUPPORTED_MEDIA_TYPE',
   RATE_LIMITED: 'RATE_LIMITED',
   IDEMPOTENCY_CONFLICT: 'IDEMPOTENCY_CONFLICT',
+  /** LIVE: an order of this venue account on this symbol has an unknown outcome; a new one is not sent until it is resolved. */
+  ORDER_OUTCOME_PENDING: 'ORDER_OUTCOME_PENDING',
   MARKET_DATA_UNAVAILABLE: 'MARKET_DATA_UNAVAILABLE',
   /** Phase 12: the execution price differs from the reference venues by more than the limit (LIQUIDITY_GUARD=block). */
   PRICE_CHECK_FAILED: 'PRICE_CHECK_FAILED',

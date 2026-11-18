@@ -235,6 +235,30 @@ describe('LIVE order pipeline (open gates, mock venue)', () => {
     assert.ok(h.live.store.openIssues().some((i) => i.kind === 'UNKNOWN_CLOSED_NO_RECORD' && i.order_id === order.orderId));
   });
 
+  it('while an order of this account has an unknown outcome, no new order on that symbol is sent; a no-record close still counts in the daily limit', async () => {
+    h.mock.fault('/v5/order/create', { kind: 'timeout', delayMs: 800 });
+    const { order } = await place('idem-unknown-03');
+    assert.equal(order.state, 'UNKNOWN');
+    const creates = h.mock.requests.filter((r) => r.path === '/v5/order/create').length;
+    // A retry with a NEW key would be a second venue order if the first one did reach the venue.
+    await assert.rejects(place('idem-unknown-04'), (e: Error & { code?: string }) => e.code === 'ORDER_OUTCOME_PENDING');
+    assert.equal(h.mock.requests.filter((r) => r.path === '/v5/order/create').length, creates, 'nothing sent while the outcome is unknown');
+    const counted = h.live.store.dailyNotional(user, 0);
+    h.db.run('UPDATE live_orders SET sent_at = sent_at - 600000 WHERE id = ?', order.orderId);
+    const row = h.live.store.order(user, order.orderId);
+    const opened = h.live.links.credentials(user);
+    assert.ok(row && opened);
+    const closed = await h.live.orders.resolve(row, opened.creds, 'reconciliation');
+    assert.equal(closed.reject_code, 'VENUE_NO_RECORD');
+    // The venue had no record, but it may still surface: its value stays inside today's limit.
+    assert.equal(h.live.store.dailyNotional(user, 0).toString(), counted.toString());
+    // A venue refusal, by contrast, frees the limit.
+    h.mock.fault('/v5/order/create', { kind: 'retCode', retCode: 170131, retMsg: 'Balance insufficient' });
+    const refused = await place('idem-unknown-05');
+    assert.equal(refused.order.state, 'REJECTED');
+    assert.equal(h.live.store.dailyNotional(user, 0).toString(), counted.toString());
+  });
+
   it('partial fills, duplicate executions, fees from the venue, then cancel', async () => {
     const { order } = await place('idem-fills-0001', { qty: '0.001' });
     const opened = h.live.links.credentials(user);

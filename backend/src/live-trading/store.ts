@@ -151,6 +151,15 @@ export class LiveStore {
       : this.db.all<OrderRow>('SELECT * FROM live_orders WHERE user_id = ? AND created_at < ? ORDER BY created_at DESC, id DESC LIMIT ?', userId, beforeCreatedAt, limit);
   }
 
+  /**
+   * An order of this link + symbol whose venue outcome is not known: UNKNOWN (the answer was lost), or SENT
+   * for longer than a request can take (the process stopped mid-request). A SENT order younger than that
+   * is an ordinary request in flight and does not block.
+   */
+  unresolvedOrder(linkId: string, category: string, symbol: string, sentBefore: number): OrderRow | undefined {
+    return this.db.get<OrderRow>("SELECT * FROM live_orders WHERE link_id = ? AND category = ? AND symbol = ? AND (state = 'UNKNOWN' OR (state = 'SENT' AND sent_at < ?)) ORDER BY created_at LIMIT 1", linkId, category, symbol, sentBefore);
+  }
+
   pendingOrders(linkId?: string): OrderRow[] {
     return linkId === undefined
       ? this.db.all<OrderRow>("SELECT * FROM live_orders WHERE state IN ('CREATED', 'SENT', 'UNKNOWN', 'ACKED', 'UNTRIGGERED', 'PARTIALLY_FILLED') ORDER BY created_at LIMIT 5000")
@@ -170,8 +179,8 @@ export class LiveStore {
   /** Sum of the notional of today's (UTC) orders that may still trade or have traded. */
   dailyNotional(userId: string | null, dayStart: number): Decimal {
     const rows = userId === null
-      ? this.db.all<{ notional_estimate: string }>("SELECT notional_estimate FROM live_orders WHERE created_at >= ? AND state <> 'REJECTED'", dayStart)
-      : this.db.all<{ notional_estimate: string }>("SELECT notional_estimate FROM live_orders WHERE user_id = ? AND created_at >= ? AND state <> 'REJECTED'", userId, dayStart);
+      ? this.db.all<{ notional_estimate: string }>("SELECT notional_estimate FROM live_orders WHERE created_at >= ? AND (state <> 'REJECTED' OR reject_code = 'VENUE_NO_RECORD')", dayStart)
+      : this.db.all<{ notional_estimate: string }>("SELECT notional_estimate FROM live_orders WHERE user_id = ? AND created_at >= ? AND (state <> 'REJECTED' OR reject_code = 'VENUE_NO_RECORD')", userId, dayStart);
     return rows.reduce((sum, r) => sum.add(Decimal.parse(r.notional_estimate)), Decimal.ZERO);
   }
 

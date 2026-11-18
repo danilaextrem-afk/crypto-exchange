@@ -115,6 +115,9 @@ export function refOf(row: OrderRow): OrderRef {
   return { category: row.category, symbol: row.symbol, orderLinkId: row.order_link_id, ...(row.category === 'spot' ? { orderFilter: spotOrderFilter(conditionsOf(row)) } : {}) };
 }
 
+/** Longer than any order request can take (transport timeout and bounded clock resync included). */
+const IN_FLIGHT_MS = 30_000;
+
 export class LiveOrderService {
   private readonly o: LiveOrderServiceOptions;
 
@@ -285,6 +288,12 @@ export class LiveOrderService {
     try {
       // Synchronous transaction: limits are checked and the order is persisted atomically (no interleaving).
       row = this.store.db.transaction(() => {
+        // An earlier order of this account on this symbol was sent and its outcome is not known yet: a new
+        // order (with a new idempotencyKey) could execute twice if the first one did reach the venue.
+        // (A concurrent request with the SAME key is not blocked here: its insert below hits the unique key
+        // and it is answered with the first request's result.)
+        const pending = this.store.orderByIdempotency(userId, input.idempotencyKey) === undefined ? this.store.unresolvedOrder(link.id, input.category, input.symbol, this.o.clock.now() - IN_FLIGHT_MS) : undefined;
+        if (pending !== undefined) throw new AppError(ErrorCodes.ORDER_OUTCOME_PENDING, 'An earlier order on this symbol has an unknown outcome and is being checked with the venue; nothing was sent, retry after it is resolved', 409, { orderId: pending.id });
         this.checkLimits(userId, notional);
         const created = this.store.insertOrder({ userId, linkId: link.id, idempotencyKey: input.idempotencyKey, requestHash: hash, orderLinkId, category: input.category, symbol: input.symbol, side: input.side, orderType: input.type, qty: input.qty, price: input.price, timeInForce: input.type === 'MARKET' ? 'IOC' : input.timeInForce, notional: notional.toString(), conditions: JSON.stringify(input.conditions ?? {}), triggerPrice: triggerPrice?.toString() ?? null });
         // Marked SENT before the request leaves: a crash from here on is resolved by querying orderLinkId.
