@@ -2,7 +2,7 @@ import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { ReactNode, useEffect, useRef, useState } from 'react';
 import { Animated, Pressable, StyleProp, StyleSheet, Switch, Text, TextInput, TextInputProps, View, ViewStyle } from 'react-native';
 
-import { colors, elevation, numeric, radius, sizes, spacing, typography } from '../theme';
+import { colors, numeric, radius, sizes, spacing, typography } from '../theme';
 import { useLayout } from './layout';
 import { useReduceMotion } from './motion';
 
@@ -402,7 +402,51 @@ export function RoundAction({ icon, label, onPress }: { icon: keyof typeof Mater
   );
 }
 
+/** Graphite placeholder block with a subtle shimmer (a still block when the system asks to reduce motion). */
+export function Skeleton({ width = '100%', height = 16, radius: r = radius.md, style }: { width?: number | `${number}%`; height?: number; radius?: number; style?: StyleProp<ViewStyle> }) {
+  const pulse = useRef(new Animated.Value(0.55)).current;
+  const reduceMotion = useReduceMotion();
+  useEffect(() => {
+    if (reduceMotion) {
+      pulse.setValue(0.8);
+      return;
+    }
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulse, { toValue: 1, duration: 900, useNativeDriver: true }),
+        Animated.timing(pulse, { toValue: 0.55, duration: 900, useNativeDriver: true }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [pulse, reduceMotion]);
+  return <Animated.View accessibilityElementsHidden importantForAccessibility="no" style={[{ width, height, borderRadius: r, backgroundColor: colors.surfaceHigh, opacity: pulse }, style]} />;
+}
+
+/** Checkbox row: black tick on a lime box when checked, a graphite box when not. */
+export function CheckRow({ label, subtitle, checked, onChange, disabled = false }: { label: string; subtitle?: string; checked: boolean; onChange: (checked: boolean) => void; disabled?: boolean }) {
+  return (
+    <Pressable
+      accessibilityRole="checkbox"
+      accessibilityLabel={label}
+      accessibilityState={{ checked, disabled }}
+      aria-checked={checked}
+      disabled={disabled}
+      onPress={() => onChange(!checked)}
+      style={({ pressed }) => [styles.row, pressed && styles.rowPressed, disabled && { opacity: 0.5 }]}
+    >
+      <View style={[styles.checkBox, checked && styles.checkBoxOn]}>{checked ? <MaterialIcons name="check" size={18} color={colors.onSheet} /> : null}</View>
+      <View style={styles.rowText}>
+        <Text style={[typography.bodyStrong, { color: colors.textPrimary }]}>{label}</Text>
+        {subtitle ? <Text style={[typography.caption, { color: colors.textSecondary }]}>{subtitle}</Text> : null}
+      </View>
+    </Pressable>
+  );
+}
+
 const styles = StyleSheet.create({
+  checkBox: { width: 26, height: 26, borderRadius: 8, borderWidth: 1.5, borderColor: colors.borderStrong, backgroundColor: colors.surfaceHigh, alignItems: 'center', justifyContent: 'center' },
+  checkBoxOn: { backgroundColor: colors.sheet, borderColor: colors.sheet },
   limeSheet: { backgroundColor: colors.sheet, borderRadius: radius.xxl, padding: spacing.xl, gap: spacing.sm },
   blackSheet: { backgroundColor: colors.blackSheet, borderRadius: radius.xxl, padding: spacing.lg, borderWidth: 1, borderColor: colors.hairline },
   inkPill: { alignSelf: 'flex-start', backgroundColor: colors.onSheet, borderRadius: radius.pill, paddingHorizontal: spacing.md, paddingVertical: 5 },
