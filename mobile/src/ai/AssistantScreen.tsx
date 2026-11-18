@@ -5,7 +5,7 @@ import { describeError } from '../api/client';
 import type { AiStatus } from '../api/contracts';
 import { api } from '../api/runtime';
 import { EmailVerificationCard } from '../auth/EmailVerification';
-import { EmptyState, LoadingState, ScreenHeader } from '../components';
+import { EmptyState, LoadingState } from '../components';
 import { spacing } from '../theme';
 import { useRemote } from '../trading/hooks';
 import { IconButton , Panel } from '../ui/kit';
@@ -13,7 +13,7 @@ import type { ChatState } from './chatState';
 import { ChatThread } from './ChatThread';
 import type { ChatHero } from './ChatThread';
 import { ConversationsSheet } from './ConversationsSheet';
-import { TerminalStrip } from './terminal';
+import { AiHeader, TerminalStrip } from './terminal';
 import type { StripTone } from './terminal';
 import { useChat } from './useChat';
 import type { Chat } from './useChat';
@@ -53,7 +53,7 @@ export function AssistantScreen({ onBack, onOpenSupport, onOpenArticle, draft }:
   if (status.data !== null && status.data.assistant.reason === 'EMAIL_NOT_VERIFIED') {
     return (
       <KeyboardAvoidingView style={styles.flex} behavior="padding">
-        <ScreenHeader title="AI Assistant" onBack={onBack} />
+        <AiHeader title="AI Assistant" onBack={onBack} />
         <TerminalStrip tone="idle" cells={['Подтвердите почту', 'Assistant']} />
         <ScrollView contentContainerStyle={[styles.content, readable]} keyboardShouldPersistTaps="handled">
           <EmailVerificationCard onVerified={() => void status.reload()} />
@@ -64,7 +64,7 @@ export function AssistantScreen({ onBack, onOpenSupport, onOpenArticle, draft }:
   if (status.data === null || !status.data.assistant.available) {
     return (
       <View style={styles.flex}>
-        <ScreenHeader title="AI Assistant" onBack={onBack} />
+        <AiHeader title="AI Assistant" onBack={onBack} />
         {status.data !== null ? (
           <>
             <TerminalStrip tone="idle" cells={['Не подключён', 'Assistant']} />
@@ -105,9 +105,10 @@ function AssistantChat({ status, onBack, onOpenArticle, draft }: { status: AiSta
     // Computer: the dialog in the middle, the dialog history and the market context the model sees on the right.
     return (
       <KeyboardAvoidingView style={styles.flex} behavior="padding">
-        <ScreenHeader title="AI Assistant" subtitle="Рынок, функции VeltriX и ваш демо-портфель" onBack={onBack} />
-        <TerminalStrip tone={strip.tone} cells={strip.cells} />
-        <FocusBar />
+        <AiHeader title="AI Assistant" subtitle="Рынок, функции VeltriX и ваш демо-портфель" onBack={onBack} />
+        <TerminalStrip tone={strip.tone} cells={strip.cells}>
+          <FocusBar />
+        </TerminalStrip>
         <View style={styles.desk}>
           <Panel style={styles.deskChat} padded={false} fill glow>
             {thread}
@@ -121,7 +122,7 @@ function AssistantChat({ status, onBack, onOpenArticle, draft }: { status: AiSta
   }
   return (
     <KeyboardAvoidingView style={styles.flex} behavior="padding">
-      <ScreenHeader
+      <AiHeader
         title="AI Assistant"
         onBack={onBack}
         right={
@@ -131,8 +132,9 @@ function AssistantChat({ status, onBack, onOpenArticle, draft }: { status: AiSta
           </View>
         }
       />
-      <TerminalStrip tone={strip.tone} cells={strip.cells} />
-      <FocusBar />
+      <TerminalStrip tone={strip.tone} cells={strip.cells}>
+        <FocusBar />
+      </TerminalStrip>
       {chat.loading ? (
         <LoadingState message="Загружаем диалоги…" />
       ) : chat.loadError !== null ? (

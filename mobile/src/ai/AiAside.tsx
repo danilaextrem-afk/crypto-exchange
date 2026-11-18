@@ -5,10 +5,11 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { useAuth } from '../auth/AuthProvider';
 import { Button } from '../components';
-import { colors, elevation, numeric, radius, spacing, typography } from '../theme';
+import { colors, numeric, spacing, typography } from '../theme';
 import { formatDecimal } from '../trading/format';
 import { feedLabel, useLiveQuote } from '../trading/hooks';
-import { LiveDot, Panel } from '../ui/kit';
+import { LiveDot, Panel, sheetInk } from '../ui/kit';
+import { useLayout } from '../ui/layout';
 import { ConversationList } from './ConversationsSheet';
 import { getMarketFocus, setMarketFocus, subscribeMarketFocus } from './marketFocus';
 import type { Chat } from './useChat';
@@ -65,13 +66,12 @@ export function MarketContextPanel() {
   );
 }
 
-/** The glowing mark of an AI product at the top of an empty chat. */
+/** The mark of an AI product at the top of an empty chat: a flat lime-sheet circle with a black glyph. */
 export function AiOrb({ tone = 'accent' }: { tone?: 'accent' | 'mint' }) {
-  const color = tone === 'accent' ? colors.accent : colors.positive;
   return (
     <View style={styles.orbWrap} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-      <View style={[styles.orbOuter, { borderColor: tone === 'accent' ? 'rgba(198, 255, 0, 0.35)' : 'rgba(59, 224, 161, 0.35)', boxShadow: `0 0 40px -6px ${tone === 'accent' ? 'rgba(198, 255, 0, 0.55)' : 'rgba(59, 224, 161, 0.55)'}` }]}>
-        <View style={[styles.orbInner, { backgroundColor: color, boxShadow: elevation.glow }]} />
+      <View style={styles.orb}>
+        <MaterialIcons name={tone === 'accent' ? 'auto-awesome' : 'support-agent'} size={26} color={colors.onSheet} />
       </View>
     </View>
   );
@@ -88,11 +88,10 @@ const styles = StyleSheet.create({
   quote: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingVertical: spacing.sm, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.hairline },
   quoteNums: { alignItems: 'flex-end' },
   note: { marginTop: spacing.sm },
-  focus: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginHorizontal: spacing.lg, marginTop: spacing.sm, paddingHorizontal: spacing.md, paddingVertical: spacing.xs, borderRadius: radius.pill, borderWidth: 1, borderColor: 'rgba(198, 255, 0, 0.25)', backgroundColor: colors.accentSoft, alignSelf: 'flex-start' },
-  focusText: { color: colors.textSecondary, flexShrink: 1 },
+  focus: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  focusText: { fontWeight: '700', flexShrink: 1, flex: 1 },
   orbWrap: { alignItems: 'flex-start', marginBottom: spacing.sm },
-  orbOuter: { width: 56, height: 56, borderRadius: radius.pill, borderWidth: 2, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.backgroundDeep },
-  orbInner: { width: 18, height: 18, borderRadius: radius.pill },
+  orb: { width: 56, height: 56, borderRadius: 28, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.sheet },
 });
 
 const INTERVAL_SHORT: Record<string, string> = { '1m': '1 мин', '5m': '5 мин', '15m': '15 мин', '1h': '1 ч', '4h': '4 ч', '1d': '1 д', '1w': '1 нед' };
@@ -104,18 +103,20 @@ const INTERVAL_SHORT: Record<string, string> = { '1m': '1 мин', '5m': '5 ми
 export function FocusBar() {
   const focus = useSyncExternalStore(subscribeMarketFocus, getMarketFocus);
   const { config } = useAuth();
+  const { desktop } = useLayout();
+  const ink = sheetInk(desktop);
   if (focus.symbol === null) return null;
   const pair = config?.pairs.find((p) => p.symbol === focus.symbol);
   const name = pair === undefined ? focus.symbol : `${pair.baseAsset}/${pair.quoteAsset}`;
   return (
     <View style={styles.focus} accessibilityRole="summary">
-      <MaterialIcons name="center-focus-strong" size={16} color={colors.accent} />
-      <Text style={[typography.caption, styles.focusText]} numberOfLines={1}>
+      <MaterialIcons name="center-focus-strong" size={18} color={ink.ink} />
+      <Text style={[typography.caption, styles.focusText, { color: ink.ink }]} numberOfLines={1}>
         Ассистент видит: {name}
         {focus.interval !== null ? ` · график ${INTERVAL_SHORT[focus.interval] ?? focus.interval}` : ''}
       </Text>
       <Pressable accessibilityRole="button" accessibilityLabel="Не передавать пару и график" onPress={() => setMarketFocus({ symbol: null, interval: null })} hitSlop={10}>
-        <MaterialIcons name="close" size={16} color={colors.textTertiary} />
+        <MaterialIcons name="close" size={18} color={ink.muted} />
       </Pressable>
     </View>
   );

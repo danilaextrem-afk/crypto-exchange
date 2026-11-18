@@ -5,17 +5,17 @@ import { KeyboardAvoidingView, Linking, Pressable, ScrollView, StyleSheet, Text,
 import { describeError } from '../api/client';
 import type { AiStatus, HelpArticle, HelpArticleSummary, SupportStatus, SupportTicket, TicketCategory } from '../api/contracts';
 import { api } from '../api/runtime';
-import { Button, EmptyState, LoadingState, ScreenHeader } from '../components';
+import { Button, EmptyState, LoadingState } from '../components';
 import { colors, radius, sizes, spacing, typography } from '../theme';
 import { formatDateTime } from '../trading/format';
 import { useRemote } from '../trading/hooks';
-import { Banner, Card, IconButton, Pill, SectionLabel, Segmented, TextField , Panel } from '../ui/kit';
+import { Banner, Card, Chip, IconButton, SectionLabel, Segmented, TextField , Panel } from '../ui/kit';
 import { EmailVerificationCard } from '../auth/EmailVerification';
 import { stripFor } from './AssistantScreen';
 import { ChatThread } from './ChatThread';
 import type { ChatHero } from './ChatThread';
 import { ConversationsSheet } from './ConversationsSheet';
-import { Mono, TerminalStrip } from './terminal';
+import { AiHeader, Mono, StatusPill, TerminalStrip } from './terminal';
 import { useChat } from './useChat';
 import { aiCheck, marketCheck, serverCheck, ticketsCheck } from './diagnostics';
 import type { CheckResult, Outcome } from './diagnostics';
@@ -69,7 +69,7 @@ export function SupportScreen({ onBack, initialAsk, initialArticle }: { onBack: 
   if (status.data === null) {
     return (
       <View style={styles.flex}>
-        <ScreenHeader title="Поддержка" onBack={onBack} />
+        <AiHeader title="Поддержка" onBack={onBack} />
         {status.error !== null ? <EmptyState title="Не удалось связаться с сервером" message={describeError(status.error)} actionLabel="Повторить" onAction={() => void status.reload()} /> : <LoadingState />}
       </View>
     );
@@ -170,7 +170,7 @@ function SupportDesk({
     ];
     return (
       <KeyboardAvoidingView style={styles.flex} behavior="padding">
-        <ScreenHeader title="AI Support" subtitle="Помощь по аккаунту, заявкам и техническим вопросам" onBack={onBack} />
+        <AiHeader title="AI Support" subtitle="Помощь по аккаунту, заявкам и техническим вопросам" onBack={onBack} />
         <TerminalStrip tone={strip.tone} cells={strip.cells} />
         <View style={styles.desk}>
           <View style={styles.deskNav} accessibilityRole="tablist" accessibilityLabel="Раздел поддержки">
@@ -208,7 +208,7 @@ function SupportDesk({
 
   return (
     <KeyboardAvoidingView style={styles.flex} behavior="padding">
-      <ScreenHeader
+      <AiHeader
         title="Поддержка"
         onBack={onBack}
         right={
@@ -295,14 +295,14 @@ function HelpCenter({
     return (
       <View style={styles.gap}>
         <Pressable accessibilityRole="button" onPress={() => setArticleId(null)} hitSlop={8} style={styles.backLink}>
-          <Text style={[typography.label, styles.accent]}>← К статьям</Text>
+          <Text style={[typography.caption, styles.primary, styles.bold]}>← К статьям</Text>
         </Pressable>
         {article === null ? (
           error !== null ? <Banner tone="error" title={error} /> : <LoadingState />
         ) : (
           <>
             <Card>
-              <Mono color={colors.accent}>{CATEGORY_LABEL[article.category] ?? 'Справка'}</Mono>
+              <Mono color={colors.textSecondary}>{CATEGORY_LABEL[article.category] ?? 'Справка'}</Mono>
               <Text accessibilityRole="header" style={[typography.heading, styles.primary, styles.articleTitle]}>
                 {article.title}
               </Text>
@@ -352,7 +352,7 @@ function HelpCenter({
           <View style={styles.commonGrid}>
             {common.map((c) => (
               <Pressable key={c.id} accessibilityRole="button" accessibilityLabel={c.article?.title} onPress={() => setArticleId(c.id)} style={({ pressed }) => [styles.common, pressed && styles.pressed]}>
-                <MaterialIcons name={c.icon} size={20} color={colors.accent} />
+                <View style={styles.commonIcon}><MaterialIcons name={c.icon} size={20} color={colors.onSheet} /></View>
                 <Text style={[typography.bodyStrong, styles.primary]} numberOfLines={2}>
                   {c.article?.title}
                 </Text>
@@ -364,9 +364,7 @@ function HelpCenter({
       <SectionLabel>{query === '' ? 'Все статьи' : 'Найдено'}</SectionLabel>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
         {['all', ...categories].map((c) => (
-          <Pressable key={c} accessibilityRole="button" accessibilityState={{ selected: category === c }} onPress={() => setCategory(c)} style={[styles.chip, category === c && styles.chipActive]}>
-            <Text style={[typography.caption, styles.chipText, category === c && styles.chipTextActive]}>{c === 'all' ? 'Все' : (CATEGORY_LABEL[c] ?? c)}</Text>
-          </Pressable>
+          <Chip key={c} label={c === 'all' ? 'Все' : (CATEGORY_LABEL[c] ?? c)} selected={category === c} onPress={() => setCategory(c)} />
         ))}
       </ScrollView>
       {results === null ? <LoadingState message="Ищем…" /> : list.length === 0 ? <Text style={[typography.body, styles.secondary]}>Ничего не нашлось. Попробуйте другие слова{aiOn ? ', спросите AI Support' : ''} или создайте обращение.</Text> : null}
@@ -415,7 +413,7 @@ function Diagnostics({ onOpen }: { onOpen: (id: string) => void }) {
   return (
     <Card style={styles.diag}>
       <View style={styles.diagHead}>
-        <MaterialIcons name="health-and-safety" size={20} color={colors.accent} />
+        <View style={styles.commonIcon}><MaterialIcons name="health-and-safety" size={20} color={colors.onSheet} /></View>
         <View style={styles.flex}>
           <Text style={[typography.bodyStrong, styles.primary]}>Диагностика</Text>
           <Text style={[typography.caption, styles.secondary]}>Проверим связь, вход, котировки, AI и обращения на сервере VeltriX.</Text>
@@ -527,12 +525,15 @@ function Tickets({ status, draft }: { status: SupportStatus; draft: TicketDraft 
         {suggested !== null && !picked ? <Text style={[typography.caption, styles.secondary, styles.gapBottom]}>Категория определена по тексту: {suggested}. Можно выбрать другую.</Text> : null}
         <View style={styles.categoryRow}>
           {TICKET_CATEGORIES.map((c) => (
-            <Pressable key={c.value} accessibilityRole="button" accessibilityState={{ selected: category === c.value }} onPress={() => {
+            <Chip
+              key={c.value}
+              label={c.label}
+              selected={category === c.value}
+              onPress={() => {
                 setCategory(c.value);
                 setPicked(true);
-              }} style={[styles.chip, category === c.value && styles.chipActive]}>
-              <Text style={[typography.caption, styles.chipText, category === c.value && styles.chipTextActive]}>{c.label}</Text>
-            </Pressable>
+              }}
+            />
           ))}
         </View>
         <TextField label="Кратко" value={subject} onChangeText={setSubject} maxLength={120} />
@@ -575,7 +576,7 @@ function Tickets({ status, draft }: { status: SupportStatus; draft: TicketDraft 
                     <Text style={[typography.bodyStrong, styles.primary, styles.flexShrink]} numberOfLines={expanded ? undefined : 1}>
                       {t.subject}
                     </Text>
-                    <Pill label={view.label} tone={view.tone} />
+                    <StatusPill label={view.label} tone={view.tone === 'accent' ? 'live' : view.tone === 'warning' ? 'warn' : 'off'} dot onGraphite />
                   </View>
                   <Text style={[typography.caption, styles.secondary]}>{t.status === 'pending' ? pendingText : view.text}</Text>
                   <Mono>{`${formatDateTime(t.createdAt)} · ${t.id.slice(0, 12)}`}</Mono>
@@ -613,31 +614,18 @@ const styles = StyleSheet.create({
   content: { padding: sizes.screenPadding, paddingBottom: spacing.xxl },
   primary: { color: colors.textPrimary },
   secondary: { color: colors.textSecondary },
-  accent: { color: colors.accent },
   pressed: { opacity: 0.72 },
   gap: { gap: spacing.sm },
   gapBottom: { marginBottom: spacing.sm },
-  backLink: { minHeight: 36, justifyContent: 'center' },
+  backLink: { minHeight: 36, alignSelf: 'flex-start', justifyContent: 'center', paddingHorizontal: spacing.md, borderRadius: radius.pill, backgroundColor: colors.surfaceHigh },
   articleTitle: { marginTop: spacing.xs, marginBottom: spacing.sm },
   commonGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginBottom: spacing.sm },
-  common: {
-    flexGrow: 1,
-    flexBasis: '46%',
-    minHeight: 84,
-    gap: spacing.sm,
-    padding: spacing.md,
-    borderRadius: radius.md,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
+  common: { flexGrow: 1, flexBasis: '46%', minHeight: 96, gap: spacing.sm, padding: spacing.md, borderRadius: radius.xl, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.hairline },
+  commonIcon: { width: 36, height: 36, borderRadius: 18, backgroundColor: colors.sheet, alignItems: 'center', justifyContent: 'center' },
+  bold: { fontWeight: '700' },
   chips: { gap: spacing.xs, paddingBottom: spacing.md },
-  chip: { minHeight: 36, justifyContent: 'center', paddingHorizontal: spacing.md, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface },
-  chipActive: { backgroundColor: colors.surfaceHigh, borderColor: colors.borderStrong },
-  chipText: { color: colors.textSecondary },
-  chipTextActive: { color: colors.textPrimary, fontWeight: '700' },
   categoryRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.md },
-  article: { gap: 4, paddingVertical: spacing.md, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
+  article: { gap: 4, padding: spacing.lg, marginBottom: spacing.sm, borderRadius: radius.xl, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.hairline },
   ticket: { marginBottom: spacing.sm, gap: spacing.xs },
   ticketText: { marginTop: spacing.xs },
   between: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing.sm },
