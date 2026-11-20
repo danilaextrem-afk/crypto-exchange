@@ -27,6 +27,6 @@ venue connection, a licence or a partner approval exists.
 
 ## Known design limits to resolve before production
 - Single process, SQLite: one node only; no hot standby for the order state machine.
-- Account deletion keeps LIVE order/execution records (no FK) — retention must be decided (Legal gate) and open LIVE orders at the venue are not cancelled on account deletion.
+- Account deletion refuses accounts with nonterminal VeltriX LIVE orders. Terminal LIVE order/execution records are retained (no FK). The retention schedule still requires the Legal gate.
 - When the gates are closed, background recovery does not run: orders left `UNKNOWN` stay so until LIVE is reopened (by design: nothing is sent while closed).
 - Rate-limit buckets are per process memory.

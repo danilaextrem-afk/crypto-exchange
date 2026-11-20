@@ -224,11 +224,7 @@ export function parsePosition(value: unknown, fallbackCategory: LiveCategory | n
   };
 }
 
-/**
- * instruments-info. Spot field names as already used by the public client (market-data/instruments.ts);
- * the spot tab of the docs page could not be read in this session (report §3), so a missing field
- * refuses the instrument instead of defaulting.
- */
+/** Parse the venue’s instrument limits before any order can be sent. */
 export function parseInstrument(result: Json, wanted: { category: LiveCategory; symbol: string }): InstrumentRules {
   const item = list(result.list, 'instruments.list').map((i) => obj(i, 'instrument')).find((i) => i.symbol === wanted.symbol);
   if (item === undefined) throw new VenueError('INVALID_ORDER', `Instrument ${wanted.symbol} is not listed for ${wanted.category}`, { definitive: true });
@@ -236,19 +232,26 @@ export function parseInstrument(result: Json, wanted: { category: LiveCategory; 
   const lot = obj(item.lotSizeFilter, 'instrument.lotSizeFilter');
   const price = obj(item.priceFilter, 'instrument.priceFilter');
   const opt = (o: Json, key: string): string | null => (o[key] === undefined || o[key] === '' ? null : dec(o, key, 'instrument'));
-  const qtyStep = wanted.category === 'spot' ? dec(lot, 'basePrecision', 'instrument') : dec(lot, 'qtyStep', 'instrument');
+  const positive = (o: Json, key: string): string => {
+    const value = dec(o, key, 'instrument');
+    if (!Decimal.parse(value).isPositive()) throw malformed(`instrument.${key} must be positive`);
+    return value;
+  };
+  const spot = wanted.category === 'spot';
+  const qtyStep = positive(lot, spot ? 'basePrecision' : 'qtyStep');
   return {
     category: wanted.category,
     symbol: str(item, 'symbol', SYMBOL, 'instrument'),
     baseCoin: str(item, 'baseCoin', COIN, 'instrument'),
     quoteCoin: str(item, 'quoteCoin', COIN, 'instrument'),
-    tickSize: dec(price, 'tickSize', 'instrument'),
+    tickSize: positive(price, 'tickSize'),
     qtyStep,
-    minQty: dec(lot, 'minOrderQty', 'instrument'),
+    // Bybit Spot deprecated minOrderQty. Enforce the quantity increment and quote amount instead.
+    minQty: spot ? qtyStep : positive(lot, 'minOrderQty'),
     // Spot: maxLimitOrderQty / maxMarketOrderQty (changelog 2025-10-09) when present, else maxOrderQty.
     maxQty: (wanted.category === 'spot' ? opt(lot, 'maxLimitOrderQty') : null) ?? opt(lot, 'maxOrderQty'),
     maxMarketQty: wanted.category === 'spot' ? (opt(lot, 'maxMarketOrderQty') ?? opt(lot, 'maxOrderQty')) : opt(lot, 'maxMktOrderQty'),
-    minNotional: wanted.category === 'spot' ? opt(lot, 'minOrderAmt') : opt(lot, 'minNotionalValue'),
+    minNotional: spot ? positive(lot, 'minOrderAmt') : opt(lot, 'minNotionalValue'),
     maxNotional: wanted.category === 'spot' ? opt(lot, 'maxOrderAmt') : null,
   };
 }

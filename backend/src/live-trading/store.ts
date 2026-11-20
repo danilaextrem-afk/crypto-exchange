@@ -176,6 +176,10 @@ export class LiveStore {
     return this.db.all<OrderRow>("SELECT * FROM live_orders WHERE link_id = ? AND state IN ('CREATED', 'SENT', 'UNKNOWN', 'ACKED', 'UNTRIGGERED', 'PARTIALLY_FILLED') ORDER BY created_at LIMIT 500", linkId);
   }
 
+  hasOpenOrdersForUser(userId: string): boolean {
+    return this.db.get("SELECT 1 FROM live_orders WHERE user_id = ? AND state IN ('CREATED', 'SENT', 'UNKNOWN', 'ACKED', 'UNTRIGGERED', 'PARTIALLY_FILLED') LIMIT 1", userId) !== undefined;
+  }
+
   /** Sum of the notional of today's (UTC) orders that may still trade or have traded. */
   dailyNotional(userId: string | null, dayStart: number): Decimal {
     const rows = userId === null

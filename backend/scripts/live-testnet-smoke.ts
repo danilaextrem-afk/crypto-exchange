@@ -1,56 +1,137 @@
 /**
- * OPT-IN smoke test of the Bybit V5 adapter against Bybit TESTNET (never mainnet, never in CI).
- *
- *   BYBIT_TESTNET_SMOKE=yes LIVE_SMOKE_API_KEY=… LIVE_SMOKE_API_SECRET=… \
- *     node --experimental-strip-types scripts/live-testnet-smoke.ts [--place]
- *
- * Read-only by default: server time / clock offset, key info (with the same validation as linking),
- * wallet balance, open orders, recent executions. With --place it also places ONE far-from-market
- * PostOnly limit BUY of the instrument minimum on BTCUSDT and cancels it (testnet funds only).
- * It uses the production adapter (src/live-trading/bybit) with the host fixed to testnet. Nothing is
- * written to any database. Status: NOT RUN in this repository (no testnet keys were available).
+ * Opt-in smoke test against Bybit testnet. Read-only unless --place is supplied.
+ * Test credentials belong in the runner's environment. This script never uses mainnet.
  */
 import { randomBytes } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { systemClock } from '../src/common/clock.ts';
-import { createLogger } from '../src/common/logger.ts';
-import { registerSecretValue } from '../src/common/logger.ts';
+import { Decimal } from '../src/common/decimal.ts';
+import { createLogger, registerSecretValue } from '../src/common/logger.ts';
 import { validateKeyInfo } from '../src/live-trading/access.ts';
 import { BYBIT_HOSTS, BybitV5Venue } from '../src/live-trading/bybit/bybit-v5-venue.ts';
 import { bybitLiveRules, outboundTransport } from '../src/live-trading/bybit/transport.ts';
+import { isVenueError } from '../src/live-trading/errors.ts';
+import type { OrderRef, VenueCredentials, VenueOrder } from '../src/live-trading/types.ts';
+
+async function checkStream(venue: BybitV5Venue, creds: VenueCredentials): Promise<void> {
+  let connected!: () => void;
+  const ready = new Promise<void>((resolve) => { connected = resolve; });
+  const stream = venue.openPrivateStream(creds, (event) => {
+    if (event.kind === 'connected') connected();
+  });
+  const timer = new AbortController();
+  try {
+    stream.start();
+    await Promise.race([
+      ready,
+      delay(20_000, undefined, { signal: timer.signal }).then(() => {
+        throw new Error('Private WebSocket did not authenticate and subscribe within 20 seconds');
+      }),
+    ]);
+  } finally {
+    timer.abort();
+    stream.stop();
+  }
+}
+
+async function waitForOrder(
+  venue: BybitV5Venue,
+  creds: VenueCredentials,
+  ref: OrderRef,
+  matches: (order: VenueOrder) => boolean,
+): Promise<VenueOrder> {
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const order = await venue.getOrderStatus(creds, ref);
+    if (order !== null && matches(order)) return order;
+    if (attempt < 7) await delay(500);
+  }
+  throw new Error(`Could not confirm the expected testnet order state for ${ref.orderLinkId}`);
+}
+
+async function placeAndCancel(venue: BybitV5Venue, creds: VenueCredentials): Promise<void> {
+  const symbol = 'BTCUSDT';
+  const price = Decimal.tryParse(process.env.LIVE_SMOKE_PRICE);
+  const qty = Decimal.tryParse(process.env.LIVE_SMOKE_QTY);
+  if (price === null || qty === null || !price.isPositive() || !qty.isPositive()) {
+    throw new Error('--place requires positive testnet limit price and quantity via LIVE_SMOKE_PRICE and LIVE_SMOKE_QTY');
+  }
+  const rules = await venue.getInstrument('spot', symbol);
+  const value = price.mul(qty);
+  if (!price.isMultipleOf(Decimal.parse(rules.tickSize)) ||
+      !qty.isMultipleOf(Decimal.parse(rules.qtyStep)) ||
+      (rules.minNotional !== null && value.lt(Decimal.parse(rules.minNotional))) ||
+      (rules.maxQty !== null && qty.gt(Decimal.parse(rules.maxQty))) ||
+      (rules.maxNotional !== null && value.gt(Decimal.parse(rules.maxNotional)))) {
+    throw new Error('Test order does not meet the Bybit testnet instrument limits');
+  }
+  const ref = { category: 'spot', symbol, orderLinkId: `vx-smoke-${randomBytes(8).toString('hex')}` } as const;
+  console.log('Testnet order link:', ref.orderLinkId);
+
+  let mayExist = true;
+  try {
+    try {
+      const ack = await venue.placeOrder(creds, { ...ref, side: 'BUY', orderType: 'LIMIT', qty: qty.toString(), price: price.toString(), timeInForce: 'POST_ONLY' });
+      if (ack.orderLinkId !== ref.orderLinkId) throw new Error('Bybit acknowledged an unexpected order link');
+    } catch (error: unknown) {
+      if (isVenueError(error) && error.definitive) {
+        mayExist = false;
+        throw error;
+      }
+      // The venue may have accepted the write before the response was lost. Look it up, never resend.
+      console.log('Create acknowledgement unavailable. Checking the original order link.');
+    }
+    const open = await waitForOrder(venue, creds, ref, (order) => order.state !== 'UNTRIGGERED');
+    if (open.state !== 'ACKED' || !Decimal.parse(open.cumExecQty).isZero()) {
+      throw new Error(`Expected an unfilled open order, received ${open.venueStatus}`);
+    }
+  } finally {
+    if (mayExist) {
+      try {
+        await venue.cancelOrder(creds, ref);
+      } catch (error: unknown) {
+        if (!isVenueError(error)) throw error;
+        // An acknowledgement can be lost or the order can already be terminal. Verify via reads.
+        console.log(`Cancel acknowledgement unavailable (${error.kind}). Checking the original order link.`);
+      }
+      const closed = await waitForOrder(venue, creds, ref, (order) => ['CANCELLED', 'FILLED', 'REJECTED'].includes(order.state));
+      if (closed.state !== 'CANCELLED' || !Decimal.parse(closed.cumExecQty).isZero()) {
+        throw new Error(`Expected cancellation with no fills for ${ref.orderLinkId}, received ${closed.venueStatus}`);
+      }
+    }
+  }
+  console.log('Testnet order was opened and cancelled with zero fills.');
+}
 
 async function main(): Promise<void> {
-  if (process.env.BYBIT_TESTNET_SMOKE !== 'yes') {
-    console.log('Skipped: set BYBIT_TESTNET_SMOKE=yes plus LIVE_SMOKE_API_KEY / LIVE_SMOKE_API_SECRET (testnet keys) to run.');
-    return;
-  }
+  if (process.env.BYBIT_TESTNET_SMOKE !== 'yes') throw new Error('Set BYBIT_TESTNET_SMOKE=yes to run the Bybit testnet smoke explicitly');
   const apiKey = process.env.LIVE_SMOKE_API_KEY ?? '';
   const apiSecret = process.env.LIVE_SMOKE_API_SECRET ?? '';
   if (apiKey === '' || apiSecret === '') throw new Error('LIVE_SMOKE_API_KEY and LIVE_SMOKE_API_SECRET are required');
   registerSecretValue(apiKey);
   registerSecretValue(apiSecret);
-  const logger = createLogger({ level: 'info' });
+
   const hosts = BYBIT_HOSTS.testnet;
-  const venue = new BybitV5Venue({ env: 'testnet', restUrl: hosts.rest, wsUrl: hosts.ws, transport: outboundTransport(bybitLiveRules(hosts.rest)), clock: systemClock, logger });
+  const venue = new BybitV5Venue({
+    env: 'testnet', restUrl: hosts.rest, wsUrl: hosts.ws,
+    transport: outboundTransport(bybitLiveRules(hosts.rest)), clock: systemClock, logger: createLogger({ level: 'info' }),
+  });
   const creds = { apiKey, apiSecret };
-  const info = await venue.getKeyInfo(creds);
-  const check = validateKeyInfo(info, apiKey);
-  console.log('key info:', { readOnly: info.readOnly, uta: info.uta, ipBound: info.ips.length > 0, problems: check.problems });
-  console.log('clock offset ms:', venue.health().clockOffsetMs);
-  console.log('balances:', (await venue.getBalances(creds)).map((b) => `${b.coin}=${b.walletBalance}`).join(', ') || '(none)');
-  console.log('open spot orders:', (await venue.getOpenOrders(creds, 'spot')).length);
-  console.log('executions (7 days):', (await venue.getExecutions(creds, { category: 'spot' })).length);
-  if (process.argv.includes('--place')) {
-    const rules = await venue.getInstrument('spot', 'BTCUSDT');
-    const orderLinkId = `vx-smoke-${randomBytes(8).toString('hex')}`;
-    const ack = await venue.placeOrder(creds, { category: 'spot', symbol: 'BTCUSDT', side: 'BUY', orderType: 'LIMIT', qty: rules.minQty, price: rules.tickSize === '0.01' ? '1000.00' : '1000', timeInForce: 'POST_ONLY', orderLinkId });
-    console.log('placed:', ack);
-    console.log('status:', (await venue.getOrderStatus(creds, { category: 'spot', symbol: 'BTCUSDT', orderLinkId }))?.venueStatus);
-    console.log('cancel:', await venue.cancelOrder(creds, { category: 'spot', symbol: 'BTCUSDT', orderLinkId }));
-  }
-  console.log('health:', venue.health());
+  const check = validateKeyInfo(await venue.getKeyInfo(creds), apiKey);
+  if (check.problems.length !== 0) throw new Error(`Testnet API key failed linking requirements: ${check.problems.join(', ')}`);
+  const place = process.argv.includes('--place');
+  if (place && !check.canTrade) throw new Error('--place requires SpotTrade permission and a write-enabled testnet key');
+
+  console.log('Clock offset (ms):', venue.health().clockOffsetMs);
+  console.log('Balance entries:', (await venue.getBalances(creds)).length);
+  console.log('Open spot orders:', (await venue.getOpenOrders(creds, 'spot')).length);
+  console.log('Recent executions:', (await venue.getExecutions(creds, { category: 'spot' })).length);
+  await checkStream(venue, creds);
+  console.log('Private WebSocket authenticated and subscribed.');
+  if (place) await placeAndCancel(venue, creds);
 }
 
 main().catch((error: unknown) => {
-  console.error('Smoke test failed:', error instanceof Error ? `${error.name}: ${error.message}` : 'error');
+  if (isVenueError(error)) console.error('Bybit testnet smoke failed:', error.kind, error.retCode ?? '');
+  else console.error('Bybit testnet smoke failed:', error instanceof Error ? error.message : 'unrecognized error');
   process.exitCode = 1;
 });

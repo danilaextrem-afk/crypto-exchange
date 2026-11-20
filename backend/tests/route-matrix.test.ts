@@ -22,6 +22,7 @@ import { after, before, describe, it } from 'node:test';
 import type { RouteInfo } from '../src/api/http-api.ts';
 import { ROLE_PERMISSIONS } from '../src/admin/admin-service.ts';
 import type { Permission } from '../src/admin/admin-service.ts';
+import { systemClock } from '../src/common/clock.ts';
 import { FakeBybitServer } from '../src/dev/fake-bybit-server.ts';
 import { base32Decode, hotp, totpStep } from '../src/security/totp.ts';
 import type { Stack, TestUser } from './e2e-support.ts';
@@ -532,7 +533,11 @@ describe('matrix 6: rate limiting', () => {
   let limited: Stack;
   let strict: Stack;
   before(async () => {
-    limited = await startStack(feed, { TRUST_PROXY: 'true', RATE_LIMIT_BURST: '3', RATE_LIMIT_PER_SEC: '1', OPS_TOKEN: OPS });
+    const burstAt = Date.now();
+    limited = await startStack(feed, { TRUST_PROXY: 'true', RATE_LIMIT_BURST: '3', RATE_LIMIT_PER_SEC: '1', OPS_TOKEN: OPS }, undefined, {
+      // Exercise one burst even when an earlier HTTP response takes long enough to refill a real bucket.
+      clock: { ...systemClock, now: () => burstAt },
+    });
     strict = await startStack(feed, { TRUST_PROXY: 'true', ORDER_RATE_LIMIT_BURST: '2', ORDER_RATE_LIMIT_PER_SEC: '1', AUTH_RATE_LIMIT_BURST: '3', AUTH_RATE_LIMIT_PER_MIN: '1', REGISTRATIONS_PER_IP_PER_DAY: '10000' });
     await waitLive(strict);
   });

@@ -34,7 +34,8 @@ Each criterion below must be checkable: a document, a test run, a signed agreeme
 
 ## Technical
 - [ ] `cd backend && npm run verify` green on the release commit (CI link).
-- [ ] `npm run smoke:live-testnet -- --place` run against Bybit **testnet** with a trade-only, IP-bound key; output archived.
+- [ ] Run `npm run smoke:live-testnet` from `backend/` with `BYBIT_TESTNET_SMOKE=yes`, `LIVE_SMOKE_API_KEY` and `LIVE_SMOKE_API_SECRET` set in the runner's environment. This checks private REST reads and WebSocket authentication and subscription.
+- [ ] Repeat with `npm run smoke:live-testnet -- --place` and a trade-only, IP-bound **testnet** key. Set `LIVE_SMOKE_PRICE` and `LIVE_SMOKE_QTY` for a small BTCUSDT PostOnly buy on testnet. Confirm that the order opened and was cancelled with zero fills. If unresolved, use the printed order link to check and cancel it on testnet before trying again.
 - [ ] Contract tests re-checked against the then-current Bybit docs (spot instruments-info fields, spot rate limits — UNVERIFIED today).
 - [ ] Load test: LIVE reconciliation and stream processing at the target number of linked accounts, with the SQLite write-path latency measured (target p99 write wait < 100 ms during reconciliation) — or the move to a server database (docs/final/DATABASE.md) done first.
 - [ ] Clock: NTP on the host, alert when `|clockOffsetMs| > 1000`.

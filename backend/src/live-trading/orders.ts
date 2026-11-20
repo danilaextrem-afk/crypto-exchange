@@ -288,6 +288,10 @@ export class LiveOrderService {
     try {
       // Synchronous transaction: limits are checked and the order is persisted atomically (no interleaving).
       row = this.store.db.transaction(() => {
+        // The instrument lookup yields. A concurrent unlink or deletion must invalidate captured credentials.
+        if (this.store.activeLink(userId)?.id !== link.id) {
+          throw new AppError(ErrorCodes.LIVE_TRADING_CLOSED, 'The venue link changed before the order was sent', 403, { reasons: [{ code: 'ACCOUNT_NOT_LINKED' }] });
+        }
         // An earlier order of this account on this symbol was sent and its outcome is not known yet: a new
         // order (with a new idempotencyKey) could execute twice if the first one did reach the venue.
         // (A concurrent request with the SAME key is not blocked here: its insert below hits the unique key

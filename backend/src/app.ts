@@ -356,6 +356,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
       notifications.create(userId, { kind: 'security', title: 'Новый вход в аккаунт', body: `Вход выполнен: ${client.slice(0, 60)}, ${new Date(clock.now()).toISOString().slice(0, 16).replace('T', ' ')} UTC. Если это были не вы — смените пароль и завершите все сеансы.` }),
     // Phase 12: a deleted account returns its DEMO funds to the system side, so the books still balance.
     onBeforeDelete: (userId) => {
+      live.assertAccountCanDelete(userId);
       ledger.burnFunds(userId);
       // Compliance records outlive the account for their retention period; the erasure request starts the clock.
       compliance.onAccountDeleted(userId);

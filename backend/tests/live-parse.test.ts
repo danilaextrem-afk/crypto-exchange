@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { Decimal } from '../src/common/decimal.ts';
-import { parseExecution, parseOrder } from '../src/live-trading/bybit/parse.ts';
+import { parseExecution, parseInstrument, parseOrder } from '../src/live-trading/bybit/parse.ts';
 
 const ORDER = {
   orderId: 'venue-order-1', orderLinkId: 'vx-0123456789abcdef0123456789abcdef', symbol: 'BTCUSDT', side: 'Buy', orderType: 'Limit',
@@ -89,5 +89,26 @@ describe('Bybit parse: decimal fields', () => {
     assert.equal(parseOrder(withoutTrigger, 'spot').triggerPrice, null);
     assert.equal(parseOrder({ ...ORDER, triggerPrice: '51000.5' }, 'spot').triggerPrice, '51000.5');
     malformed(() => parseOrder({ ...ORDER, triggerPrice: '-1' }, 'spot'), 'negative trigger');
+  });
+});
+
+describe('Bybit instruments: Spot quantity increment and quote minimum', () => {
+  const wanted = { category: 'spot', symbol: 'BTCUSDT' } as const;
+  const instrument = {
+    symbol: 'BTCUSDT', baseCoin: 'BTC', quoteCoin: 'USDT', status: 'Trading',
+    lotSizeFilter: { basePrecision: '0.000001', minOrderAmt: '5' },
+    priceFilter: { tickSize: '0.1' },
+  };
+
+  it('accepts the documented Spot limits without the deprecated minOrderQty field', () => {
+    const rules = parseInstrument({ list: [instrument] }, wanted);
+    assert.equal(rules.minQty, '0.000001');
+    assert.equal(rules.minNotional, '5');
+  });
+
+  it('refuses a zero tick, a zero quantity increment and a missing quote minimum', () => {
+    malformed(() => parseInstrument({ list: [{ ...instrument, priceFilter: { tickSize: '0' } }] }, wanted), 'zero tick');
+    malformed(() => parseInstrument({ list: [{ ...instrument, lotSizeFilter: { basePrecision: '0', minOrderAmt: '5' } }] }, wanted), 'zero quantity increment');
+    malformed(() => parseInstrument({ list: [{ ...instrument, lotSizeFilter: { basePrecision: '0.000001' } }] }, wanted), 'missing quote minimum');
   });
 });

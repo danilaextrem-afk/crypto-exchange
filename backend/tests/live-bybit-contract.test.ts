@@ -11,6 +11,7 @@ import { BybitV5Venue } from '../src/live-trading/bybit/bybit-v5-venue.ts';
 import { outboundTransport, bybitLiveRules } from '../src/live-trading/bybit/transport.ts';
 import type { VenueTransport } from '../src/live-trading/bybit/transport.ts';
 import { isVenueError, VenueError } from '../src/live-trading/errors.ts';
+import type { LiveCategory } from '../src/live-trading/types.ts';
 import { signRest, signWsAuth } from '../src/live-trading/bybit/signing.ts';
 import { MockBybitV5 } from './mock-bybit-v5.ts';
 import { KEY, liveHarness } from './live-support.ts';
@@ -162,6 +163,33 @@ describe('LIVE order pipeline (open gates, mock venue)', () => {
   after(async () => h.close());
 
   const place = (key: string, extra: Record<string, unknown> = {}) => h.live.orders.place(user, { idempotencyKey: key, category: 'spot', symbol: 'BTCUSDT', side: 'BUY', type: 'LIMIT', qty: '0.001', price: '50000', timeInForce: 'GTC', ...extra });
+
+  it('an unlink during instrument lookup prevents the pending order from reaching Bybit', async (t) => {
+    const account = h.user();
+    const link = await h.live.apiKeys.link(account, KEY);
+    const original = h.live.venue.getInstrument.bind(h.live.venue);
+    let began!: () => void;
+    let finish!: () => void;
+    const enteredLookup = new Promise<void>((resolve) => { began = resolve; });
+    const releaseLookup = new Promise<void>((resolve) => { finish = resolve; });
+    const lookup = t.mock.method(h.live.venue, 'getInstrument', async (category: LiveCategory, symbol: string) => {
+      began();
+      await releaseLookup;
+      return original(category, symbol);
+    });
+    const before = h.mock.requests.filter((r) => r.path === '/v5/order/create').length;
+    const request = h.live.orders.place(account, { idempotencyKey: 'idem-unlink-race', category: 'spot', symbol: 'BTCUSDT', side: 'BUY', type: 'LIMIT', qty: '0.001', price: '50000', timeInForce: 'GTC' });
+    try {
+      await enteredLookup;
+      assert.ok(h.live.unlink(account, link.linkId));
+    } finally {
+      finish();
+      lookup.mock.restore();
+    }
+    await assert.rejects(request, (e: Error & { code?: string }) => e.code === 'LIVE_TRADING_CLOSED');
+    assert.equal(h.live.store.orderByIdempotency(account, 'idem-unlink-race'), undefined);
+    assert.equal(h.mock.requests.filter((r) => r.path === '/v5/order/create').length, before);
+  });
 
   it('place → ACKED; orderLinkId persisted before sending; every transition audited', async () => {
     const { order } = await place('idem-place-0001');

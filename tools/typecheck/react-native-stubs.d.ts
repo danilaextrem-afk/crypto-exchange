@@ -71,6 +71,7 @@ declare module 'react-native' {
     onRequestClose?: () => void;
   };
   type Props = Handlers & { [prop: string]: any };
+  export interface View { measure(callback: (...bounds: number[]) => void): void }
   export const View: (props: Props) => any;
   export const Text: (props: Props) => any;
   type StyleValue = object | readonly unknown[] | null | false | undefined;

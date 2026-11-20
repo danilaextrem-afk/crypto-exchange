@@ -313,6 +313,10 @@ describe('LIVE with every gate open (test configuration, mock venue)', () => {
     assert.equal(blocked.status, 409);
     assert.equal(blocked.body.error.code, 'LIVE_OPEN_ORDERS');
     assert.ok(blocked.body.error.details.orders.length >= 1);
+    const deletion = await call('POST', '/v1/me/delete', alice, { password: alice.password });
+    assert.equal(deletion.status, 409);
+    assert.equal(deletion.body.error.code, 'LIVE_OPEN_ORDERS');
+    assert.equal((await call('GET', '/v1/live/status', alice)).body.data.link.linkId, link.linkId);
     const cancelled = await call('POST', `/v1/live/links/${link.linkId}/cancel-all`, alice);
     assert.equal(cancelled.status, 200, JSON.stringify(cancelled.body));
     assert.ok(cancelled.body.data.results.every((r: { state: string }) => r.state === 'CANCELLED'));
@@ -322,5 +326,6 @@ describe('LIVE with every gate open (test configuration, mock venue)', () => {
     assert.equal(row?.status, 'UNLINKED');
     assert.ok(!dump().includes(sealed ?? 'x'));
     assert.equal((await call('GET', '/v1/live/orders', alice)).body.error.details.reasons[0].code, 'ACCOUNT_NOT_LINKED');
+    assert.equal((await call('POST', '/v1/me/delete', alice, { password: alice.password })).status, 200);
   });
 });

@@ -273,7 +273,7 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, te
     return { panHandlers: { ...pan.panHandlers, ...touch } };
   }, []);
   // Web: Ctrl/⌘+wheel (and trackpad pinch) zooms, Shift+wheel / sideways wheel scrolls; a plain wheel scrolls the page.
-  const chartRef = useRef<unknown>(null);
+  const chartRef = useRef<View>(null);
   useEffect(() => {
     if (Platform.OS !== 'web') return undefined;
     const node = chartRef.current as unknown as HTMLElement | null;

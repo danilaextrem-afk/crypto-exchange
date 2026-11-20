@@ -288,6 +288,13 @@ export class LiveTradingModule {
     }
   }
 
+  /** Called inside the account-deletion transaction before it removes venue credentials. */
+  assertAccountCanDelete(userId: string): void {
+    if (this.store.hasOpenOrdersForUser(userId)) {
+      throw new AppError(ErrorCodes.LIVE_OPEN_ORDERS, 'Сначала отмените открытые заявки LIVE и дождитесь подтверждения их статуса.', 409);
+    }
+  }
+
   /**
    * Unlink: refused while orders placed with this link are not terminal (their fills would no longer be
    * recorded); otherwise stop the stream and wipe the sealed secret. Sends nothing to the venue.
