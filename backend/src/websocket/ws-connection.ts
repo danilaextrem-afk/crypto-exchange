@@ -18,6 +18,8 @@ export interface WsConnectionOptions {
 type ConnectionState = 'open' | 'closing' | 'closed';
 
 const CLOSE_TIMEOUT_MS = 3_000;
+/** Fragments of one message. Empty fragments add no bytes, so the byte limit alone does not bound the list. */
+const MAX_FRAGMENTS = 64;
 
 /** One server-side WebSocket connection on top of an already upgraded socket. */
 export class WsConnection {
@@ -173,6 +175,7 @@ export class WsConnection {
       case Opcode.CONTINUATION: {
         if (this.fragments === null) throw new WsProtocolError(CloseCode.PROTOCOL_ERROR, 'Unexpected continuation frame');
         this.fragmentBytes += frame.payload.length;
+        if (this.fragments.length >= MAX_FRAGMENTS) throw new WsProtocolError(CloseCode.POLICY_VIOLATION, 'Too many fragments');
         if (this.fragmentBytes > this.options.maxMessageBytes) throw new WsProtocolError(CloseCode.MESSAGE_TOO_BIG, 'Message too large');
         this.fragments.push(frame.payload);
         if (frame.fin) {
