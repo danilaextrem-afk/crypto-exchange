@@ -32,6 +32,12 @@ Not read line by line: `bybit/parse.ts` (decimal parsing; covered by existing pa
 - `veltrix-phase10-ci.yml` PR trigger targets base `veltrix`; PR #12 base not verified.
 - No artifact links exist; none should be claimed.
 
+## 4a. Later additions (after `62ca475`)
+- `af462f2` fix(websocket): a message could be split into unlimited empty fragments (byte limit alone did not bound the list); now closed with 1008 after 64 fragments. Test: `backend/tests/ws-fragment-flood.test.ts`.
+- `79f7f1d` randomised `Decimal` test against a BigInt reference (no defect found).
+- Minor, not fixed: `mobile/src/api/marketStream.ts` watchdog detects a silent socket only through quotes; a screen subscribed to an order book alone would keep showing a stale book as live on a half-open connection. Trading uses quotes, so no money risk. Check whether the server pushes books periodically before adding a book timeout.
+- Audited, no defect: HTTP body/timeouts, rate limiter, Community moderation and reports, mobile idempotency keys (futures).
+
 ## 5. Critical risks
 1. No CI evidence at all → first CI run after billing fix may expose environment differences (Node version, Expo install).
 2. LIVE layer is only tested against a local mock Bybit V5; real exchange behavior (rate limits, error codes, WS) is unverified. Must stay disabled in production.
