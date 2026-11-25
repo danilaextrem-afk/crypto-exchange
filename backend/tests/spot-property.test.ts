@@ -43,7 +43,7 @@ describe('spot ledger under random sequences', () => {
         const user = pick(users);
         const side = pick(['BUY', 'SELL'] as const);
         const before = users.map((u) => snapshot(r, u));
-        const action = Math.floor(rnd() * 8);
+        const action = Math.floor(rnd() * 11);
         let refused = false;
         try {
           if (action <= 1) {
@@ -54,7 +54,17 @@ describe('spot ledger under random sequences', () => {
             const input = limitOrder(`cid-${seed}-${++n}`, side, qty(), price(side));
             sent.push({ user, input });
             r.ledger.placeOrder(user, input);
-          } else if (action === 4) {
+          } else if (action === 8) {
+            const type = pick(['STOP_MARKET', 'STOP_LIMIT', 'TAKE_PROFIT'] as const);
+            const stop = String(Math.round(mid * (0.93 + rnd() * 0.14)));
+            const input: PlaceOrderInput = { clientOrderId: `cid-${seed}-${++n}`, symbol: null, side, quantity: D(qty()), maxSlippagePercent: type === 'STOP_LIMIT' ? null : D('1'), type, stopPrice: D(stop), ...(type === 'STOP_LIMIT' ? { limitPrice: D(String(Number(stop) + (side === 'BUY' ? 50 : -50))) } : {}) };
+            sent.push({ user, input });
+            r.ledger.placeOrder(user, input);
+          } else if (action === 9) {
+            const lim = Math.round(mid * (side === 'SELL' ? 1.02 : 0.98));
+            const stop = Math.round(mid * (side === 'SELL' ? 0.97 : 1.03));
+            r.ledger.placeOcoOrder(user, { clientOrderId: `cid-${seed}-${++n}`, symbol: null, side, quantity: D(qty()), maxSlippagePercent: null, limitPrice: D(String(lim)), stopPrice: D(String(stop)), stopLimitPrice: rnd() < 0.5 ? D(String(stop + (side === 'SELL' ? -50 : 50))) : null });
+          } else if (action === 4 || action === 10) {
             const open = r.ledger.openOrders(user, null);
             if (open.length > 0) r.ledger.cancelOrder(user, pick(open).orderId);
           } else if (action === 5) {
