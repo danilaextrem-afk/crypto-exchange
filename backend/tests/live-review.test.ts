@@ -82,6 +82,19 @@ describe('Review findings', () => {
     }
   });
 
+  it('#2 future and invalid reference timestamps never authorize a venue order', async () => {
+    const sent = createCalls();
+    try {
+      for (const [i, timestamp] of [Date.now() + 60_000, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 123.5].entries()) {
+        h.price.observedAt = timestamp;
+        await assert.rejects(place(user, `idem-r2-invalid-time-${i}`), limit('PRICE_REFERENCE'));
+      }
+      assert.equal(createCalls(), sent, 'no order sent for an invalid observation');
+    } finally {
+      h.price.observedAt = null;
+    }
+  });
+
   it('#2 amend uses max(limit, reference) too', async () => {
     const { order } = await place(user, 'idem-r2-amend1', { qty: '0.0015', price: '50000' });
     await assert.rejects(h.live.orders.amend(user, order.orderId, { qty: '0.0017', price: '1000' }), limit('ORDER_NOTIONAL'));
