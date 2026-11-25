@@ -17,6 +17,8 @@ const { chromium } = require('playwright');
 const here = dirname(fileURLToPath(import.meta.url));
 const backendDir = join(here, '../../backend');
 const shots = join(here, 'screens');
+// Never upload screenshots left over from a previous run.
+rmSync(shots, { recursive: true, force: true });
 mkdirSync(shots, { recursive: true });
 const PAGE_PORT = 8099;
 const API = 'http://127.0.0.1:8080';
@@ -833,8 +835,13 @@ try {
     await text('Изменён флаг').waitFor({ timeout: 10_000 });
     await shot('53-admin-security');
   });
-} catch {
-  // reported below
+} catch (error) {
+  // Named steps record their own failures. Also fail closed if setup between steps throws.
+  if (!results.some((r) => !r.ok)) {
+    const message = String(error?.message ?? error);
+    results.push({ name: 'unexpected scenario failure', ok: false, ms: 0, error: message });
+    console.error(`Unexpected scenario failure: ${message}`);
+  }
 } finally {
   await browser.close();
   backend.kill('SIGTERM');
@@ -845,4 +852,4 @@ try {
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} steps passed${errors.length > 0 ? `, ${errors.length} page error(s)` : ''}`);
 for (const e of errors) console.log(`  page: ${e}`);
-process.exit(failed.length === 0 && errors.length === 0 ? 0 : 1);
+process.exit(results.length > 0 && failed.length === 0 && errors.length === 0 ? 0 : 1);
