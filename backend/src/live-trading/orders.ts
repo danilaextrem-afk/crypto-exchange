@@ -199,7 +199,10 @@ export class LiveOrderService {
   private reference(symbol: string): Decimal {
     const ref = this.o.priceReference(symbol);
     const price = ref === null ? null : Decimal.tryParse(ref.price);
-    if (ref === null || price === null || !price.isPositive() || this.o.clock.now() - ref.observedAt > (this.o.referenceMaxAgeMs ?? 5_000)) {
+    const age = ref === null ? Number.NaN : this.o.clock.now() - ref.observedAt;
+    // A future or non-finite observation is not evidence of a fresh market price.
+    // The observation clock is local; reject invalid timestamps rather than opening the risk gate.
+    if (ref === null || price === null || !price.isPositive() || !Number.isSafeInteger(ref.observedAt) || !Number.isFinite(age) || age < 0 || age > (this.o.referenceMaxAgeMs ?? 5_000)) {
       throw riskError('PRICE_REFERENCE', 'No fresh reference price for this symbol right now; the order was not sent');
     }
     return price;
