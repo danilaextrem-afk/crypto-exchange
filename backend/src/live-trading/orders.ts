@@ -279,6 +279,10 @@ export class LiveOrderService {
       if (error instanceof LiveClosedError) throw error;
       throw toAppError(error);
     }
+    // The instrument lookup yielded: a concurrent identical request may already have reserved the full daily limit.
+    // Replay before price/risk checks, otherwise an identical retry can incorrectly fail instead of returning its order.
+    const concurrentReplay = this.replay(userId, input.idempotencyKey, hash);
+    if (concurrentReplay !== null) return concurrentReplay;
     this.validateAgainstRules(rules, qty, price, input.type);
     this.validateConditions(input, rules, price);
     const triggerPrice = input.conditions?.trigger === undefined ? null : Decimal.parse(input.conditions.trigger.price);
