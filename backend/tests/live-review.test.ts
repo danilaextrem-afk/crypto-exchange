@@ -33,6 +33,16 @@ describe('Review findings', () => {
   });
   after(async () => h.close());
 
+  it('concurrent identical order requests return one order and send only once', async () => {
+    const sent = createCalls();
+    const key = 'idem-concurrent-review-01';
+    const [a, b] = await Promise.all([place(user, key), place(user, key)]);
+    assert.equal(a.order.orderId, b.order.orderId);
+    assert.equal(Number(a.replayed) + Number(b.replayed), 1);
+    assert.equal(createCalls(), sent + 1);
+    await h.live.orders.cancel(user, a.order.orderId);
+  });
+
   // ---------------------------------------------------------------- 1
   it('#1 only verified retCodes are definitive: 10000, 170007, 10016 and unknown codes are unknown-outcome', () => {
     for (const c of [10000, 170007, 10016, 99999, 110072, 170141]) assert.equal(fromRetCode(c, 'x').definitive, false, String(c));
