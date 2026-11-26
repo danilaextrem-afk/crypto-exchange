@@ -383,7 +383,20 @@ export class LiveOrderService {
     return current;
   }
 
+  private readonly amendInFlight = new Set<string>();
+
   async amend(userId: string, orderId: string, change: { qty: string | null; price: string | null; triggerPrice?: string | null }): Promise<LiveOrderView> {
+    const key = JSON.stringify([userId, orderId]);
+    if (this.amendInFlight.has(key)) throw new AppError(ErrorCodes.ORDER_OUTCOME_PENDING, 'An amendment is already in progress', 409);
+    this.amendInFlight.add(key);
+    try {
+      return await this.amendOnce(userId, orderId, change);
+    } finally {
+      this.amendInFlight.delete(key);
+    }
+  }
+
+  private async amendOnce(userId: string, orderId: string, change: { qty: string | null; price: string | null; triggerPrice?: string | null }): Promise<LiveOrderView> {
     const row = this.store.order(userId, orderId);
     if (row === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
     if (row.state !== 'ACKED' && row.state !== 'PARTIALLY_FILLED' && row.state !== 'UNTRIGGERED') throw new AppError(ErrorCodes.ORDER_NOT_OPEN, 'Only open orders can be amended', 409);
@@ -395,6 +408,10 @@ export class LiveOrderService {
     const rules = await this.o.venue.getInstrument(row.category, row.symbol).catch((error: unknown) => {
       throw error instanceof LiveClosedError ? error : toAppError(error);
     });
+    const latest = this.store.order(userId, orderId);
+    if (latest === undefined || latest.state !== row.state || latest.updated_at !== row.updated_at || latest.notional_estimate !== row.notional_estimate || latest.qty !== row.qty || latest.price !== row.price || latest.trigger_price !== row.trigger_price || latest.cum_exec_qty !== row.cum_exec_qty || this.store.activeLink(userId)?.id !== row.link_id) {
+      throw new AppError(ErrorCodes.ORDER_OUTCOME_PENDING, 'Order or account changed during validation; retry with fresh state', 409);
+    }
     const qty = Decimal.parse(change.qty ?? row.qty);
     const price = row.order_type === 'LIMIT' ? Decimal.parse(change.price ?? row.price ?? '0') : null;
     this.validateAgainstRules(rules, qty, price, row.order_type);
