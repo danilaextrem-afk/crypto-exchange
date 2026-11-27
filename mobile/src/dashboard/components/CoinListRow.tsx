@@ -22,7 +22,7 @@ export const CoinListRow = memo(function CoinListRow({ coin, onPress, isLast = f
       onPress={() => onPress?.(coin.id)}
       style={({ pressed }) => [styles.row, !isLast && styles.divider, pressed && styles.pressed]}
     >
-      <CoinAvatar imageUrl={coin.imageUrl} symbol={coin.symbol} />
+      <CoinAvatar imageUrl={coin.imageUrl} symbol={coin.symbol} size={42} />
       <View style={styles.main}>
         <Text style={styles.name} numberOfLines={1}>
           {coin.name}
@@ -44,8 +44,8 @@ const styles = StyleSheet.create({
   divider: { borderBottomColor: dashboardColors.border, borderBottomWidth: StyleSheet.hairlineWidth },
   pressed: { opacity: 0.6 },
   main: { flex: 1, marginHorizontal: dashboardSpacing.md },
-  name: { color: dashboardColors.textPrimary, fontSize: 15, fontWeight: '700' },
+  name: { color: dashboardColors.textPrimary, fontSize: 16, fontWeight: '700' },
   symbol: { color: dashboardColors.textSecondary, fontSize: 12, marginTop: 2 },
   right: { alignItems: 'flex-end' },
-  price: { color: dashboardColors.textPrimary, fontSize: 15, fontWeight: '700', marginBottom: 4, fontVariant: ['tabular-nums'] },
+  price: { color: dashboardColors.textPrimary, fontSize: 16, fontWeight: '700', marginBottom: 4, fontVariant: ['tabular-nums'] },
 });

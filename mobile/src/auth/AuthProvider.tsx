@@ -1,15 +1,20 @@
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 
 import { ApiError } from '../api/client';
-import type { PublicConfig, UserSettings, UserView } from '../api/contracts';
+import type { PublicConfig, StaffRole, UserSettings, UserView } from '../api/contracts';
 import { api, onSessionExpired } from '../api/runtime';
+import type { PasskeyAssertionJson } from '../api/passkeyTypes';
+import { claimLocalData, forgetLocalData } from './localData';
+
+/** Local per-account data follows its owner. A storage failure never blocks sign-in; the next sign-in tries again. */
+const claimLocal = (userId: string): Promise<void> => claimLocalData(userId).catch(() => undefined);
 
 export type AuthState =
   | { readonly status: 'loading' }
   /** A session exists but the server can not be reached: do not throw the user out. */
   | { readonly status: 'offline' }
   | { readonly status: 'signedOut'; readonly reason: 'expired' | null }
-  | { readonly status: 'signedIn'; readonly user: UserView; readonly settings: UserSettings };
+  | { readonly status: 'signedIn'; readonly user: UserView; readonly settings: UserSettings; /** Final release: staff roles (empty for everybody else). */ readonly roles: readonly StaffRole[] };
 
 interface AuthContextValue {
   readonly state: AuthState;
@@ -18,6 +23,11 @@ interface AuthContextValue {
   readonly configError: ApiError | null;
   readonly configured: boolean;
   signIn(email: string, password: string): Promise<void>;
+  /** Final release: the second step after MFA_REQUIRED. */
+  completeMfa(challenge: string, code: string): Promise<void>;
+  /** Passkeys (website): sign-in without a password, or the second step with a passkey instead of the code. */
+  signInWithPasskey(assertion: PasskeyAssertionJson): Promise<void>;
+  completeMfaWithPasskey(challenge: string, assertion: PasskeyAssertionJson): Promise<void>;
   signUp(email: string, password: string, displayName?: string): Promise<void>;
   signOut(): Promise<void>;
   signOutEverywhere(): Promise<void>;
@@ -61,7 +71,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     try {
       const me = await api.me();
-      setState({ status: 'signedIn', user: me.user, settings: me.settings });
+      await claimLocal(me.user.id);
+      setState({ status: 'signedIn', user: me.user, settings: me.settings, roles: me.roles ?? [] });
     } catch (error) {
       if (error instanceof ApiError && error.isOffline) setState({ status: 'offline' });
       else setState({ status: 'signedOut', reason: error instanceof ApiError && error.code === 'UNAUTHORIZED' ? 'expired' : null });
@@ -79,7 +90,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [restore]);
 
   const value = useMemo<AuthContextValue>(() => {
-    const signedIn = (user: UserView, settings: UserSettings) => setState({ status: 'signedIn', user, settings });
+    const signedIn = (user: UserView, settings: UserSettings, roles: readonly StaffRole[] = []) => setState({ status: 'signedIn', user, settings, roles });
     const current = () => (state.status === 'signedIn' ? state : null);
     return {
       state,
@@ -89,12 +100,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       async signIn(email, password) {
         const { user } = await api.login(email, password);
         const me = await api.me();
-        signedIn(user, me.settings);
+        await claimLocal(user.id);
+        signedIn(user, me.settings, me.roles ?? []);
+      },
+      async completeMfa(challenge, code) {
+        const { user } = await api.loginMfa(challenge, code);
+        const me = await api.me();
+        await claimLocal(user.id);
+        signedIn(user, me.settings, me.roles ?? []);
+      },
+      async signInWithPasskey(assertion) {
+        const { user } = await api.loginPasskey(assertion);
+        const me = await api.me();
+        await claimLocal(user.id);
+        signedIn(user, me.settings, me.roles ?? []);
+      },
+      async completeMfaWithPasskey(challenge, assertion) {
+        const { user } = await api.loginMfaPasskey(challenge, assertion);
+        const me = await api.me();
+        await claimLocal(user.id);
+        signedIn(user, me.settings, me.roles ?? []);
       },
       async signUp(email, password, displayName) {
         const { user } = await api.register(email, password, displayName);
         const me = await api.me();
-        signedIn(user, me.settings);
+        await claimLocal(user.id);
+        signedIn(user, me.settings, me.roles ?? []);
       },
       async signOut() {
         try {
@@ -133,6 +164,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       },
       async deleteAccount(password) {
         await api.deleteAccount(password);
+        await forgetLocalData().catch(() => undefined); // the account is gone: so is its data on this device
         setState({ status: 'signedOut', reason: null });
       },
       reloadConfig,
@@ -160,5 +192,5 @@ export function useAuth(): AuthContextValue {
 /** Settings of the signed-in user (defaults while signed out). */
 export function useSettings(): UserSettings {
   const { state } = useAuth();
-  return state.status === 'signedIn' ? state.settings : { hideBalances: false, confirmOrders: true, notifyOrderFills: true, deviceNotifications: true };
+  return state.status === 'signedIn' ? state.settings : { hideBalances: false, confirmOrders: true, notifyOrderFills: true, deviceNotifications: true, notifyMarketMoves: false };
 }

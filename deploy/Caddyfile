@@ -1,0 +1,22 @@
+{$VELTRIX_DOMAIN} {
+	encode zstd gzip
+	# Operator routes are not reachable from the internet; Prometheus scrapes them over the internal network.
+	@ops path /v1/ops/*
+	respond @ops 404
+	header {
+		-Server
+		Referrer-Policy no-referrer
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+	}
+	# HSTS is sent by the app itself (production default).
+	reverse_proxy veltrix:8080 {
+		health_uri /ready
+		health_interval 15s
+		flush_interval -1
+	}
+	log {
+		output stdout
+		format json
+	}
+}

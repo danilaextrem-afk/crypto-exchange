@@ -25,7 +25,12 @@ async function main(): Promise<void> {
   process.on('unhandledRejection', (reason) => logger.error('Unhandled promise rejection', { error: reason }));
   process.on('uncaughtException', (error) => {
     logger.error('Uncaught exception, exiting', { error });
-    process.exit(1);
+    // Tell the operator before the process disappears (at most 3 s); the platform restarts the service.
+    const exit = () => process.exit(1);
+    app.incidents
+      .notify({ kind: 'crash', severity: 'critical', message: `Uncaught exception: ${error instanceof Error ? error.name : 'unknown'}. The process exits and should be restarted by the platform.` })
+      .then(exit, exit);
+    setTimeout(exit, 3_000).unref();
   });
 
   let stopping = false;

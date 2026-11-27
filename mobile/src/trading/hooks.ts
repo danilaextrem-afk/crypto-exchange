@@ -1,33 +1,47 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 
 import { ApiError } from '../api/client';
 import { INITIAL_BOOK, INITIAL_QUOTE } from '../api/marketStream';
 import type { BookState, QuoteState } from '../api/marketStream';
 import { marketStream } from '../api/runtime';
+import { initialRemote, pickKeyed, remoteFor, remoteReducer, RequestGate, symbolMatches } from './pairGuard';
+import type { Keyed } from './pairGuard';
 
-/** Live quote of one pair from the shared WebSocket. */
+/**
+ * Live quote of one pair from the shared WebSocket. The state is stored with the symbol it arrived
+ * for: after a switch the previous pair's quote is never returned (the initial "connecting" state
+ * is), and a late message whose own symbol differs is dropped.
+ */
 export function useLiveQuote(symbol: string | null): QuoteState {
-  const [state, setState] = useState<QuoteState>(INITIAL_QUOTE);
+  const [entry, setEntry] = useState<Keyed<QuoteState>>({ key: null, value: INITIAL_QUOTE });
   useEffect(() => {
     if (symbol === null || marketStream === null) {
-      setState(INITIAL_QUOTE);
+      setEntry({ key: null, value: INITIAL_QUOTE });
       return;
     }
-    return marketStream.watchQuote(symbol, setState);
+    setEntry({ key: symbol, value: INITIAL_QUOTE });
+    return marketStream.watchQuote(symbol, (state) => {
+      if (symbolMatches(state.quote, symbol)) setEntry({ key: symbol, value: state });
+    });
   }, [symbol]);
-  return state;
+  return pickKeyed(entry, symbol, INITIAL_QUOTE);
 }
 
 export function useLiveBook(symbol: string | null, depth: number): BookState {
-  const [state, setState] = useState<BookState>(INITIAL_BOOK);
+  const key = symbol === null ? null : `${symbol}:${depth}`;
+  const [entry, setEntry] = useState<Keyed<BookState>>({ key: null, value: INITIAL_BOOK });
   useEffect(() => {
     if (symbol === null || marketStream === null) {
-      setState(INITIAL_BOOK);
+      setEntry({ key: null, value: INITIAL_BOOK });
       return;
     }
-    return marketStream.watchBook(symbol, depth, setState);
+    const mine = `${symbol}:${depth}`;
+    setEntry({ key: mine, value: INITIAL_BOOK });
+    return marketStream.watchBook(symbol, depth, (state) => {
+      if (symbolMatches(state.book, symbol)) setEntry({ key: mine, value: state });
+    });
   }, [symbol, depth]);
-  return state;
+  return pickKeyed(entry, key, INITIAL_BOOK);
 }
 
 /** Re-renders every `intervalMs` (for "updated N s ago"). */
@@ -49,14 +63,18 @@ export interface Remote<T> {
   setData(next: T): void;
 }
 
-/** Loading / error / pull-to-refresh state of one API call. Old data stays visible while reloading. */
-export function useRemote<T>(load: () => Promise<T>, deps: readonly unknown[]): Remote<T> {
-  const [data, setData] = useState<T | null>(null);
-  const [error, setError] = useState<ApiError | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
+/**
+ * Loading / error / pull-to-refresh state of one API call. Old data stays visible while reloading the
+ * SAME `key`; when `key` changes (another pair or timeframe) data and error are dropped at once and
+ * `loading` is true, and any response still in flight for the old key is ignored.
+ * Without a key the behaviour is the plain one: data of the previous deps stays until the new arrives.
+ */
+export function useRemote<T>(load: () => Promise<T>, deps: readonly unknown[], key = ''): Remote<T> {
+  const [state, dispatch] = useReducer(remoteReducer<T, ApiError>, initialRemote<T, ApiError>(key));
   const mounted = useRef(true);
-  const generation = useRef(0);
+  const gate = useRef(new RequestGate());
+  const keyRef = useRef(key);
+  keyRef.current = key;
   // Callers pass `deps` like they would to useEffect; eslint.config.js lists useRemote in the
   // react-hooks `additionalHooks`, so every call site's dependency list is checked.
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -64,31 +82,24 @@ export function useRemote<T>(load: () => Promise<T>, deps: readonly unknown[]): 
 
   const run = useCallback(
     async (initial: boolean) => {
-      const id = ++generation.current;
-      if (initial) setLoading(true);
-      else setRefreshing(true);
+      const token = gate.current.next();
+      const forKey = keyRef.current;
+      const live = () => mounted.current && gate.current.isCurrent(token);
+      dispatch({ type: 'start', key: forKey, token, initial });
       try {
         let next: T;
         try {
           next = await loader();
         } catch (first) {
           // Mobile networks drop briefly (tunnel, server restart): one quiet retry before showing an error.
-          if (!(first instanceof ApiError) || !first.isOffline || !mounted.current) throw first;
+          if (!(first instanceof ApiError) || !first.isOffline || !live()) throw first;
           await new Promise((resolve) => setTimeout(resolve, 1_500));
-          if (!mounted.current || id !== generation.current) return;
+          if (!live()) return;
           next = await loader();
         }
-        if (mounted.current && id === generation.current) {
-          setData(next);
-          setError(null);
-        }
+        if (live()) dispatch({ type: 'success', key: forKey, token, data: next });
       } catch (e) {
-        if (mounted.current && id === generation.current) setError(e instanceof ApiError ? e : new ApiError('BAD_RESPONSE', 'Unexpected error', 0));
-      } finally {
-        if (mounted.current && id === generation.current) {
-          setLoading(false);
-          setRefreshing(false);
-        }
+        if (live()) dispatch({ type: 'failure', key: forKey, token, error: e instanceof ApiError ? e : new ApiError('BAD_RESPONSE', 'Unexpected error', 0) });
       }
     },
     [loader],
@@ -99,13 +110,16 @@ export function useRemote<T>(load: () => Promise<T>, deps: readonly unknown[]): 
     void run(true);
     return () => {
       mounted.current = false;
+      gate.current.invalidate();
     };
   }, [run]);
 
   // Stable identity: screens pass `reload` to useFocusEffect / effect dependencies. A new function
   // on every render would re-run those effects after each render and turn into a request loop.
   const reload = useCallback(() => run(false), [run]);
-  return { data, error, loading, refreshing, reload, setData };
+  const setData = useCallback((next: T) => dispatch({ type: 'set', key: keyRef.current, data: next }), []);
+  const shown = remoteFor(state, key);
+  return { data: shown.data, error: shown.error, loading: shown.loading, refreshing: shown.refreshing, reload, setData };
 }
 
 /** Human label + dot state for a live feed. */

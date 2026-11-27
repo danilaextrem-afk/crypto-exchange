@@ -4,12 +4,16 @@ import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, View } fr
 
 import { describeError } from '../api/client';
 import { backend } from '../api/config';
+import { useFuturesEntry } from '../futures/useFuturesEntry';
 import { useAuth } from '../auth/AuthProvider';
 import { passwordHint } from '../auth/AuthScreens';
+import { SecuritySection } from './SecuritySection';
+import { useAppLock } from '../security/AppLock';
 import { EmailVerificationCard } from '../auth/EmailVerification';
 import { Button, DemoBadge } from '../components';
 import { useNotificationsBadge } from '../notifications/NotificationsProvider';
 import { colors, radius, spacing, typography } from '../theme';
+import { communityVisible } from '../community/communityModel';
 import { formatDateTime } from '../trading/format';
 import { Banner, Card, Divider, ListRow, SectionLabel, TextField, ToggleRow } from '../ui/kit';
 import { readable } from '../ui/layout';
@@ -21,12 +25,22 @@ export interface ProfileNavigation {
   openAssistant(): void;
   openSupport(): void;
   openHistory(): void;
+  openAnalytics(): void;
+  openJournal(): void;
+  /** Futures simulator (DEMO); the entry is shown only while the server has the `futures` flag on. */
+  openFutures?(): void;
   openAlerts(): void;
+  /** Final release: only staff see this entry. */
+  openAdmin?(): void;
+  openEducation?(): void;
+  /** Community section; the entry is hidden when the server has the feature switched off. */
+  openCommunity?(): void;
 }
 
 /** Profile tab: who you are, where things are, and how to leave. */
 export function ProfileScreen({ nav }: { nav: ProfileNavigation }) {
-  const { state, updateProfile, signOut, signOutEverywhere, deleteAccount } = useAuth();
+  const { state, config, updateProfile, signOut, signOutEverywhere, deleteAccount } = useAuth();
+  const futuresEntry = useFuturesEntry();
   const { unreadCount } = useNotificationsBadge();
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState('');
@@ -103,13 +117,41 @@ export function ProfileScreen({ nav }: { nav: ProfileNavigation }) {
           <Divider />
           <ListRow icon="receipt" title="История операций" subtitle="Заявки и движения средств" onPress={nav.openHistory} />
           <Divider />
+          <ListRow icon="insights" title="Аналитика" subtitle="Результат, прибыльные сделки, комиссии, пары" onPress={nav.openAnalytics} />
+          <Divider />
+          <ListRow icon="edit-note" title="Журнал сделок" subtitle="Заметки, теги, причины, экспорт CSV" onPress={nav.openJournal} />
+          <Divider />
           <ListRow icon="notifications-active" title="Ценовые оповещения" subtitle="Проверяются на сервере" onPress={nav.openAlerts} />
           <Divider />
           <ListRow icon="lightbulb-outline" title="AI Assistant" subtitle="Вопросы о рынке и портфеле" onPress={nav.openAssistant} />
           <Divider />
           <ListRow icon="headset-mic" title="Поддержка" subtitle="Справка, AI Support, обращения" onPress={nav.openSupport} />
+          {nav.openEducation !== undefined ? (
+            <>
+              <Divider />
+              <ListRow icon="school" title="Обучение" subtitle="Курсы, тесты, сценарии" onPress={nav.openEducation} />
+            </>
+          ) : null}
+          {nav.openFutures !== undefined && futuresEntry ? (
+            <>
+              <Divider />
+              <ListRow icon="swap-vert" title="Фьючерсы (демо)" subtitle="Симулятор на виртуальные средства" onPress={nav.openFutures} />
+            </>
+          ) : null}
+          {nav.openCommunity !== undefined && communityVisible(config?.features) ? (
+            <>
+              <Divider />
+              <ListRow icon="forum" title="Сообщество" subtitle="Обсуждения, правила, жалобы" onPress={nav.openCommunity} />
+            </>
+          ) : null}
           <Divider />
           <ListRow icon="tune" title="Настройки" subtitle="Приватность, уведомления, пароль" onPress={nav.openSettings} />
+          {state.roles.length > 0 && nav.openAdmin !== undefined ? (
+            <>
+              <Divider />
+              <ListRow icon="admin-panel-settings" title="Панель администратора" subtitle="Пользователи, обращения, флаги, журнал безопасности" onPress={nav.openAdmin} />
+            </>
+          ) : null}
         </Card>
 
         <SectionLabel>Аккаунт</SectionLabel>
@@ -154,8 +196,9 @@ export function ProfileScreen({ nav }: { nav: ProfileNavigation }) {
 }
 
 /** Settings: every switch changes real behaviour (see backend docs/API.md). */
-export function SettingsScreen() {
+export function SettingsScreen({ onOpenAbout }: { onOpenAbout?: () => void } = {}) {
   const { state, updateSettings, changePassword, config } = useAuth();
+  const appLock = useAppLock();
   const [error, setError] = useState<string | null>(null);
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
@@ -180,9 +223,27 @@ export function SettingsScreen() {
           <Divider />
           <ToggleRow title="Подтверждать заявки" subtitle="Спрашивать перед отправкой демо-заявки" value={settings.confirmOrders} onChange={toggle('confirmOrders')} />
         </Card>
+        {appLock.available ? (
+          <>
+            <SectionLabel>Блокировка приложения</SectionLabel>
+            <Card style={styles.list}>
+              <ToggleRow
+                title="Открывать только мне"
+                subtitle={`При запуске и после 30 секунд в фоне: ${appLock.method}`}
+                value={appLock.enabled}
+                onChange={(next) => {
+                  setError(null);
+                  appLock.setEnabled(next).catch((e: unknown) => setError(describeError(e)));
+                }}
+              />
+            </Card>
+          </>
+        ) : null}
         <SectionLabel>Уведомления</SectionLabel>
         <Card style={styles.list}>
           <ToggleRow title="Об исполнении заявок" subtitle="Сервер добавит уведомление о каждой сделке" value={settings.notifyOrderFills} onChange={toggle('notifyOrderFills')} />
+          <Divider />
+          <ToggleRow title="О резких движениях рынка" subtitle="Пара VeltriX за час сдвинулась на 3 % и больше или необычно сильно; не чаще раза в 2 часа" value={settings.notifyMarketMoves} onChange={toggle('notifyMarketMoves')} />
           <Divider />
           <ToggleRow title="Системные уведомления" subtitle="Показывать новые уведомления на телефоне, пока приложение открыто" value={settings.deviceNotifications} onChange={toggle('deviceNotifications')} />
         </Card>
@@ -216,8 +277,16 @@ export function SettingsScreen() {
           />
         </Card>
 
+        <SecuritySection />
+
         <SectionLabel>О приложении</SectionLabel>
         <Card style={styles.list}>
+          {onOpenAbout !== undefined ? (
+            <>
+              <ListRow icon="info-outline" title="О платформе" subtitle="Как устроены цены, DEMO, AI и защита данных" onPress={onOpenAbout} />
+              <Divider />
+            </>
+          ) : null}
           <ListRow title="Версия" right={<Text style={styles.muted}>{Constants.expoConfig?.version ?? '1.0.0'}</Text>} />
           <Divider />
           <ListRow title="Сервер" subtitle={backend?.apiUrl ?? 'не настроен'} />

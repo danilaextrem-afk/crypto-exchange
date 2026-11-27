@@ -22,7 +22,11 @@ import {
   parseFilterForm,
 } from '../utils/explorer';
 import { formatTime } from '../utils/format';
-import { readable } from '../ui/layout';
+import { readable, useLayout } from '../ui/layout';
+import { InkPill, LimeSheet, sheetInk } from '../ui/kit';
+import { formatPercent } from '../utils/format';
+import { CoinTableHeader, CoinTableRow } from '../components/CoinTableRow';
+import { MarketPulse } from './MarketPulse';
 
 const ALL_KEY = 'all';
 
@@ -43,6 +47,7 @@ interface DataSource {
 
 export default function MarketsExplorerScreen({ onCoinPress }: MarketsExplorerScreenProps) {
   const market = useMarketData();
+  const { desktop } = useLayout();
   const categories = useCategories();
 
   const [categoryKey, setCategoryKey] = useState<string>(ALL_KEY);
@@ -137,8 +142,31 @@ export default function MarketsExplorerScreen({ onCoinPress }: MarketsExplorerSc
     );
   }
 
+  const movers = useMemo(() => {
+    const withChange = source.coins.filter((c) => c.change24hPercent !== null && c.change24hPercent !== undefined);
+    if (withChange.length === 0) return null;
+    const sorted = [...withChange].sort((a, b) => (b.change24hPercent ?? 0) - (a.change24hPercent ?? 0));
+    return { best: sorted[0]!, worst: sorted[sorted.length - 1]! };
+  }, [source.coins]);
+  const ink = sheetInk(desktop);
+
   const header = (
     <View style={styles.header}>
+      {source.status === 'ready' && !desktop ? (
+        <View style={styles.padded}>
+          <LimeSheet style={styles.hero}>
+            <Text style={[typography.label, { color: ink.muted }]}>Монет в списке</Text>
+            <Text style={[styles.heroNumber, { color: ink.ink }]} accessibilityLabel={`Монет в списке: ${loadedCount}`}>{String(explored.coins.length)}</Text>
+            <Text style={[typography.caption, { color: ink.muted }]}>{`из ${loadedCount} загруженных · CoinGecko`}</Text>
+            {movers !== null ? (
+              <View style={styles.heroPills}>
+                <InkPill label={`▲ ${movers.best.symbol} ${formatPercent(movers.best.change24hPercent ?? null, false)}`} />
+                <InkPill label={`▼ ${movers.worst.symbol} ${formatPercent(movers.worst.change24hPercent ?? null, false)}`} />
+              </View>
+            ) : null}
+          </LimeSheet>
+        </View>
+      ) : null}
       <View style={styles.padded}>
         <SearchInput value={query} onChangeText={setQuery} />
       </View>
@@ -167,6 +195,9 @@ export default function MarketsExplorerScreen({ onCoinPress }: MarketsExplorerSc
         </Text>
       ) : null}
 
+      {/* Phase 11: market pulse and the analytics of the VeltriX pairs, on the full list without a search. */}
+      {selectedCategory === null && query.trim() === '' && market.coins.length > 0 ? <MarketPulse coins={market.coins} updatedAt={market.updatedAt} onCoinPress={(coin) => onCoinPress?.(coin)} /> : null}
+
       <View style={styles.sortRow}>
         <ExplorerSortBar value={sort} onChange={setSort} />
       </View>
@@ -179,10 +210,10 @@ export default function MarketsExplorerScreen({ onCoinPress }: MarketsExplorerSc
           onPress={() => setFiltersOpen((open) => !open)}
           style={[
             styles.filterButton,
-            { borderColor: activeCount > 0 ? colors.accent : colors.border },
+            { borderColor: activeCount > 0 ? colors.sheet : colors.hairlineStrong },
           ]}
         >
-          <Text style={[typography.bodyStrong, { color: activeCount > 0 ? colors.accent : colors.textPrimary }]}>
+          <Text style={[typography.bodyStrong, { color: activeCount > 0 ? colors.sheet : colors.textPrimary }]}>
             {`Фильтры${activeCount > 0 ? ` · ${activeCount}` : ''} ${filtersOpen ? '▲' : '▼'}`}
           </Text>
         </Pressable>
@@ -213,7 +244,7 @@ export default function MarketsExplorerScreen({ onCoinPress }: MarketsExplorerSc
       ) : null}
 
       {source.status === 'ready' ? (
-        <View style={styles.summary}>
+        <View style={[styles.summary, desktop && styles.summaryWide]}>
           <Text style={[typography.bodyStrong, { color: colors.textPrimary }]}>
             {`Найдено: ${explored.coins.length} из ${loadedCount} загруженных`}
           </Text>
@@ -225,6 +256,11 @@ export default function MarketsExplorerScreen({ onCoinPress }: MarketsExplorerSc
           <Text style={[typography.caption, styles.summaryLine, { color: colors.textSecondary }]}>{scopeText}</Text>
         </View>
       ) : null}
+      {desktop && explored.coins.length > 0 ? (
+        <View style={styles.tableTop}>
+          <CoinTableHeader />
+        </View>
+      ) : null}
     </View>
   );
 
@@ -234,10 +270,10 @@ export default function MarketsExplorerScreen({ onCoinPress }: MarketsExplorerSc
       <FlatList
         data={explored.coins}
         keyExtractor={(coin) => coin.id}
-        renderItem={({ item }) => <CoinCard coin={item} onPress={onCoinPress} />}
-        ItemSeparatorComponent={Separator}
+        renderItem={({ item }) => (desktop ? <View style={styles.tableRow}><CoinTableRow coin={item} onPress={onCoinPress} /></View> : <CoinCard coin={item} onPress={onCoinPress} />)}
+        ItemSeparatorComponent={desktop ? undefined : Separator}
         keyboardShouldPersistTaps="handled"
-        contentContainerStyle={[styles.listContent, readable]}
+        contentContainerStyle={[styles.listContent, desktop ? styles.wide : readable]}
         refreshControl={
           <RefreshControl
             refreshing={source.isRefreshing}
@@ -272,16 +308,23 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderRadius: radius.pill,
     paddingHorizontal: spacing.lg,
-    backgroundColor: colors.surface,
+    backgroundColor: colors.surfaceElevated,
   },
+  hero: { marginBottom: spacing.lg },
+  heroNumber: { fontSize: 48, lineHeight: 54, fontWeight: '700', letterSpacing: -1.6 },
+  heroPills: { flexDirection: 'row', gap: spacing.sm, flexWrap: 'wrap', marginTop: spacing.sm },
   banner: {
     marginHorizontal: sizes.screenPadding,
     marginTop: spacing.md,
     padding: spacing.md,
-    borderRadius: radius.md,
+    borderRadius: radius.lg,
     backgroundColor: colors.warningMuted,
   },
   summary: { marginHorizontal: sizes.screenPadding, marginTop: spacing.md },
   summaryLine: { marginTop: spacing.xs },
   separator: { height: spacing.sm },
+  wide: { width: '100%', maxWidth: 1320, alignSelf: 'center', paddingHorizontal: spacing.lg },
+  summaryWide: { flexDirection: 'row', alignItems: 'baseline', gap: spacing.md, flexWrap: 'wrap' },
+  tableTop: { marginTop: spacing.lg, marginHorizontal: sizes.screenPadding, backgroundColor: colors.surface, borderTopLeftRadius: radius.lg, borderTopRightRadius: radius.lg, borderWidth: 1, borderBottomWidth: 0, borderColor: colors.hairlineStrong, overflow: 'hidden' },
+  tableRow: { marginHorizontal: sizes.screenPadding, backgroundColor: colors.surface, borderLeftWidth: 1, borderRightWidth: 1, borderColor: colors.hairlineStrong },
 });

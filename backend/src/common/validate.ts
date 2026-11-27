@@ -155,6 +155,17 @@ export class BodyReader {
     return raw;
   }
 
+  /** A nested JSON object, as a BodyReader of its own (strict: its unknown fields are reported by its finish()). */
+  optionalObject(name: string): BodyReader | undefined {
+    const raw = this.value(name);
+    if (raw === undefined) return undefined;
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+      this.problems.push(`${name} must be an object`);
+      return undefined;
+    }
+    return new BodyReader(raw as Record<string, unknown>);
+  }
+
   /** Throws 400 listing every problem (and unknown fields). Call after reading all fields. */
   finish(): void {
     const unknown = Object.keys(this.body).filter((key) => !this.known.has(key));

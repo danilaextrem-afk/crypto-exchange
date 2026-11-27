@@ -1,0 +1,157 @@
+/**
+ * Phase 12 — the rules of deposit and withdrawal processing, as pure state machines.
+ *
+ * SANDBOX ONLY. These rules are not connected to user balances, to the HTTP API or to any network:
+ * they exist so that the processing can be designed, reviewed and tested before any real integration
+ * is allowed (see docs/phase-12/WALLET-ARCHITECTURE.md). Each function takes the stored operation and
+ * what was observed, and returns the next operation plus the ledger effects it WOULD have.
+ *
+ * Properties the tests prove:
+ *  - a deposit is credited once, only after `finality` confirmations, and never before;
+ *  - a transfer dropped by a reorganization before finality is never credited; after a credit it is
+ *    flagged for manual review, not silently reversed;
+ *  - a withdrawal holds the funds first, pays once (idempotent by operation id), and releases the
+ *    hold if the broadcast fails or the request is rejected;
+ *  - amounts are exact decimals; limits are checked before anything is held.
+ */
+import { Decimal } from '../common/decimal.ts';
+import type { ChainAdapter, ChainTransfer } from './chain-adapter.ts';
+
+/** What the internal ledger would be asked to do. Never executed in this phase. */
+export type LedgerEffect =
+  | { readonly kind: 'CREDIT'; readonly asset: string; readonly amount: Decimal }
+  | { readonly kind: 'HOLD'; readonly asset: string; readonly amount: Decimal }
+  | { readonly kind: 'RELEASE'; readonly asset: string; readonly amount: Decimal }
+  | { readonly kind: 'SETTLE'; readonly asset: string; readonly amount: Decimal; readonly fee: Decimal };
+
+export type DepositStatus = 'DETECTED' | 'CONFIRMING' | 'CREDITED' | 'DROPPED' | 'REVIEW';
+
+export interface DepositOperation {
+  readonly operationId: string;
+  readonly txId: string;
+  readonly asset: string;
+  readonly amount: Decimal;
+  readonly status: DepositStatus;
+  readonly confirmations: number;
+}
+
+export interface Step<T> {
+  readonly operation: T;
+  readonly effects: readonly LedgerEffect[];
+  /** Why nothing happened or why a person must look. */
+  readonly note: string | null;
+}
+
+export interface DepositRules {
+  readonly minAmount: Decimal;
+}
+
+/** First sight of a transfer to a known deposit address. */
+export function detectDeposit(operationId: string, transfer: ChainTransfer, rules: DepositRules): Step<DepositOperation> | null {
+  if (!transfer.canonical || !transfer.amount.isPositive()) return null;
+  // Dust below the minimum is recorded nowhere: crediting it would cost more than it is worth.
+  if (transfer.amount.lt(rules.minAmount)) return null;
+  return { operation: { operationId, txId: transfer.txId, asset: transfer.asset, amount: transfer.amount, status: 'DETECTED', confirmations: 0 }, effects: [], note: null };
+}
+
+/** The chain was looked at again. */
+export function advanceDeposit(op: DepositOperation, transfer: ChainTransfer | null, chain: Pick<ChainAdapter, 'finality'>): Step<DepositOperation> {
+  const same = (note: string | null): Step<DepositOperation> => ({ operation: op, effects: [], note });
+  if (op.status === 'DROPPED' || op.status === 'REVIEW') return same(null);
+  const gone = transfer === null || !transfer.canonical;
+  if (op.status === 'CREDITED') {
+    // Finality was reached and the user already has the funds. A later disappearance is not undone by a robot.
+    return gone ? { operation: { ...op, status: 'REVIEW' }, effects: [], note: 'the transfer disappeared from the chain AFTER it was credited: manual review' } : same(null);
+  }
+  if (gone) return { operation: { ...op, status: 'DROPPED', confirmations: 0 }, effects: [], note: 'the transfer was dropped by the chain before finality: nothing was credited' };
+  // The chain must still describe the same transfer: an amount that changed is never credited.
+  if (!transfer.amount.eq(op.amount) || transfer.asset !== op.asset) return { operation: { ...op, status: 'REVIEW' }, effects: [], note: 'the transfer on the chain differs from the recorded one: manual review' };
+  if (transfer.confirmations < chain.finality) return { operation: { ...op, status: 'CONFIRMING', confirmations: transfer.confirmations }, effects: [], note: null };
+  return { operation: { ...op, status: 'CREDITED', confirmations: transfer.confirmations }, effects: [{ kind: 'CREDIT', asset: op.asset, amount: op.amount }], note: null };
+}
+
+export type WithdrawalStatus = 'REQUESTED' | 'HELD' | 'BROADCAST' | 'COMPLETED' | 'REJECTED' | 'FAILED';
+
+export interface WithdrawalOperation {
+  readonly operationId: string;
+  readonly asset: string;
+  readonly address: string;
+  /** What leaves the user's balance (the fee is inside it). */
+  readonly amount: Decimal;
+  readonly fee: Decimal;
+  readonly status: WithdrawalStatus;
+  readonly txId: string | null;
+}
+
+export interface WithdrawalRules {
+  readonly minAmount: Decimal;
+  readonly maxAmount: Decimal;
+  /** Left of the daily allowance for this user and asset. */
+  readonly dailyRemaining: Decimal;
+  readonly fee: Decimal;
+}
+
+export interface WithdrawalRequest {
+  readonly operationId: string;
+  readonly asset: string;
+  readonly address: string;
+  readonly amount: Decimal;
+  /** The user's free balance of the asset at this moment. */
+  readonly freeBalance: Decimal;
+}
+
+/** Validation and the hold, in one step: either the funds are held or nothing happened. */
+export function requestWithdrawal(request: WithdrawalRequest, rules: WithdrawalRules, chain: Pick<ChainAdapter, 'isValidAddress'>): Step<WithdrawalOperation> {
+  const base = { operationId: request.operationId, asset: request.asset, address: request.address, amount: request.amount, fee: rules.fee, txId: null };
+  const reject = (note: string): Step<WithdrawalOperation> => ({ operation: { ...base, status: 'REJECTED' }, effects: [], note });
+  if (!/^[A-Za-z0-9_-]{8,64}$/.test(request.operationId)) return reject('invalid operation id');
+  if (!chain.isValidAddress(request.address)) return reject('the address is not valid for this network');
+  if (!request.amount.isPositive()) return reject('the amount must be positive');
+  if (request.amount.lt(rules.minAmount)) return reject(`the amount is below the minimum ${rules.minAmount.toString()}`);
+  if (request.amount.gt(rules.maxAmount)) return reject(`the amount is above the limit ${rules.maxAmount.toString()}`);
+  if (request.amount.gt(rules.dailyRemaining)) return reject('the daily limit would be exceeded');
+  if (!request.amount.gt(rules.fee)) return reject('the amount does not cover the fee');
+  if (request.amount.gt(request.freeBalance)) return reject('not enough free funds');
+  return { operation: { ...base, status: 'HELD' }, effects: [{ kind: 'HOLD', asset: request.asset, amount: request.amount }], note: null };
+}
+
+/** Sends a held withdrawal. A failure releases the hold; a repeat never pays twice. */
+export function broadcastWithdrawal(op: WithdrawalOperation, chain: Pick<ChainAdapter, 'broadcast'>): Step<WithdrawalOperation> {
+  if (op.status !== 'HELD') return { operation: op, effects: [], note: op.status === 'BROADCAST' || op.status === 'COMPLETED' ? 'already sent' : 'not held' };
+  try {
+    const { txId } = chain.broadcast(op.operationId, op.asset, op.address, op.amount.sub(op.fee));
+    return { operation: { ...op, status: 'BROADCAST', txId }, effects: [], note: null };
+  } catch (error) {
+    return { operation: { ...op, status: 'FAILED' }, effects: [{ kind: 'RELEASE', asset: op.asset, amount: op.amount }], note: `broadcast failed: ${error instanceof Error ? error.message : 'unknown'}; the hold is released` };
+  }
+}
+
+/** The chain was looked at again for a sent withdrawal. */
+export function advanceWithdrawal(op: WithdrawalOperation, transfer: ChainTransfer | null, chain: Pick<ChainAdapter, 'finality'>): Step<WithdrawalOperation> {
+  if (op.status !== 'BROADCAST') return { operation: op, effects: [], note: null };
+  if (transfer === null || !transfer.canonical) return { operation: op, effects: [], note: 'not on the chain yet (or dropped): still held, a person decides about a re-send' };
+  if (transfer.confirmations < chain.finality) return { operation: op, effects: [], note: null };
+  return { operation: { ...op, status: 'COMPLETED' }, effects: [{ kind: 'SETTLE', asset: op.asset, amount: op.amount, fee: op.fee }], note: null };
+}
+
+/** Sum of what a list of effects does to free and held funds — used by the tests to prove conservation. */
+export function applyEffects(start: { free: Decimal; held: Decimal }, effects: readonly LedgerEffect[]): { free: Decimal; held: Decimal; paidOut: Decimal; fees: Decimal } {
+  let { free, held } = start;
+  let paidOut = Decimal.ZERO;
+  let fees = Decimal.ZERO;
+  for (const e of effects) {
+    if (e.kind === 'CREDIT') free = free.add(e.amount);
+    else if (e.kind === 'HOLD') {
+      free = free.sub(e.amount);
+      held = held.add(e.amount);
+    } else if (e.kind === 'RELEASE') {
+      free = free.add(e.amount);
+      held = held.sub(e.amount);
+    } else {
+      held = held.sub(e.amount);
+      paidOut = paidOut.add(e.amount.sub(e.fee));
+      fees = fees.add(e.fee);
+    }
+  }
+  return { free, held, paidOut, fees };
+}

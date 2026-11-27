@@ -1,0 +1,108 @@
+name: VeltriX — release gate (tests, types, audit, Docker, load smoke)
+
+# Runs on every push to a phase-10 branch and to veltrix-final-release and on pull requests into veltrix.
+# Nothing here deploys anything and no secret is used: tests use local imitations of the exchange.
+on:
+  push:
+    branches: ["phase-10-security-infrastructure**", veltrix-final-release]
+  pull_request:
+    branches: [veltrix]
+  workflow_dispatch:
+
+concurrency:
+  group: veltrix-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            mobile/package-lock.json
+      - run: |
+          npm ci --prefix backend
+          npm ci --prefix mobile   # the typecheck also checks the app's code against its real dependencies
+      - name: Typecheck
+        run: npm run typecheck --prefix backend
+      - name: Server tests (all; a failure blocks the release)
+        run: npm test --prefix backend
+      - name: App logic tests
+        run: npm run test:mobile --prefix backend
+      - name: Build
+        run: npm run build --prefix backend
+      - name: Load smoke test (local, DEMO only)
+        run: node --experimental-strip-types --disable-warning=ExperimentalWarning scripts/loadtest.ts --json ../load-result.json
+        working-directory: backend
+      - name: Load smoke gate (idempotency, integrity, no server errors)
+        run: |
+          node -e "
+          const r=require('./load-result.json');
+          const bad=[];
+          if(r.idempotency_rows_for_one_clientOrderId!==1)bad.push('idempotency');
+          if(!r.integrity_after_load.ok)bad.push('integrity');
+          for(const [k,v] of Object.entries(r)){ if(v&&v.statuses){ for(const s of Object.keys(v.statuses)){ if(s==='-1'||s.startsWith('5')) if(!k.includes('DOWN')) bad.push(k+':'+s);} } }
+          if(bad.length){console.error('FAILED',bad);process.exit(1)}
+          console.log('load smoke ok')"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: load-result
+          path: load-result.json
+          retention-days: 14
+          if-no-files-found: ignore
+
+  secrets-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Look for committed secrets (patterns of common key formats)
+        run: |
+          if git grep -nE '(gsk_[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|sk-[A-Za-z0-9]{32,}|AKIA[0-9A-Z]{16}|-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----)' -- . ':!*.md' ':!backend/tests' ':!backend/src/ai/redact.ts'; then
+            echo "Possible secret committed"; exit 1; fi
+          echo "no secret patterns found"
+
+  dependency-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - name: Production dependencies (the server has none; the app is audited too)
+        run: |
+          npm audit --prefix backend --omit=dev --audit-level=high
+          npm audit --prefix mobile --omit=dev --audit-level=high || echo "::warning::mobile has high advisories; see the report"
+
+  docker:
+    needs: backend
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the production image
+        run: docker build -t veltrix:ci .
+      - name: Start it the way production does and wait for /ready
+        run: |
+          docker run -d --name vx -p 8080:8080 -e NODE_ENV=production -e SERVER_SECRET=$(openssl rand -hex 32) -e TRUST_PROXY=true -e TRUST_PROXY_HOPS=1 --read-only --tmpfs /tmp -v vx-data:/data veltrix:ci
+          for i in $(seq 1 40); do curl -fsS http://127.0.0.1:8080/health && break; sleep 2; done
+          curl -fsS http://127.0.0.1:8080/health
+          code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/v1/ops/metrics); test "$code" = "404" || { echo "ops routes must not exist without a token ($code)"; exit 1; }
+          curl -sI http://127.0.0.1:8080/health | grep -i strict-transport-security
+      - name: Logs on failure
+        if: failure()
+        run: docker logs vx | tail -100
+      - name: Compose file is valid
+        run: SERVER_SECRET=x OPS_TOKEN=x OPS_READONLY_TOKEN=x VELTRIX_DOMAIN=example.com docker compose -f docker-compose.prod.yml config -q

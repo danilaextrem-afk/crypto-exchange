@@ -3,6 +3,10 @@ import type { JitterMode } from '../common/backoff.ts';
 import { Decimal } from '../common/decimal.ts';
 import { ConfigError } from '../common/errors.ts';
 import type { LogLevel } from '../common/logger.ts';
+import { readPasskeyConfig } from '../security/webauthn/passkey-config.ts';
+import type { PasskeyConfig } from '../security/webauthn/passkey-config.ts';
+import type { ComplianceConfig } from '../compliance/config.ts';
+import { normalizeCountry } from '../compliance/config.ts';
 
 export type Env = Readonly<Record<string, string | undefined>>;
 
@@ -82,6 +86,22 @@ export interface SpreadSettings {
   readonly maxRawSpreadPercent: Decimal;
 }
 
+/** FUTURES_MAX_LEVERAGE_BY_PAIR="BTCUSDT:20,ETHUSDT:10": per-pair maximum leverage (1–20, a configured pair only). */
+function futuresLeverageByPair(r: Reader, symbols: readonly string[]): Record<string, number> {
+  const text = r.str('FUTURES_MAX_LEVERAGE_BY_PAIR', '', /^([A-Z0-9]{4,20}:\d{1,2})?(,[A-Z0-9]{4,20}:\d{1,2})*$/);
+  const out: Record<string, number> = {};
+  for (const part of text === '' ? [] : text.split(',')) {
+    const [symbol = '', value = ''] = part.split(':');
+    const leverage = Number(value);
+    if (!symbols.includes(symbol) || !Number.isInteger(leverage) || leverage < 1 || leverage > 20) {
+      r.problems.push(`FUTURES_MAX_LEVERAGE_BY_PAIR entry "${part}" must be a configured pair with leverage 1–20`);
+      continue;
+    }
+    out[symbol] = leverage;
+  }
+  return out;
+}
+
 export interface DemoConfig {
   readonly feePercent: Decimal;
   readonly initialQuoteBalance: Decimal;
@@ -97,6 +117,12 @@ export interface DemoConfig {
   readonly limitPriceBandPercent: Decimal;
   /** Phase 5: how often open limit orders are checked against the live price, ms. */
   readonly limitCheckMs: number;
+  /** Futures simulator risk limits (virtual funds): open positions per account. */
+  readonly futuresMaxOpenPositions: number;
+  /** Futures simulator: total isolated margin may be at most this share (%) of the account's DEMO equity. */
+  readonly futuresMaxMarginSharePercent: Decimal;
+  /** Futures simulator: a lower maximum leverage for some pairs (symbol → leverage); other pairs use the global maximum. */
+  readonly futuresMaxLeverageByPair: Readonly<Record<string, number>>;
 }
 
 export interface ApiConfig {
@@ -107,6 +133,8 @@ export interface ApiConfig {
   readonly corsAllowedOrigins: readonly string[];
   /** Phase 6: folder with the website build (expo export -p web); empty = the server serves no site. */
   readonly webDistDir: string;
+  /** Phase 10: Strict-Transport-Security max-age in seconds; 0 = the header is not sent. */
+  readonly hstsMaxAgeSeconds: number;
 }
 
 export interface AuthConfig {
@@ -120,10 +148,28 @@ export interface AuthConfig {
   readonly webCookieSecure: boolean;
   /** Register/login attempts per IP. */
   readonly rateLimit: { readonly capacity: number; readonly perMinute: number };
+  /** Failed logins in a row for one e-mail FROM ONE ADDRESS before that pair is locked (Phase 10). */
   readonly maxLoginFailures: number;
   readonly lockoutMs: number;
   /** New accounts per IP address in 24 h (sliding). Generous: mobile carriers share addresses. */
   readonly registrationsPerIpPerDay: number;
+  /**
+   * Phase 10. Hard limit on a session's age: a sliding session never lives longer than this, even if
+   * it is used every day. Optional so that older code and tests keep working; default 90 days.
+   */
+  readonly sessionMaxAgeMs?: number;
+  /**
+   * Phase 10. Failed logins for one e-mail from ANY addresses before the e-mail is locked for everybody.
+   * Much higher than `maxLoginFailures`, so one attacker can not lock somebody else's account.
+   * Default 10 x maxLoginFailures.
+   */
+  readonly maxLoginFailuresPerEmail?: number;
+  /**
+   * Phase 10. Secret kept OUTSIDE the database (SERVER_SECRET). It keys the hashes of IP addresses and
+   * e-mail codes. Without it a key stored in the database itself is used, and a copy of the database
+   * then contains everything needed to undo those hashes.
+   */
+  readonly serverSecret?: string | undefined;
 }
 
 export type EmailProviderName = 'none' | 'log' | 'outbox' | 'resend' | 'webhook';
@@ -146,9 +192,19 @@ export interface EmailConfig {
   readonly maxAttempts: number;
 }
 
-/** Operator access to monitoring (GET /v1/ops/ai). Without a token the endpoint does not exist. */
+/**
+ * Operator access to monitoring (/v1/ops/*). Without any token the endpoints do not exist.
+ * `token` may do everything (including the paid AI probe); `readOnlyToken` (Phase 10) may only read:
+ * dashboards and alerting get that one, so a leaked monitoring token can not spend money.
+ */
 export interface OpsConfig {
   readonly token: string | undefined;
+  /** Phase 12: how often the books are reconciled (0 — only on request) and how many users are checked in detail each time. */
+  /** Final release: these accounts get the admin role (when they exist / register). Lower-case e-mails. */
+  readonly adminEmails: readonly string[];
+  readonly reconcileIntervalMs: number;
+  readonly reconcileSampleUsers: number;
+  readonly readOnlyToken?: string | undefined;
 }
 
 export interface WsConfig {
@@ -235,12 +291,37 @@ export interface SupportConfig {
   readonly webhookUrl: string | undefined;
 }
 
+/** Phase 12: reference price sources next to the execution feed (see src/liquidity). */
+export type LiquidityVenueId = 'okx' | 'kraken' | 'coinbase';
+export interface LiquidityConfig {
+  /** Empty = the comparison is off. */
+  readonly sources: readonly LiquidityVenueId[];
+  readonly baseUrls: Readonly<Record<LiquidityVenueId, string>>;
+  readonly pollMs: number;
+  readonly timeoutMs: number;
+  /** A venue's price older than this is not used. */
+  readonly staleAfterMs: number;
+  readonly maxBackoffMs: number;
+  /** A larger difference between the execution price and the venues' median is reported. */
+  readonly maxDeviationPercent: Decimal;
+  /** How many live venues make a comparison (one alone could be the wrong one). */
+  readonly minSources: number;
+  /** off — no check; warn — report; block — also refuse new DEMO orders on that pair. */
+  readonly guard: 'off' | 'warn' | 'block';
+}
+
 export interface AppConfig {
   readonly nodeEnv: 'development' | 'test' | 'production';
   readonly host: string;
   readonly port: number;
   readonly logLevel: LogLevel;
   readonly trustProxy: boolean;
+  /**
+   * Phase 10 (TRUST_PROXY_HOPS). How many trusted proxies sit in front of the server. 0 = legacy: the
+   * LEFTMOST X-Forwarded-For entry is used, which a client can forge. N >= 1: the entry N places from
+   * the right (the one your own proxy wrote). Optional so that older code and tests keep working.
+   */
+  readonly trustProxyHops?: number;
   readonly databasePath: string;
   /** Phase 6: automatic verified database backups (intervalHours 0 = off). */
   readonly backup: { readonly intervalHours: number; readonly dir: string; readonly keep: number };
@@ -260,6 +341,70 @@ export interface AppConfig {
   readonly support: SupportConfig;
   readonly email: EmailConfig;
   readonly ops: OpsConfig;
+  readonly liquidity: LiquidityConfig;
+  /** Passkeys (WebAuthn): RP ID, allowed origins; optional so that older code and tests keep working. */
+  readonly passkeys?: PasskeyConfig;
+  /** Compliance layer (KYC/AML readiness); optional so that older code and tests keep working (then: everything live is denied). */
+  readonly compliance?: ComplianceConfig;
+  /** Phase 10: notices about outages and suspicious traffic (optional for older code and tests). */
+  readonly incidents?: IncidentConfig;
+  /** LIVE trading infrastructure (src/live-trading). Off by default; optional for older code and tests. */
+  readonly live?: LiveConfig;
+  readonly securityMonitor?: SecurityMonitorConfig;
+}
+
+/** Phase 10: where outage notices go. Without a webhook they are only logged. */
+export interface IncidentConfig {
+  readonly webhookUrl: string | undefined;
+  /** The same kind of notice is not repeated more often than this, ms. */
+  readonly cooldownMs: number;
+  /** Market data that stays not-live this long is an incident, ms. */
+  readonly marketDownAfterMs: number;
+  /** This many server errors (5xx) within one minute is an incident. */
+  readonly errorBurstPerMin: number;
+}
+
+/**
+ * LIVE trading (docs/live/LIVE-ARCHITECTURE.md). Everything defaults to CLOSED: LIVE_TRADING_ENABLED is
+ * only one of several gates (docs/live/RELEASE-GATES.md); no venue request is made while any is closed.
+ */
+export interface LiveConfig {
+  readonly enabled: boolean;
+  readonly venueEnv: 'mainnet' | 'testnet';
+  /** Loopback-only overrides for local contract tests (refused in production). */
+  readonly restUrlOverride: string | undefined;
+  readonly wsUrlOverride: string | undefined;
+  /** Signed-off release gates (JSON). Absent = every gate closed. */
+  readonly gatesFile: string | undefined;
+  /** Ed25519 public key (base64 of the SPKI DER) that must have signed the gates file. Absent = all gates closed. */
+  readonly gatesPublicKey: string | undefined;
+  /** Detached signature of the gates file (base64). Default: the gates file path + ".sig". */
+  readonly gatesSignatureFile: string | undefined;
+  /** Optional SHA-256 (hex) the gates file must match. */
+  readonly gatesFileSha256: string | undefined;
+  /** Symbols LIVE orders may use; empty = none. */
+  readonly allowedSymbols: readonly string[];
+  /** Derivatives (linear) need this AND the admin flag live_derivatives. */
+  readonly derivativesEnabled: boolean;
+  readonly maxOrderNotional: Decimal;
+  readonly maxDailyNotionalPerUser: Decimal;
+  readonly maxDailyNotionalGlobal: Decimal;
+  /** Market orders: notional is estimated at the reference price plus this buffer, %. */
+  readonly marketPriceBufferPercent: Decimal;
+  readonly recvWindowMs: number;
+  readonly reconcileIntervalMs: number;
+  /** An order still UNKNOWN (venue has no record of its orderLinkId) after this long is closed as REJECTED and flagged. */
+  readonly unknownGraceMs: number;
+  /** API Broker id for the documented Referer header; undefined = not sent. */
+  readonly brokerId: string | undefined;
+  readonly oauth: { readonly clientId: string | undefined; readonly clientSecret: string | undefined; readonly redirectUri: string | undefined };
+}
+
+/** Phase 10: thresholds of the suspicious-traffic monitor (per address, per minute). */
+export interface SecurityMonitorConfig {
+  readonly notFoundPerMin: number;
+  readonly unauthorizedPerMin: number;
+  readonly rateLimitedPerMin: number;
 }
 
 class Reader {
@@ -476,6 +621,9 @@ export function loadConfig(env: Env): AppConfig {
     maxOpenOrders: r.int('DEMO_MAX_OPEN_ORDERS', 50, 1, 500),
     limitPriceBandPercent: r.dec('DEMO_LIMIT_PRICE_BAND_PERCENT', '50', '0', '95', { exclusiveMin: true }),
     limitCheckMs: r.int('DEMO_LIMIT_CHECK_MS', 1_000, 100, 60_000),
+    futuresMaxOpenPositions: r.int('FUTURES_MAX_OPEN_POSITIONS', 20, 1, 100),
+    futuresMaxMarginSharePercent: r.dec('FUTURES_MAX_MARGIN_SHARE_PERCENT', '90', '0', '100', { exclusiveMin: true }),
+    futuresMaxLeverageByPair: futuresLeverageByPair(r, pairs.map((p) => p.symbol)),
   };
   if (demo.defaultMaxSlippagePercent.gt(demo.maxSlippagePercentLimit)) {
     r.problems.push('DEMO_DEFAULT_MAX_SLIPPAGE_PERCENT must not exceed DEMO_MAX_SLIPPAGE_PERCENT_LIMIT');
@@ -493,18 +641,29 @@ export function loadConfig(env: Env): AppConfig {
     orderRateLimit: { capacity: r.int('ORDER_RATE_LIMIT_BURST', 10, 1, 1_000), refillPerSec: r.int('ORDER_RATE_LIMIT_PER_SEC', 2, 1, 1_000) },
     corsAllowedOrigins,
     webDistDir: r.str('WEB_DIST_DIR', ''),
+    // 180 days in production (browsers ignore the header on plain http, so it is harmless behind a proxy).
+    hstsMaxAgeSeconds: r.int('HSTS_MAX_AGE_SECONDS', production ? 15_552_000 : 0, 0, 63_072_000),
   };
   const scryptCost = r.int('PASSWORD_SCRYPT_COST', 15, 10, 20);
   if (production && scryptCost < 15) r.problems.push('PASSWORD_SCRYPT_COST must be at least 15 when NODE_ENV=production');
   if (production && !r.bool('WEB_COOKIE_SECURE', true)) r.problems.push('WEB_COOKIE_SECURE=false is for http development only, not for NODE_ENV=production');
+  const sessionTtlMs = r.int('SESSION_TTL_DAYS', 30, 1, 365) * 86_400_000;
+  const sessionMaxAgeMs = r.int('SESSION_MAX_AGE_DAYS', 90, 1, 3_650) * 86_400_000;
+  if (sessionMaxAgeMs < sessionTtlMs) r.problems.push('SESSION_MAX_AGE_DAYS must not be smaller than SESSION_TTL_DAYS');
+  const maxLoginFailures = r.int('LOGIN_MAX_FAILURES', 5, 1, 100);
+  const serverSecret = r.optionalStr('SERVER_SECRET');
+  if (serverSecret !== undefined && !/^[^\s]{32,256}$/.test(serverSecret)) r.problems.push('SERVER_SECRET must be 32-256 characters without spaces (for example: openssl rand -base64 48)');
   const auth: AuthConfig = {
     scryptCost,
-    sessionTtlMs: r.int('SESSION_TTL_DAYS', 30, 1, 365) * 86_400_000,
+    sessionTtlMs,
+    sessionMaxAgeMs,
     webCookieSecure: r.bool('WEB_COOKIE_SECURE', true),
     rateLimit: { capacity: r.int('AUTH_RATE_LIMIT_BURST', 10, 1, 10_000), perMinute: r.int('AUTH_RATE_LIMIT_PER_MIN', 10, 1, 10_000) },
-    maxLoginFailures: r.int('LOGIN_MAX_FAILURES', 5, 1, 100),
+    maxLoginFailures,
+    maxLoginFailuresPerEmail: r.int('LOGIN_MAX_FAILURES_PER_EMAIL', maxLoginFailures * 10, 1, 10_000),
     lockoutMs: r.int('LOGIN_LOCKOUT_MS', 900_000, 1_000, 86_400_000),
     registrationsPerIpPerDay: r.int('REGISTRATIONS_PER_IP_PER_DAY', 20, 1, 100_000),
+    serverSecret,
   };
 
   // ---- WebSocket API
@@ -616,12 +775,38 @@ export function loadConfig(env: Env): AppConfig {
 
   const opsToken = r.optionalStr('OPS_TOKEN');
   if (opsToken !== undefined && !/^[A-Za-z0-9_-]{32,256}$/.test(opsToken)) r.problems.push('OPS_TOKEN must be 32-256 characters: letters, digits, "-" or "_"');
-  const ops: OpsConfig = { token: opsToken };
+  const opsReadOnlyToken = r.optionalStr('OPS_READONLY_TOKEN');
+  if (opsReadOnlyToken !== undefined && !/^[A-Za-z0-9_-]{32,256}$/.test(opsReadOnlyToken)) r.problems.push('OPS_READONLY_TOKEN must be 32-256 characters: letters, digits, "-" or "_"');
+  if (opsReadOnlyToken !== undefined && opsReadOnlyToken === opsToken) r.problems.push('OPS_READONLY_TOKEN must differ from OPS_TOKEN (otherwise it is not read-only)');
+  const ops: OpsConfig = { token: opsToken, readOnlyToken: opsReadOnlyToken, adminEmails: r.list('ADMIN_EMAILS', '').map((e) => e.trim().toLowerCase()).filter((e) => e !== ''), reconcileIntervalMs: r.int('RECONCILE_INTERVAL_MS', 600_000, 0, 86_400_000), reconcileSampleUsers: r.int('RECONCILE_SAMPLE_USERS', 200, 0, 100_000) };
 
   const port = r.int('PORT', 8080, 0, 65_535);
   const host = r.str('HOST', '127.0.0.1', /^[A-Za-z0-9.:-]{1,253}$/);
   const logLevel = r.oneOf('LOG_LEVEL', 'info', ['debug', 'info', 'warn', 'error', 'silent'] as const);
   const trustProxy = r.bool('TRUST_PROXY', false);
+  const trustProxyHops = r.int('TRUST_PROXY_HOPS', 0, 0, 10);
+  if (trustProxyHops > 0 && !trustProxy) r.problems.push('TRUST_PROXY_HOPS needs TRUST_PROXY=true');
+  const incidentWebhook = r.optionalStr('INCIDENT_WEBHOOK_URL');
+  if (incidentWebhook !== undefined) {
+    let parsed: URL | null = null;
+    try {
+      parsed = new URL(incidentWebhook);
+    } catch {
+      parsed = null;
+    }
+    if (parsed === null || parsed.protocol !== 'https:' || parsed.username !== '' || parsed.password !== '') r.problems.push('INCIDENT_WEBHOOK_URL must be an https URL without credentials in it');
+  }
+  const incidents: IncidentConfig = {
+    webhookUrl: incidentWebhook,
+    cooldownMs: r.int('INCIDENT_COOLDOWN_MIN', 30, 1, 1_440) * 60_000,
+    marketDownAfterMs: r.int('INCIDENT_MARKET_DOWN_SEC', 120, 10, 86_400) * 1_000,
+    errorBurstPerMin: r.int('INCIDENT_ERRORS_PER_MIN', 20, 1, 100_000),
+  };
+  const securityMonitor: SecurityMonitorConfig = {
+    notFoundPerMin: r.int('SUSPICIOUS_404_PER_MIN', 30, 5, 100_000),
+    unauthorizedPerMin: r.int('SUSPICIOUS_401_PER_MIN', 30, 5, 100_000),
+    rateLimitedPerMin: r.int('SUSPICIOUS_429_PER_MIN', 60, 5, 100_000),
+  };
   const databasePath = r.str('DATABASE_PATH', './data/veltrix.db', /^(:memory:|[^\0]{1,1024})$/);
   if (production && databasePath === ':memory:') r.problems.push('DATABASE_PATH=:memory: is not allowed when NODE_ENV=production');
 
@@ -642,8 +827,117 @@ export function loadConfig(env: Env): AppConfig {
     if (remoteBackup.key === undefined || remoteBackup.key.length < 32) r.problems.push('REMOTE_BACKUP_KEY must be a random secret of at least 32 characters (snapshots are encrypted with it; keep a copy, without it they can not be restored)');
     if (databasePath === ':memory:') r.problems.push('REMOTE_BACKUP needs a database file (DATABASE_PATH is :memory:)');
   }
+  // ---- Phase 12: reference price sources (public market data, GET only, no keys)
+  const venueIds = ['okx', 'kraken', 'coinbase'] as const;
+  const liquiditySources: LiquidityVenueId[] = [];
+  // In tests nothing goes to the real venues unless a test points the URLs at a local imitation.
+  for (const item of r.list('LIQUIDITY_SOURCES', nodeEnv === 'test' ? 'off' : 'okx,kraken,coinbase')) {
+    const id = item.toLowerCase();
+    if (id === 'off' || id === 'none') continue;
+    if ((venueIds as readonly string[]).includes(id)) {
+      if (!liquiditySources.includes(id as LiquidityVenueId)) liquiditySources.push(id as LiquidityVenueId);
+    } else r.problems.push(`LIQUIDITY_SOURCES: unknown source "${item}" (known: ${venueIds.join(', ')}; "off" disables the comparison)`);
+  }
+  const venueUrl = (value: string | undefined, fallback: string) => (value ?? fallback).replace(/\/+$/, '');
+  const liquidity: LiquidityConfig = {
+    sources: liquiditySources,
+    baseUrls: {
+      okx: venueUrl(r.url('OKX_REST_URL', 'https://www.okx.com', { httpsOnly: !allowInsecureUpstreams }), 'https://www.okx.com'),
+      kraken: venueUrl(r.url('KRAKEN_REST_URL', 'https://api.kraken.com', { httpsOnly: !allowInsecureUpstreams }), 'https://api.kraken.com'),
+      coinbase: venueUrl(r.url('COINBASE_REST_URL', 'https://api.exchange.coinbase.com', { httpsOnly: !allowInsecureUpstreams }), 'https://api.exchange.coinbase.com'),
+    },
+    pollMs: r.int('LIQUIDITY_POLL_MS', 5_000, 200, 600_000),
+    timeoutMs: r.int('LIQUIDITY_TIMEOUT_MS', 4_000, 100, 60_000),
+    staleAfterMs: r.int('LIQUIDITY_STALE_AFTER_MS', 20_000, 500, 3_600_000),
+    maxBackoffMs: r.int('LIQUIDITY_MAX_BACKOFF_MS', 60_000, 200, 3_600_000),
+    maxDeviationPercent: r.dec('LIQUIDITY_MAX_DEVIATION_PERCENT', '1', '0.01', '50'),
+    minSources: r.int('LIQUIDITY_MIN_SOURCES', 2, 1, 3),
+    guard: r.oneOf('LIQUIDITY_GUARD', 'warn', ['off', 'warn', 'block'] as const),
+  };
+  // Passkeys (WebAuthn): see src/security/webauthn/passkey-config.ts.
+  const passkeys = readPasskeyConfig(
+    { PASSKEYS: r.optionalStr('PASSKEYS'), PASSKEY_RP_ID: r.optionalStr('PASSKEY_RP_ID'), PASSKEY_RP_NAME: r.optionalStr('PASSKEY_RP_NAME'), PASSKEY_ORIGINS: r.optionalStr('PASSKEY_ORIGINS'), PASSKEY_USER_VERIFICATION: r.optionalStr('PASSKEY_USER_VERIFICATION') },
+    production,
+    r.problems,
+  );
+  // ---- LIVE trading (default: closed)
+  const liveRestOverride = r.optionalStr('LIVE_BYBIT_REST_URL');
+  const liveWsOverride = r.optionalStr('LIVE_BYBIT_WS_URL');
+  for (const [name, value] of [['LIVE_BYBIT_REST_URL', liveRestOverride], ['LIVE_BYBIT_WS_URL', liveWsOverride]] as const) {
+    if (value !== undefined && (production || !isLoopbackUrl(value))) r.problems.push(`${name} is for local tests only: a loopback URL outside production (the venue host is chosen by LIVE_VENUE_ENV)`);
+  }
+  const liveSymbols = r.list('LIVE_ALLOWED_SYMBOLS').map((s) => s.toUpperCase());
+  if (liveSymbols.some((s) => !/^[A-Z0-9]{4,20}$/.test(s))) r.problems.push('LIVE_ALLOWED_SYMBOLS must list symbols like BTCUSDT');
+  const gatesSha = r.optionalStr('LIVE_GATES_SHA256');
+  if (gatesSha !== undefined && !/^[a-f0-9]{64}$/.test(gatesSha)) r.problems.push('LIVE_GATES_SHA256 must be 64 lower-case hex characters');
+  const brokerId = r.optionalStr('LIVE_BYBIT_BROKER_ID');
+  if (brokerId !== undefined && !/^[A-Za-z0-9._-]{1,64}$/.test(brokerId)) r.problems.push('LIVE_BYBIT_BROKER_ID has an invalid format');
+  const live: LiveConfig = {
+    enabled: r.bool('LIVE_TRADING_ENABLED', false),
+    venueEnv: r.oneOf('LIVE_VENUE_ENV', 'testnet', ['mainnet', 'testnet'] as const),
+    restUrlOverride: liveRestOverride,
+    wsUrlOverride: liveWsOverride,
+    gatesFile: r.optionalStr('LIVE_GATES_FILE'),
+    gatesFileSha256: gatesSha,
+    gatesPublicKey: r.optionalStr('LIVE_GATES_PUBLIC_KEY'),
+    gatesSignatureFile: r.optionalStr('LIVE_GATES_SIGNATURE_FILE'),
+    allowedSymbols: liveSymbols,
+    derivativesEnabled: r.bool('LIVE_DERIVATIVES_ENABLED', false),
+    maxOrderNotional: r.dec('LIVE_MAX_ORDER_NOTIONAL', '100', '0', '10000000', { exclusiveMin: true }),
+    maxDailyNotionalPerUser: r.dec('LIVE_MAX_DAILY_NOTIONAL_PER_USER', '1000', '0', '100000000', { exclusiveMin: true }),
+    maxDailyNotionalGlobal: r.dec('LIVE_MAX_DAILY_NOTIONAL_GLOBAL', '10000', '0', '1000000000', { exclusiveMin: true }),
+    marketPriceBufferPercent: r.dec('LIVE_MARKET_PRICE_BUFFER_PERCENT', '2', '0', '50'),
+    recvWindowMs: r.int('LIVE_RECV_WINDOW_MS', 5_000, 1_000, 20_000),
+    reconcileIntervalMs: r.int('LIVE_RECONCILE_INTERVAL_MS', 60_000, 5_000, 3_600_000),
+    unknownGraceMs: r.int('LIVE_UNKNOWN_GRACE_MS', 120_000, 10_000, 86_400_000),
+    brokerId,
+    oauth: { clientId: r.optionalStr('LIVE_BROKER_OAUTH_CLIENT_ID'), clientSecret: r.optionalStr('LIVE_BROKER_OAUTH_CLIENT_SECRET'), redirectUri: r.url('LIVE_BROKER_OAUTH_REDIRECT_URI', undefined, { httpsOnly: true }) },
+  };
+  if (live.maxOrderNotional.gt(live.maxDailyNotionalPerUser)) r.problems.push('LIVE_MAX_ORDER_NOTIONAL must not exceed LIVE_MAX_DAILY_NOTIONAL_PER_USER');
+  if (live.maxDailyNotionalPerUser.gt(live.maxDailyNotionalGlobal)) r.problems.push('LIVE_MAX_DAILY_NOTIONAL_PER_USER must not exceed LIVE_MAX_DAILY_NOTIONAL_GLOBAL');
+  // Venue credentials are sealed with the server secret; it must live outside the database.
+  if (live.enabled && (production || live.venueEnv === 'mainnet') && serverSecret === undefined) r.problems.push('LIVE_TRADING_ENABLED=true needs SERVER_SECRET in production and with LIVE_VENUE_ENV=mainnet (venue keys are encrypted with it)');
+  // Compliance (KYC/AML readiness): every default is the restrictive one; see src/compliance/config.ts.
+  const countryList = (name: string, items: string[]): string[] => {
+    const out: string[] = [];
+    for (const item of items) {
+      const code = normalizeCountry(item);
+      if (code === null) r.problems.push(`${name} must be a comma-separated list of two-letter ISO country codes`);
+      else if (!out.includes(code)) out.push(code);
+    }
+    return out;
+  };
+  const complianceSecret = r.str('COMPLIANCE_KYC_WEBHOOK_SECRET', '');
+  if (complianceSecret !== '' && complianceSecret.length < 32) r.problems.push('COMPLIANCE_KYC_WEBHOOK_SECRET must be at least 32 characters');
+  const complianceLiveEnabled = r.bool('COMPLIANCE_LIVE_ENABLED', false);
+  if (complianceLiveEnabled && production) r.problems.push('COMPLIANCE_LIVE_ENABLED=true is not accepted by this build: no identity, screening or broker provider is integrated');
+  const compliance: ComplianceConfig = {
+    liveEnabled: complianceLiveEnabled,
+    allowedCountries: countryList('COMPLIANCE_ALLOWED_COUNTRIES', r.list('COMPLIANCE_ALLOWED_COUNTRIES')),
+    deniedCountries: countryList('COMPLIANCE_DENIED_COUNTRIES', r.list('COMPLIANCE_DENIED_COUNTRIES')),
+    kycProvider: r.oneOf('COMPLIANCE_KYC_PROVIDER', 'none', ['none'] as const),
+    screeningProvider: r.oneOf('COMPLIANCE_SCREENING_PROVIDER', 'none', ['none'] as const),
+    geoIpProvider: r.oneOf('COMPLIANCE_GEOIP_PROVIDER', 'none', ['none'] as const),
+    kycWebhookSecret: complianceSecret,
+    webhookToleranceMs: r.int('COMPLIANCE_WEBHOOK_TOLERANCE_SECONDS', 300, 30, 3_600) * 1000,
+    kycValidityMs: r.int('COMPLIANCE_KYC_VALIDITY_DAYS', 365, 1, 3_650) * 86_400_000,
+    screeningIntervalMs: r.int('COMPLIANCE_SCREENING_INTERVAL_HOURS', 24, 1, 8_760) * 3_600_000,
+    screeningMaxAgeMs: r.int('COMPLIANCE_SCREENING_MAX_AGE_HOURS', 72, 1, 8_760) * 3_600_000,
+    monitor: {
+      maxOrderNotional: r.dec('COMPLIANCE_MAX_ORDER_NOTIONAL', '0', '0', '1000000000'),
+      maxDailyNotional: r.dec('COMPLIANCE_MAX_DAILY_NOTIONAL', '0', '0', '1000000000'),
+      maxOrdersPerHour: r.int('COMPLIANCE_MAX_ORDERS_PER_HOUR', 0, 0, 100_000),
+    },
+    retentionDays: {
+      kyc: r.int('COMPLIANCE_RETENTION_KYC_DAYS', 1825, 1, 36_500),
+      aml: r.int('COMPLIANCE_RETENTION_AML_DAYS', 1825, 1, 36_500),
+      consent: r.int('COMPLIANCE_RETENTION_CONSENT_DAYS', 1825, 1, 36_500),
+      monitoring: r.int('COMPLIANCE_RETENTION_MONITORING_DAYS', 365, 1, 36_500),
+    },
+  };
+  if (compliance.screeningMaxAgeMs < compliance.screeningIntervalMs) r.problems.push('COMPLIANCE_SCREENING_MAX_AGE_HOURS must not be shorter than COMPLIANCE_SCREENING_INTERVAL_HOURS');
   if (r.problems.length > 0) throw new ConfigError(r.problems);
-  return { nodeEnv, host, port, logLevel, trustProxy, databasePath, backup, remoteBackup, market, markets, spread, demo, api, auth, ws, coingecko, alerts, ai, support, email, ops };
+  return { nodeEnv, host, port, logLevel, trustProxy, trustProxyHops, databasePath, backup, remoteBackup, market, markets, spread, demo, api, auth, ws, coingecko, alerts, ai, support, email, ops, incidents, securityMonitor, liquidity, passkeys, compliance, live };
 }
 
 function toNumber(value: Decimal | undefined): number | null {
@@ -674,8 +968,16 @@ export function toSafeSummary(config: AppConfig): Record<string, unknown> {
     aiCostTracked: config.ai.priceInputPerMTok !== null && config.ai.priceOutputPerMTok !== null,
     aiDailyCostLimitUsd: config.ai.dailyCostLimitUsd,
     opsEndpoint: config.ops.token !== undefined,
+    liquiditySources: config.liquidity.sources.length > 0 ? `${config.liquidity.sources.join(', ')} (reference only, guard ${config.liquidity.guard})` : 'off',
+    opsReadOnlyEndpoint: config.ops.readOnlyToken !== undefined,
+    serverSecretConfigured: config.auth.serverSecret !== undefined,
+    hstsMaxAgeSeconds: config.api.hstsMaxAgeSeconds,
+    sessionMaxAgeDays: Math.round((config.auth.sessionMaxAgeMs ?? 0) / 86_400_000),
     trustProxy: config.trustProxy,
+    trustProxyHops: config.trustProxyHops ?? 0,
+    incidentWebhookConfigured: config.incidents?.webhookUrl !== undefined,
     corsAllowedOrigins: config.api.corsAllowedOrigins,
     wsAllowedOrigins: config.ws.allowedOrigins,
+    liveTradingEnv: config.live?.enabled === true ? `on (${config.live.venueEnv}; every other release gate still applies)` : 'off',
   };
 }

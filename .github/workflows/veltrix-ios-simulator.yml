@@ -1,0 +1,49 @@
+# iOS simulator build (unsigned .app for the iOS Simulator — NOT an .ipa for devices or the App Store).
+#
+# Manual only. macOS runners count 10× against the free GitHub Actions minutes of a private
+# repository: one run of ~25 minutes uses ~250 of the 2,000 free minutes a month. It is therefore
+# never started automatically. A signed .ipa additionally needs a paid Apple Developer account
+# (certificates and provisioning profiles) — see docs/MOBILE-BUILD.md.
+name: VeltriX — iOS simulator build (manual)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ios-simulator:
+    runs-on: macos-15
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: Generate the native iOS project
+        run: npx expo prebuild --platform ios --clean
+      - name: Check the Privacy Manifest and Info.plist
+        run: |
+          test -f ios/VeltriX/PrivacyInfo.xcprivacy
+          plutil -lint ios/VeltriX/PrivacyInfo.xcprivacy ios/VeltriX/Info.plist
+          /usr/libexec/PlistBuddy -c 'Print :NSFaceIDUsageDescription' ios/VeltriX/Info.plist
+      - name: Build for the iOS Simulator (no signing)
+        run: |
+          xcodebuild -workspace ios/VeltriX.xcworkspace -scheme VeltriX -configuration Release \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO | tail -40
+          ls build/Build/Products/Release-iphonesimulator/
+      - name: Package
+        run: cd build/Build/Products/Release-iphonesimulator && zip -qry "$GITHUB_WORKSPACE/VeltriX-ios-simulator.zip" VeltriX.app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VeltriX-ios-simulator
+          path: VeltriX-ios-simulator.zip
+          retention-days: 14

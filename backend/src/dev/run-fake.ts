@@ -14,6 +14,8 @@ import { loadConfig } from '../config/config.ts';
 import { FakeAiProvider } from './fake-ai-provider.ts';
 import { FakeBybitServer } from './fake-bybit-server.ts';
 import { FakeCoinGeckoServer } from './fake-coingecko-server.ts';
+import { FakeVenuesServer } from './fake-venues-server.ts';
+import { startFakeControl } from './fake-control.ts';
 
 const bybit = new FakeBybitServer({
   deltaIntervalMs: 200,
@@ -22,6 +24,9 @@ const bybit = new FakeBybitServer({
 const feedUrl = await bybit.start();
 const coingecko = new FakeCoinGeckoServer();
 const coingeckoUrl = await coingecko.start();
+// Phase 12: local imitations of the reference venues (OKX, Kraken, Coinbase), a little apart from each other.
+const venues = new FakeVenuesServer({ prices: { BTCUSDT: 60_000, ETHUSDT: 3_000, SOLUSDT: 150 } });
+const venuesUrl = await venues.start();
 
 const tickets = createServer((req, res) => {
   const chunks: Buffer[] = [];
@@ -46,6 +51,10 @@ const config = loadConfig({
   ALLOW_INSECURE_FEED: 'true',
   INSTRUMENTS_FETCH: 'false',
   COINGECKO_BASE_URL: coingeckoUrl,
+  OKX_REST_URL: venuesUrl,
+  KRAKEN_REST_URL: venuesUrl,
+  COINBASE_REST_URL: venuesUrl,
+  LIQUIDITY_POLL_MS: process.env.LIQUIDITY_POLL_MS ?? '2000',
   SUPPORT_WEBHOOK_URL: process.env.SUPPORT_WEBHOOK_URL ?? ticketsUrl,
 });
 // FAKE_AI=1: chat screens get answers from a local imitation (says so in every answer).
@@ -74,11 +83,16 @@ process.stdout.write(
   ].join('\n'),
 );
 
+// FAKE_CONTROL_PORT=<port>: test-only control channel (see fake-control.ts); refused in a production configuration.
+const control = await startFakeControl(process.env, bybit);
+
 const stop = async () => {
   await app.stop();
   await bybit.stop();
   await coingecko.stop();
+  await venues.stop();
   tickets.close();
+  control?.close();
   process.exit(0);
 };
 process.on('SIGINT', () => void stop());

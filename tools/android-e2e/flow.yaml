@@ -1,0 +1,206 @@
+# VeltriX on a real Android build (release APK + cleartext to the local test server), Android 14
+# emulator set to 390 dp wide. Every screen is visited and photographed; trading goes through the
+# VeltriX numpad. The server is the real VeltriX backend on local Bybit/CoinGecko imitations, with
+# the LOCAL AI imitation (FAKE_AI=1) — its answers say so.
+appId: com.veltrix.app
+---
+# The APK was just installed, so the app has no state yet. On the slow software-GPU emulator the first
+# launch sometimes leaves the home screen in front: launch again (up to 3 times) until the welcome shows.
+- retry:
+    maxRetries: 2
+    commands:
+      - launchApp:
+          stopApp: false
+      # A system «isn't responding» dialog of the slow emulator is not VeltriX: wait it out.
+      - tapOn:
+          text: "Wait"
+          optional: true
+      - extendedWaitUntil:
+          visible: "Создать аккаунт"
+          timeout: 90000
+- takeScreenshot: shots/01-welcome
+- tapOn: "Создать аккаунт"
+- tapOn: "Почта"
+- inputText: ${EMAIL}
+- tapOn: "Пароль"
+- inputText: "android-e2e-2026"
+- hideKeyboard
+- tapOn:
+    text: "Создать аккаунт"
+    index: 0
+- extendedWaitUntil:
+    visible: "Демо-счёт \\(USDT\\)"
+    timeout: 30000
+- extendedWaitUntil:
+    visible: "Популярные монеты"
+    timeout: 30000
+- takeScreenshot: shots/02-home
+
+# Market
+- tapOn: "Рынок"
+- extendedWaitUntil:
+    visible: "Bitcoin"
+    timeout: 30000
+- takeScreenshot: shots/03-market
+
+# Trade: market order typed on the VeltriX numpad
+- tapOn: "Торговля"
+# The phone terminal (Phase 8 v3) shows the order sheet first; LIVE is on the lime price sheet below.
+- extendedWaitUntil:
+    visible: "По рынку"
+    timeout: 30000
+- takeScreenshot: shots/04-trade
+- tapOn: "По рынку"
+# A vertical swipe that starts ON THE CHART scrolls the page: the chart takes a horizontal drag, a hold
+# and a pinch, not the whole touch (before, the page did not move when the finger began on the chart).
+- swipe:
+    start: "50%,45%"
+    end: "50%,20%"
+    duration: 500
+- waitForAnimationToEnd:
+    timeout: 5000
+- assertVisible: "Купить BTC"
+- takeScreenshot: shots/04a-scrolled-from-chart
+- tapOn: "Количество, BTC"
+- extendedWaitUntil:
+    visible: "Цифра 7"
+    timeout: 10000
+- tapOn: "Цифра 0"
+- waitForAnimationToEnd:
+    timeout: 5000
+- takeScreenshot: shots/04b-after-zero
+- retry:
+    maxRetries: 3
+    commands:
+      - tapOn:
+          id: "numpad-comma"
+- tapOn: "Цифра 0"
+- tapOn: "Цифра 1"
+- tapOn: "Цифра 5"
+- tapOn: "Стереть"
+- assertVisible: "0,01"
+- takeScreenshot: shots/05-numpad
+- tapOn: "Готово, скрыть клавиатуру"
+- tapOn: "Купить BTC"
+- extendedWaitUntil:
+    visible: "DEMO: купить 0,01 BTC\\?"
+    timeout: 10000
+- takeScreenshot: shots/06-confirm
+- tapOn: "КУПИТЬ|Купить"
+- extendedWaitUntil:
+    visible: "Исполнена"
+    timeout: 20000
+- takeScreenshot: shots/07-filled
+
+# Limit order: the price is typed on the numpad too. The result stays where the user leaves it: the page
+# scrolls back up to the form (the result card must not pull the page back to itself).
+- swipe:
+    start: "50%,40%"
+    end: "50%,85%"
+    duration: 600
+- waitForAnimationToEnd:
+    timeout: 5000
+- takeScreenshot: shots/07b-back-to-form
+- scrollUntilVisible:
+    element: "Лимит"
+    direction: UP
+    timeout: 120000
+    centerElement: true
+- tapOn: "Лимит"
+- tapOn: "Цена, USDT"
+- repeat:
+    times: 10
+    commands:
+      - tapOn: "Стереть"
+- tapOn: "Цифра 5"
+- tapOn: "Цифра 9"
+- tapOn: "Цифра 0"
+- tapOn: "Цифра 0"
+- tapOn: "Цифра 0"
+- assertVisible: "59000"
+- tapOn: "Готово, скрыть клавиатуру"
+- scrollUntilVisible:
+    element: "Количество, BTC"
+    direction: UP
+- tapOn: "Количество, BTC"
+- tapOn: "Цифра 0"
+- tapOn:
+    id: "numpad-comma"
+- tapOn: "Цифра 0"
+- tapOn: "Цифра 0"
+- tapOn: "Цифра 1"
+- tapOn: "Готово, скрыть клавиатуру"
+- tapOn: "Выставить: покупка BTC"
+- extendedWaitUntil:
+    visible: "Лимит 59.000 USDT.*"
+    timeout: 10000
+- tapOn: "КУПИТЬ|Купить"
+- extendedWaitUntil:
+    visible: "Заявка ждёт цену.*"
+    timeout: 20000
+- takeScreenshot: shots/08-limit-open
+- scrollUntilVisible:
+    element: "Отменить заявку: покупка.*"
+    direction: DOWN
+- tapOn: "Отменить заявку: покупка.*"
+- tapOn: "ОТМЕНИТЬ ЗАЯВКУ|Отменить заявку"
+- extendedWaitUntil:
+    visible: "Отменена.*"
+    timeout: 20000
+
+# Portfolio
+- tapOn: "Портфель"
+- extendedWaitUntil:
+    visible: "Стоимость демо-счёта.*"
+    timeout: 20000
+- takeScreenshot: shots/09-portfolio
+
+# Profile, history
+- tapOn: "Профиль"
+- extendedWaitUntil:
+    visible: "История операций"
+    timeout: 20000
+- takeScreenshot: shots/10-profile
+- tapOn: "История операций"
+- extendedWaitUntil:
+    visible: "Исполнена.*"
+    timeout: 20000
+- takeScreenshot: shots/11-history
+- back
+
+# AI Assistant (local imitation)
+- tapOn: "AI Assistant"
+- extendedWaitUntil:
+    visible: "Сообщение"
+    timeout: 20000
+- takeScreenshot: shots/12-assistant
+- tapOn: "Сообщение"
+- inputText: "Что такое спред?"
+- hideKeyboard
+- tapOn: "Отправить"
+- extendedWaitUntil:
+    visible: ".*локальной имитации.*"
+    timeout: 30000
+- takeScreenshot: shots/13-assistant-answer
+- back
+
+# AI Support
+- tapOn: "Поддержка"
+- extendedWaitUntil:
+    visible: "Справка"
+    timeout: 20000
+- takeScreenshot: shots/14-support
+- tapOn: "AI Support"
+- extendedWaitUntil:
+    visible: "Сообщение"
+    timeout: 20000
+- takeScreenshot: shots/15-support-chat
+- back
+
+# Session survives a restart of the app
+- stopApp
+- launchApp
+- extendedWaitUntil:
+    visible: "Демо-счёт \\(USDT\\)"
+    timeout: 60000
+- takeScreenshot: shots/16-after-restart

@@ -31,6 +31,8 @@ export interface MarketStreams {
 export interface WsApiServerOptions {
   readonly config: WsConfig;
   readonly trustProxy: boolean;
+  /** TRUST_PROXY_HOPS: which X-Forwarded-For entry (counted from the right) is the client; 0 = leftmost. */
+  readonly trustProxyHops?: number;
   readonly staleAfterMs: number;
   readonly markets: MarketStreams;
   readonly clock: Clock;
@@ -157,7 +159,7 @@ export class WsApiServer {
       rejectUpgrade(socket, 503, 'Service Unavailable');
       return;
     }
-    const ip = clientIp(req, trustProxy);
+    const ip = clientIp(req, trustProxy, this.options.trustProxyHops ?? 0);
     if ((this.perIp.get(ip) ?? 0) >= config.maxConnectionsPerIp) {
       rejectUpgrade(socket, 429, 'Too Many Requests');
       return;

@@ -329,4 +329,718 @@ ALTER TABLE demo_orders ADD COLUMN locked TEXT NOT NULL DEFAULT '0';
 CREATE INDEX demo_orders_open ON demo_orders(is_open, symbol) WHERE is_open = 1;
 `,
   },
+  {
+    version: 10,
+    name: 'phase 10: persistent login lockouts, indexes for housekeeping and audit counters',
+    sql: `
+-- Failed-login and failed-password-check counters survive a restart (before: in memory only).
+-- key_hash is a keyed hash: neither e-mail addresses nor IP addresses are stored here.
+CREATE TABLE auth_failures (
+  scope TEXT NOT NULL,
+  key_hash TEXT NOT NULL,
+  count INTEGER NOT NULL,
+  first_at INTEGER NOT NULL,
+  locked_until INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (scope, key_hash)
+);
+CREATE INDEX auth_failures_first ON auth_failures(first_at);
+-- Purging expired sessions of everybody (before: only the owner's expired sessions on their next login).
+CREATE INDEX sessions_expires ON sessions(expires_at);
+-- audit_log.count(event, since) and /v1/ops/audit?event=...
+CREATE INDEX audit_log_event ON audit_log(event, at);
+`,
+  },
+  {
+    // Version 10 belongs to Phase 10 (branch phase-10-security-infrastructure: persistent login
+    // lockouts). Phase 11 was first published as 10 too; it is 11 so that both phases merge.
+    // database.ts renumbers the row of a database created by that earlier Phase 11 build.
+    version: 11,
+    name: 'Phase 11: trading journal; percent price alerts',
+    sql: `
+CREATE TABLE trade_journal (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  order_id TEXT NOT NULL REFERENCES demo_orders(order_id) ON DELETE CASCADE,
+  note TEXT,
+  tags TEXT NOT NULL DEFAULT '[]',
+  entry_reason TEXT,
+  exit_reason TEXT,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, order_id)
+);
+-- «change by N %» alerts keep the percent and the price it was counted from (display only; the
+-- target_price is what the checker compares).
+ALTER TABLE price_alerts ADD COLUMN change_percent TEXT;
+ALTER TABLE price_alerts ADD COLUMN base_price TEXT;
+`,
+  },
+  {
+    version: 12,
+    name: 'Phase 11: open orders of one user without scanning everybody (placing an order, the open list)',
+    sql: `
+-- «How many open orders does this user have» and «the open orders of this user» used the index of ALL
+-- open orders (demo_orders_open), so placing an order became slower with every waiting order of other
+-- users (measured: 0.28 ms with 2 000 waiting orders, 1.6 ms with 10 000).
+CREATE INDEX demo_orders_user_open ON demo_orders(user_id, symbol) WHERE is_open = 1;
+`,
+  },
+  {
+    version: 13,
+    name: 'Phase 12: wake index of open orders (the matching round no longer reads every open order)',
+    sql: `
+-- The price level that wakes an open order and the side it is crossed from (see conditional.ts, wakeOf).
+-- wake_price is a double used only to pre-select candidates; the decision is made on exact decimals.
+ALTER TABLE demo_orders ADD COLUMN wake_dir TEXT;
+ALTER TABLE demo_orders ADD COLUMN wake_price REAL;
+UPDATE demo_orders SET
+  wake_dir = CASE
+    WHEN json_extract(payload, '$.stopPrice') IS NOT NULL AND json_extract(payload, '$.triggered') = 0 THEN COALESCE(json_extract(payload, '$.trigger'), 'UP')
+    WHEN side = 'BUY' THEN 'DOWN' ELSE 'UP' END,
+  wake_price = CAST(CASE
+    WHEN json_extract(payload, '$.stopPrice') IS NOT NULL AND json_extract(payload, '$.triggered') = 0 THEN json_extract(payload, '$.stopPrice')
+    ELSE json_extract(payload, '$.limitPrice') END AS REAL)
+WHERE is_open = 1;
+CREATE INDEX demo_orders_wake ON demo_orders(symbol, side, wake_dir, wake_price) WHERE is_open = 1;
+`,
+  },
+  {
+    version: 14,
+    name: 'Phase 12: system accounts — the other side of every DEMO posting (double entry), for reconciliation',
+    sql: `
+-- No user ids here: the system side survives an account reset or deletion.
+CREATE TABLE system_ledger (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  account TEXT NOT NULL CHECK (account IN ('ISSUANCE', 'RESERVED', 'MARKET', 'SPREAD', 'FEES')),
+  asset TEXT NOT NULL,
+  amount TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  order_id TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX system_ledger_account ON system_ledger(account, asset, seq);
+CREATE TABLE system_balances (
+  account TEXT NOT NULL,
+  asset TEXT NOT NULL,
+  amount TEXT NOT NULL,
+  PRIMARY KEY (account, asset)
+) WITHOUT ROWID;
+`,
+  },
+  {
+    version: 15,
+    name: 'Final release: two-factor sign-in (TOTP), recovery codes, sign-in challenges',
+    sql: `
+-- The TOTP seed is stored sealed (AES-256-GCM with a key derived from the server secret), never in clear.
+ALTER TABLE users ADD COLUMN totp_secret TEXT;
+ALTER TABLE users ADD COLUMN totp_pending TEXT;
+ALTER TABLE users ADD COLUMN totp_enabled_at INTEGER;
+-- The last accepted 30-second step: a code is accepted once (no replay within its validity).
+ALTER TABLE users ADD COLUMN totp_last_step INTEGER NOT NULL DEFAULT 0;
+-- One-time recovery codes: only keyed hashes are stored.
+CREATE TABLE mfa_recovery_codes (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  code_hash TEXT NOT NULL,
+  used_at INTEGER,
+  PRIMARY KEY (user_id, code_hash)
+) WITHOUT ROWID;
+-- After a correct password the second step is bound to a short-lived challenge (only its hash is stored).
+CREATE TABLE mfa_challenges (
+  challenge_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  client TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
+CREATE INDEX mfa_challenges_expires ON mfa_challenges(expires_at);
+`,
+  },
+  {
+    version: 16,
+    name: 'Final release: staff roles, reversible account suspension, feature flags, ticket progress and priority',
+    sql: `
+CREATE TABLE user_roles (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  role TEXT NOT NULL CHECK (role IN ('support', 'moderator', 'admin')),
+  granted_by TEXT NOT NULL,
+  granted_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, role)
+) WITHOUT ROWID;
+CREATE INDEX user_roles_role ON user_roles(role);
+-- Suspension is reversible: the account and its data stay, sign-in is refused.
+ALTER TABLE users ADD COLUMN suspended_at INTEGER;
+ALTER TABLE users ADD COLUMN suspended_reason TEXT;
+CREATE TABLE feature_flags (
+  key TEXT PRIMARY KEY,
+  enabled INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  updated_by TEXT
+) WITHOUT ROWID;
+-- Staff side of a ticket: how far it is, and how urgent (delivery to a helpdesk stays in status).
+ALTER TABLE support_tickets ADD COLUMN progress TEXT NOT NULL DEFAULT 'open' CHECK (progress IN ('open', 'in_progress', 'resolved'));
+ALTER TABLE support_tickets ADD COLUMN priority TEXT NOT NULL DEFAULT 'normal' CHECK (priority IN ('low', 'normal', 'high', 'urgent'));
+CREATE INDEX support_tickets_progress ON support_tickets(progress, priority);
+`,
+  },
+  {
+    version: 17,
+    name: 'Final release: good-till-date LIMIT orders (EXPIRED status)',
+    sql: `
+-- When an open LIMIT order expires (ms); NULL = good till cancelled, and always NULL once closed.
+ALTER TABLE demo_orders ADD COLUMN expire_at INTEGER;
+CREATE INDEX demo_orders_expire ON demo_orders(expire_at) WHERE is_open = 1 AND expire_at IS NOT NULL;
+`,
+  },
+  {
+    version: 18,
+    name: 'Futures simulator: virtual isolated-margin positions, idempotent open/close requests',
+    sql: `
+-- DEMO only: margin and PnL are virtual funds of the DEMO account, booked through demo_ledger / system_ledger.
+CREATE TABLE futures_positions (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  position_id TEXT NOT NULL UNIQUE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  symbol TEXT NOT NULL,
+  quote_asset TEXT NOT NULL,
+  side TEXT NOT NULL CHECK (side IN ('LONG', 'SHORT')),
+  leverage INTEGER NOT NULL CHECK (leverage BETWEEN 1 AND 20),
+  status TEXT NOT NULL CHECK (status IN ('OPEN', 'CLOSED', 'LIQUIDATED')),
+  quantity TEXT NOT NULL,
+  initial_quantity TEXT NOT NULL,
+  entry_price TEXT NOT NULL,
+  margin TEXT NOT NULL,
+  initial_margin TEXT NOT NULL,
+  liq_price TEXT NOT NULL,
+  -- The liquidation price as a number, only to find candidates fast; the decision is made on decimals.
+  liq_wake REAL NOT NULL,
+  realized_pnl TEXT NOT NULL DEFAULT '0',
+  fees TEXT NOT NULL DEFAULT '0',
+  close_price TEXT,
+  close_reason TEXT CHECK (close_reason IN ('USER', 'LIQUIDATION')),
+  opened_at INTEGER NOT NULL,
+  closed_at INTEGER,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX futures_positions_user_status ON futures_positions(user_id, status, seq);
+CREATE INDEX futures_positions_history ON futures_positions(user_id, seq) WHERE status != 'OPEN';
+CREATE INDEX futures_positions_wake ON futures_positions(symbol, side, liq_wake) WHERE status = 'OPEN';
+CREATE TABLE futures_requests (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  client_request_id TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  response TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, client_request_id)
+) WITHOUT ROWID;
+`,
+  },
+  {
+    version: 19,
+    name: 'Community: member profiles, posts, comments, reports, mute',
+    sql: `
+-- Public member profile; the public id (mbr_...) is not the account id, the e-mail is never stored here.
+-- name_key makes display names unique across look-alike spellings.
+CREATE TABLE community_profiles (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  id TEXT NOT NULL UNIQUE,
+  display_name TEXT NOT NULL,
+  name_key TEXT NOT NULL UNIQUE,
+  bio TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  muted_until INTEGER,
+  muted_reason TEXT
+) WITHOUT ROWID;
+-- Posts and comments are deleted softly (deleted_at) or hidden by a moderator (hidden_at); text_key finds repeated text.
+CREATE TABLE community_posts (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  author_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  body TEXT NOT NULL,
+  text_key TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  edited_at INTEGER,
+  deleted_at INTEGER,
+  hidden_at INTEGER,
+  hidden_by TEXT,
+  hidden_reason TEXT
+);
+CREATE INDEX community_posts_author ON community_posts(author_id, seq);
+CREATE INDEX community_posts_dup ON community_posts(author_id, text_key, created_at);
+CREATE TABLE community_comments (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  post_id TEXT NOT NULL REFERENCES community_posts(id) ON DELETE CASCADE,
+  author_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  body TEXT NOT NULL,
+  text_key TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  edited_at INTEGER,
+  deleted_at INTEGER,
+  hidden_at INTEGER,
+  hidden_by TEXT,
+  hidden_reason TEXT
+);
+CREATE INDEX community_comments_post ON community_comments(post_id, seq);
+CREATE INDEX community_comments_author ON community_comments(author_id, seq);
+CREATE INDEX community_comments_dup ON community_comments(author_id, text_key, created_at);
+-- One report per user per target.
+CREATE TABLE community_reports (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  reporter_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  target_type TEXT NOT NULL CHECK (target_type IN ('post', 'comment', 'profile')),
+  target_id TEXT NOT NULL,
+  reason TEXT NOT NULL CHECK (reason IN ('spam', 'profit_promises', 'signals_selling', 'solicitation', 'abuse', 'other')),
+  details TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'resolved')),
+  resolved_by TEXT,
+  resolved_at INTEGER,
+  resolution TEXT,
+  UNIQUE (reporter_id, target_type, target_id)
+);
+CREATE INDEX community_reports_queue ON community_reports(status, seq);
+CREATE INDEX community_reports_target ON community_reports(target_type, target_id, status);
+`,
+  },
+  {
+    // 18 futures, 19 community; 20–21 are reserved by parallel work; passkeys take 22 (gaps are allowed: versions only need to be unique and in order).
+    version: 22,
+    name: 'Passkeys (WebAuthn): credentials, per-user handles, single-use ceremony challenges',
+    sql: `
+-- A random handle per account is what the authenticator stores as user.id (never the e-mail or the account id).
+CREATE TABLE webauthn_user_handles (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  handle TEXT NOT NULL UNIQUE
+) WITHOUT ROWID;
+CREATE TABLE webauthn_credentials (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  -- base64url of the credential id; unique over all accounts (one credential can never be registered twice).
+  credential_id TEXT NOT NULL UNIQUE,
+  -- SubjectPublicKeyInfo DER, base64url; alg is the COSE algorithm (-7 ES256, -257 RS256).
+  public_key TEXT NOT NULL,
+  alg INTEGER NOT NULL,
+  sign_count INTEGER NOT NULL DEFAULT 0,
+  transports TEXT NOT NULL DEFAULT '[]',
+  name TEXT NOT NULL,
+  attestation_format TEXT NOT NULL,
+  aaguid TEXT NOT NULL,
+  backup_eligible INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  last_used_at INTEGER,
+  -- Set when the signature counter went backwards (possible clone): the credential is no longer accepted.
+  counter_regressed_at INTEGER
+);
+CREATE INDEX webauthn_credentials_user ON webauthn_credentials(user_id, created_at);
+-- Only the keyed hash of a challenge is stored; a row is deleted when it is used (single use).
+CREATE TABLE webauthn_challenges (
+  challenge_hash TEXT PRIMARY KEY,
+  ceremony TEXT NOT NULL CHECK (ceremony IN ('register', 'login', 'mfa')),
+  user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+  session_id TEXT,
+  bound_to TEXT,
+  expires_at INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX webauthn_challenges_expires ON webauthn_challenges(expires_at);
+`,
+  },
+  {
+    version: 23,
+    name: 'Database check: index for the foreign key demo_trades.order_id (account reset and deletion no longer scan every trade)',
+    sql: `
+-- demo_trades.order_id REFERENCES demo_orders(order_id) ON DELETE CASCADE had no index on the child column, so
+-- deleting one order (account reset, account deletion) scanned the whole demo_trades table: measured in
+-- docs/final/db-check-result.json (db-check.ts). Versions 18-22 belong to parallel branches.
+CREATE INDEX IF NOT EXISTS demo_trades_order ON demo_trades(order_id);
+`,
+  },
+  {
+    // 23 is taken by parallel work; 24 adds futures stop loss / take profit.
+    version: 24,
+    name: 'Futures: stop loss / take profit per position, close reasons STOP_LOSS / TAKE_PROFIT',
+    sql: `
+-- close_reason has a CHECK that cannot be altered in place, so the table is rebuilt (migration 18 stays untouched).
+-- Nothing references futures_positions; rows keep their seq, so history cursors stay valid.
+DROP INDEX futures_positions_user_status;
+DROP INDEX futures_positions_history;
+DROP INDEX futures_positions_wake;
+ALTER TABLE futures_positions RENAME TO futures_positions_old;
+CREATE TABLE futures_positions (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  position_id TEXT NOT NULL UNIQUE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  symbol TEXT NOT NULL,
+  quote_asset TEXT NOT NULL,
+  side TEXT NOT NULL CHECK (side IN ('LONG', 'SHORT')),
+  leverage INTEGER NOT NULL CHECK (leverage BETWEEN 1 AND 20),
+  status TEXT NOT NULL CHECK (status IN ('OPEN', 'CLOSED', 'LIQUIDATED')),
+  quantity TEXT NOT NULL,
+  initial_quantity TEXT NOT NULL,
+  entry_price TEXT NOT NULL,
+  margin TEXT NOT NULL,
+  initial_margin TEXT NOT NULL,
+  liq_price TEXT NOT NULL,
+  liq_wake REAL NOT NULL,
+  realized_pnl TEXT NOT NULL DEFAULT '0',
+  fees TEXT NOT NULL DEFAULT '0',
+  close_price TEXT,
+  close_reason TEXT CHECK (close_reason IN ('USER', 'LIQUIDATION', 'STOP_LOSS', 'TAKE_PROFIT')),
+  opened_at INTEGER NOT NULL,
+  closed_at INTEGER,
+  updated_at INTEGER NOT NULL,
+  -- Optional protective prices (decimal strings); NULL = not set. Checked with the liquidation price on every tick.
+  stop_loss TEXT,
+  take_profit TEXT,
+  -- The same values as REAL: the wake-up index of the price checker (the decision itself is exact decimal).
+  stop_wake REAL,
+  take_wake REAL
+);
+INSERT INTO futures_positions (seq, position_id, user_id, symbol, quote_asset, side, leverage, status, quantity, initial_quantity, entry_price, margin, initial_margin,
+    liq_price, liq_wake, realized_pnl, fees, close_price, close_reason, opened_at, closed_at, updated_at)
+  SELECT seq, position_id, user_id, symbol, quote_asset, side, leverage, status, quantity, initial_quantity, entry_price, margin, initial_margin,
+    liq_price, liq_wake, realized_pnl, fees, close_price, close_reason, opened_at, closed_at, updated_at FROM futures_positions_old;
+DROP TABLE futures_positions_old;
+CREATE INDEX futures_positions_user_status ON futures_positions(user_id, status, seq);
+CREATE INDEX futures_positions_history ON futures_positions(user_id, seq) WHERE status != 'OPEN';
+CREATE INDEX futures_positions_wake ON futures_positions(symbol, side, liq_wake) WHERE status = 'OPEN';
+CREATE INDEX futures_positions_stop ON futures_positions(symbol, side, stop_wake) WHERE status = 'OPEN' AND stop_wake IS NOT NULL;
+CREATE INDEX futures_positions_take ON futures_positions(symbol, side, take_wake) WHERE status = 'OPEN' AND take_wake IS NOT NULL;
+`,
+  },
+  {
+    // 18 futures, 19 community; 22 passkeys; 25 community reactions (18, 19, 22, 23, 24 belong to other work).
+    version: 25,
+    name: 'Community: reactions on posts and comments',
+    sql: `
+-- One row per (user, target, kind): the primary key makes toggling idempotent and one-reaction-per-kind structural.
+-- target_id is a post or comment id (polymorphic, so no foreign key); triggers below remove the rows with their target.
+CREATE TABLE community_reactions (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  target_type TEXT NOT NULL CHECK (target_type IN ('post', 'comment')),
+  target_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('like', 'useful', 'question')),
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, target_type, target_id, kind)
+) WITHOUT ROWID;
+-- Count queries: all reactions of one target, grouped by kind.
+CREATE INDEX community_reactions_target ON community_reactions(target_type, target_id, kind);
+CREATE TRIGGER community_reactions_post_gone AFTER DELETE ON community_posts
+BEGIN DELETE FROM community_reactions WHERE target_type = 'post' AND target_id = OLD.id; END;
+CREATE TRIGGER community_reactions_comment_gone AFTER DELETE ON community_comments
+BEGIN DELETE FROM community_reactions WHERE target_type = 'comment' AND target_id = OLD.id; END;
+`,
+  },
+  {
+    // 26 is reserved for the LIVE trading infrastructure (18, 19, 22-25 and 27 belong to other work).
+    version: 26,
+    name: 'LIVE trading: venue links (sealed credentials), orders, append-only order events, executions, venue-reported balances/positions, reconciliation issues',
+    sql: `
+-- Everything LIVE lives in live_* tables; nothing here is ever written by the DEMO engine and the DEMO
+-- tables are never written by LIVE code (tests/live-guard.test.ts). VeltriX holds NO client funds:
+-- balances and positions below are copies of what the venue reported, with the time it was read.
+CREATE TABLE live_venue_links (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  venue TEXT NOT NULL CHECK (venue IN ('bybit')),
+  venue_env TEXT NOT NULL CHECK (venue_env IN ('mainnet', 'testnet')),
+  method TEXT NOT NULL CHECK (method IN ('api_key', 'broker_oauth')),
+  -- Last 4 characters of the API key, for the user to recognise it. Never the key or the secret.
+  key_hint TEXT NOT NULL,
+  -- AES-256-GCM (ServerSecrets.seal), purpose bound to the link id. NULL after unlink (wiped).
+  sealed_credentials TEXT,
+  permissions TEXT NOT NULL,
+  can_trade INTEGER NOT NULL CHECK (can_trade IN (0, 1)),
+  status TEXT NOT NULL CHECK (status IN ('ACTIVE', 'UNLINKED')),
+  created_at INTEGER NOT NULL,
+  validated_at INTEGER NOT NULL,
+  unlinked_at INTEGER,
+  CHECK ((status = 'ACTIVE') = (sealed_credentials IS NOT NULL))
+);
+CREATE UNIQUE INDEX live_venue_links_one_active ON live_venue_links(user_id, venue) WHERE status = 'ACTIVE';
+
+-- Retained trading records: no foreign key to users (the retention period is a Legal-gate decision).
+CREATE TABLE live_orders (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  link_id TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL,
+  request_hash TEXT NOT NULL,
+  -- Generated server-side, persisted BEFORE the order is sent; the venue's client order id.
+  order_link_id TEXT NOT NULL UNIQUE,
+  venue_order_id TEXT,
+  category TEXT NOT NULL CHECK (category IN ('spot', 'linear')),
+  symbol TEXT NOT NULL,
+  side TEXT NOT NULL CHECK (side IN ('BUY', 'SELL')),
+  order_type TEXT NOT NULL CHECK (order_type IN ('MARKET', 'LIMIT')),
+  qty TEXT NOT NULL,
+  price TEXT,
+  time_in_force TEXT NOT NULL,
+  notional_estimate TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('CREATED', 'SENT', 'ACKED', 'REJECTED', 'UNKNOWN', 'PARTIALLY_FILLED', 'FILLED', 'CANCELLED')),
+  venue_status TEXT,
+  cum_exec_qty TEXT NOT NULL DEFAULT '0',
+  cum_exec_value TEXT NOT NULL DEFAULT '0',
+  avg_price TEXT,
+  reject_code TEXT,
+  reject_reason TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  sent_at INTEGER,
+  venue_updated_at INTEGER,
+  UNIQUE (user_id, idempotency_key)
+);
+CREATE INDEX live_orders_user ON live_orders(user_id, created_at);
+CREATE INDEX live_orders_pending ON live_orders(state) WHERE state IN ('CREATED', 'SENT', 'UNKNOWN', 'ACKED', 'PARTIALLY_FILLED');
+
+-- Append-only audit trail of every state transition (and every amend/cancel request).
+CREATE TABLE live_order_events (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  order_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  from_state TEXT,
+  to_state TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  source TEXT NOT NULL CHECK (source IN ('api', 'venue_rest', 'venue_ws', 'recovery', 'reconciliation')),
+  details TEXT NOT NULL DEFAULT '{}',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX live_order_events_order ON live_order_events(order_id, seq);
+CREATE TRIGGER live_order_events_no_update BEFORE UPDATE ON live_order_events BEGIN SELECT RAISE(ABORT, 'live_order_events is append-only'); END;
+CREATE TRIGGER live_order_events_no_delete BEFORE DELETE ON live_order_events BEGIN SELECT RAISE(ABORT, 'live_order_events is append-only'); END;
+
+-- Fills as the venue reported them; one row per venue execution id (duplicates from REST and WS are ignored).
+CREATE TABLE live_executions (
+  venue TEXT NOT NULL,
+  exec_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  order_id TEXT,
+  order_link_id TEXT NOT NULL,
+  venue_order_id TEXT NOT NULL,
+  category TEXT NOT NULL,
+  symbol TEXT NOT NULL,
+  side TEXT NOT NULL,
+  exec_price TEXT NOT NULL,
+  exec_qty TEXT NOT NULL,
+  exec_value TEXT NOT NULL,
+  exec_fee TEXT NOT NULL,
+  fee_currency TEXT,
+  exec_type TEXT NOT NULL,
+  exec_time INTEGER NOT NULL,
+  is_maker INTEGER NOT NULL,
+  source TEXT NOT NULL CHECK (source IN ('venue_rest', 'venue_ws')),
+  recorded_at INTEGER NOT NULL,
+  PRIMARY KEY (venue, exec_id)
+) WITHOUT ROWID;
+CREATE INDEX live_executions_order ON live_executions(order_id);
+CREATE INDEX live_executions_user ON live_executions(user_id, exec_time);
+CREATE TRIGGER live_executions_no_update BEFORE UPDATE ON live_executions BEGIN SELECT RAISE(ABORT, 'live_executions is append-only'); END;
+CREATE TRIGGER live_executions_no_delete BEFORE DELETE ON live_executions BEGIN SELECT RAISE(ABORT, 'live_executions is append-only'); END;
+
+-- Venue-reported copies. Replaced on every read; never edited by VeltriX.
+CREATE TABLE live_balance_snapshots (
+  link_id TEXT NOT NULL REFERENCES live_venue_links(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL,
+  coin TEXT NOT NULL,
+  wallet_balance TEXT NOT NULL,
+  locked TEXT NOT NULL,
+  equity TEXT NOT NULL,
+  usd_value TEXT,
+  venue_reported_at INTEGER NOT NULL,
+  fetched_at INTEGER NOT NULL,
+  PRIMARY KEY (link_id, coin)
+) WITHOUT ROWID;
+CREATE TABLE live_position_snapshots (
+  link_id TEXT NOT NULL REFERENCES live_venue_links(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL,
+  category TEXT NOT NULL,
+  symbol TEXT NOT NULL,
+  position_idx INTEGER NOT NULL,
+  side TEXT NOT NULL,
+  size TEXT NOT NULL,
+  avg_price TEXT NOT NULL,
+  mark_price TEXT NOT NULL,
+  unrealised_pnl TEXT NOT NULL,
+  venue_updated_at INTEGER NOT NULL,
+  fetched_at INTEGER NOT NULL,
+  PRIMARY KEY (link_id, category, symbol, position_idx)
+) WITHOUT ROWID;
+
+CREATE TABLE live_stream_state (
+  link_id TEXT PRIMARY KEY REFERENCES live_venue_links(id) ON DELETE CASCADE,
+  last_exec_time INTEGER,
+  last_resync_at INTEGER,
+  resyncs INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
+
+-- Differences between the local records and the venue. Flagged for a human; never silently "fixed".
+CREATE TABLE live_reconciliation_issues (
+  id TEXT PRIMARY KEY,
+  user_id TEXT,
+  order_id TEXT,
+  kind TEXT NOT NULL,
+  local_value TEXT,
+  venue_value TEXT,
+  details TEXT NOT NULL DEFAULT '{}',
+  detected_at INTEGER NOT NULL,
+  resolved_at INTEGER,
+  resolved_by TEXT,
+  resolution TEXT
+);
+CREATE INDEX live_reconciliation_open ON live_reconciliation_issues(resolved_at, detected_at);
+
+-- LIVE needs to know whether THIS session was authenticated with a second factor (not only whether one
+-- is enrolled): 'totp' or 'passkey', NULL for password-only sessions (and every session older than this).
+ALTER TABLE sessions ADD COLUMN second_factor TEXT CHECK (second_factor IS NULL OR second_factor IN ('totp', 'passkey'));
+
+-- Broker OAuth: single-use state values (hash only).
+CREATE TABLE live_oauth_states (
+  state_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at INTEGER NOT NULL
+) WITHOUT ROWID;
+`,
+  },
+  {
+    // 18 futures, 19 community, 22 passkeys; 23-26 belong to parallel work; compliance takes 27.
+    version: 27,
+    name: 'Compliance (KYC/AML readiness): identity status, screening, cases, consents, decisions, monitoring',
+    sql: `
+-- Compliance records deliberately have NO foreign key to users: when an account is deleted they are kept
+-- until their retention period ends (COMPLIANCE_RETENTION_*_DAYS, placeholders until legal sets them).
+-- They hold pseudonymous ids, statuses, levels, ISO country codes, reason CODES and timestamps ONLY:
+-- no document images, no ID numbers, no names, no dates of birth, no addresses, no free text.
+CREATE TABLE compliance_kyc (
+  user_id TEXT PRIMARY KEY,
+  provider TEXT NOT NULL,
+  provider_ref TEXT NOT NULL UNIQUE,
+  status TEXT NOT NULL CHECK (status IN ('PENDING', 'APPROVED', 'REJECTED', 'EXPIRED')),
+  requested_level TEXT NOT NULL CHECK (requested_level IN ('L1', 'L2')),
+  level TEXT CHECK (level IN ('L1', 'L2')),
+  country TEXT CHECK (country IS NULL OR length(country) = 2),
+  age_verified INTEGER NOT NULL DEFAULT 0 CHECK (age_verified IN (0, 1)),
+  reason_codes TEXT NOT NULL DEFAULT '[]',
+  started_at INTEGER NOT NULL,
+  decided_at INTEGER,
+  expires_at INTEGER,
+  last_event_at INTEGER,
+  updated_at INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX compliance_kyc_expiry ON compliance_kyc(expires_at) WHERE status = 'APPROVED';
+CREATE TABLE compliance_screening (
+  user_id TEXT PRIMARY KEY,
+  status TEXT NOT NULL CHECK (status IN ('CLEAR', 'POTENTIAL_MATCH', 'MATCH')),
+  screened_at INTEGER NOT NULL,
+  provider TEXT NOT NULL,
+  reference TEXT,
+  lists_version TEXT,
+  reason_codes TEXT NOT NULL DEFAULT '[]'
+) WITHOUT ROWID;
+CREATE TABLE compliance_cases (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  user_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('SANCTIONS_REVIEW', 'MONITORING_ALERT', 'MANUAL_REVIEW')),
+  status TEXT NOT NULL CHECK (status IN ('OPEN', 'CLEARED', 'CONFIRMED')),
+  reason_codes TEXT NOT NULL DEFAULT '[]',
+  opened_at INTEGER NOT NULL,
+  opened_by TEXT NOT NULL,
+  decided_at INTEGER,
+  decided_by TEXT,
+  decision_reason_code TEXT
+);
+CREATE INDEX compliance_cases_queue ON compliance_cases(status, seq);
+CREATE INDEX compliance_cases_user ON compliance_cases(user_id, status);
+CREATE UNIQUE INDEX compliance_cases_one_open ON compliance_cases(user_id, kind) WHERE status = 'OPEN';
+-- Append-only log of every compliance decision (the audit trail is purged sooner).
+CREATE TABLE compliance_decisions (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  outcome TEXT NOT NULL,
+  actor TEXT NOT NULL,
+  reason_codes TEXT NOT NULL DEFAULT '[]',
+  ref TEXT
+);
+CREATE INDEX compliance_decisions_user ON compliance_decisions(user_id, seq);
+CREATE TABLE compliance_consents (
+  user_id TEXT NOT NULL,
+  doc_key TEXT NOT NULL CHECK (doc_key IN ('terms', 'privacy', 'risk_disclosure', 'derivatives_risk')),
+  version TEXT NOT NULL,
+  accepted_at INTEGER NOT NULL,
+  -- keyed hash of the IP address (the same key as the audit trail), never the address itself
+  ip_hash TEXT,
+  PRIMARY KEY (user_id, doc_key, version)
+) WITHOUT ROWID;
+-- Replay guard of the signed identity webhook: an event id is accepted once.
+CREATE TABLE compliance_webhook_events (
+  provider TEXT NOT NULL,
+  event_id TEXT NOT NULL,
+  received_at INTEGER NOT NULL,
+  PRIMARY KEY (provider, event_id)
+) WITHOUT ROWID;
+CREATE TABLE compliance_monitor_events (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  action TEXT NOT NULL,
+  notional TEXT NOT NULL
+);
+CREATE INDEX compliance_monitor_user ON compliance_monitor_events(user_id, at);
+CREATE TABLE compliance_profiles (
+  user_id TEXT PRIMARY KEY,
+  restricted_at INTEGER,
+  restricted_reason TEXT,
+  erasure_requested_at INTEGER,
+  created_at INTEGER NOT NULL
+) WITHOUT ROWID;
+`,
+  },
+  {
+    // LIVE conditional orders. 28 follows 27; the LIVE tables were created by 26.
+    version: 28,
+    name: 'LIVE conditional orders: state UNTRIGGERED and the order conditions (trigger, TP/SL) on live_orders',
+    sql: `
+-- SQLite can not change a CHECK constraint in place: the table is rebuilt with the same rows.
+CREATE TABLE live_orders_v28 (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  link_id TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL,
+  request_hash TEXT NOT NULL,
+  order_link_id TEXT NOT NULL UNIQUE,
+  venue_order_id TEXT,
+  category TEXT NOT NULL CHECK (category IN ('spot', 'linear')),
+  symbol TEXT NOT NULL,
+  side TEXT NOT NULL CHECK (side IN ('BUY', 'SELL')),
+  order_type TEXT NOT NULL CHECK (order_type IN ('MARKET', 'LIMIT')),
+  qty TEXT NOT NULL,
+  price TEXT,
+  time_in_force TEXT NOT NULL,
+  notional_estimate TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('CREATED', 'SENT', 'ACKED', 'UNTRIGGERED', 'REJECTED', 'UNKNOWN', 'PARTIALLY_FILLED', 'FILLED', 'CANCELLED')),
+  venue_status TEXT,
+  cum_exec_qty TEXT NOT NULL DEFAULT '0',
+  cum_exec_value TEXT NOT NULL DEFAULT '0',
+  avg_price TEXT,
+  reject_code TEXT,
+  reject_reason TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  sent_at INTEGER,
+  venue_updated_at INTEGER,
+  -- JSON: { trigger?: { kind, price, direction }, takeProfit?: { price, limitPrice }, stopLoss?: { … } }
+  conditions TEXT NOT NULL DEFAULT '{}',
+  trigger_price TEXT,
+  UNIQUE (user_id, idempotency_key)
+);
+INSERT INTO live_orders_v28 (id, user_id, link_id, idempotency_key, request_hash, order_link_id, venue_order_id, category, symbol, side, order_type, qty, price, time_in_force, notional_estimate, state, venue_status, cum_exec_qty, cum_exec_value, avg_price, reject_code, reject_reason, created_at, updated_at, sent_at, venue_updated_at)
+  SELECT id, user_id, link_id, idempotency_key, request_hash, order_link_id, venue_order_id, category, symbol, side, order_type, qty, price, time_in_force, notional_estimate, state, venue_status, cum_exec_qty, cum_exec_value, avg_price, reject_code, reject_reason, created_at, updated_at, sent_at, venue_updated_at FROM live_orders;
+DROP TABLE live_orders;
+ALTER TABLE live_orders_v28 RENAME TO live_orders;
+CREATE INDEX live_orders_user ON live_orders(user_id, created_at);
+CREATE INDEX live_orders_pending ON live_orders(state) WHERE state IN ('CREATED', 'SENT', 'UNKNOWN', 'ACKED', 'UNTRIGGERED', 'PARTIALLY_FILLED');
+CREATE INDEX live_orders_link_state ON live_orders(link_id, state);
+`,
+  },
 ];

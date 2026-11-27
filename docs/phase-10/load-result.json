@@ -1,0 +1,116 @@
+{
+  "GET /health (200 conc)": {
+    "requests": 5000,
+    "concurrency": 200,
+    "seconds": 1.26,
+    "rps": 3972,
+    "p50_ms": 16.22,
+    "p95_ms": 64.82,
+    "p99_ms": 1113.13,
+    "max_ms": 1222.19,
+    "statuses": {
+      "200": 5000
+    }
+  },
+  "GET /v1/market/quote (200 conc)": {
+    "requests": 5000,
+    "concurrency": 200,
+    "seconds": 0.89,
+    "rps": 5602,
+    "p50_ms": 19.46,
+    "p95_ms": 33.93,
+    "p99_ms": 847.09,
+    "max_ms": 851.24,
+    "statuses": {
+      "200": 5000
+    }
+  },
+  "GET /v1/portfolio (auth, 50 conc)": {
+    "requests": 3000,
+    "concurrency": 50,
+    "seconds": 1,
+    "rps": 2996,
+    "p50_ms": 14.73,
+    "p95_ms": 30.54,
+    "p99_ms": 40.87,
+    "max_ms": 42.74,
+    "statuses": {
+      "200": 3000
+    }
+  },
+  "POST /v1/demo/orders MARKET (20 users)": {
+    "requests": 1000,
+    "concurrency": 20,
+    "seconds": 0.86,
+    "rps": 1165,
+    "p50_ms": 16.59,
+    "p95_ms": 26.4,
+    "p99_ms": 36.46,
+    "max_ms": 37.32,
+    "statuses": {
+      "201": 1000
+    }
+  },
+  "POST same clientOrderId x500 (idempotency)": {
+    "requests": 500,
+    "concurrency": 50,
+    "seconds": 0.21,
+    "rps": 2381,
+    "p50_ms": 18.75,
+    "p95_ms": 41.52,
+    "p99_ms": 42.44,
+    "max_ms": 42.8,
+    "statuses": {
+      "200": 499,
+      "201": 1
+    }
+  },
+  "idempotency_rows_for_one_clientOrderId": 1,
+  "websocket": {
+    "clients": 500,
+    "connect_total_ms": 648,
+    "msgs_per_client_3s_min": 64,
+    "median": 70,
+    "max": 76,
+    "closed_unexpectedly": 0
+  },
+  "GET /v1/market/quote with 500 WS open": {
+    "requests": 2000,
+    "concurrency": 100,
+    "seconds": 1.08,
+    "rps": 1846,
+    "p50_ms": 25.44,
+    "p95_ms": 161.48,
+    "p99_ms": 853.22,
+    "max_ms": 977.17,
+    "statuses": {
+      "200": 2000
+    }
+  },
+  "exchange DOWN: /health": {
+    "requests": 500,
+    "concurrency": 50,
+    "seconds": 0.15,
+    "rps": 3292,
+    "p50_ms": 11.06,
+    "p95_ms": 35.26,
+    "p99_ms": 36.12,
+    "max_ms": 36.35,
+    "statuses": {
+      "200": 500
+    }
+  },
+  "exchange_down": {
+    "quote_status": 503,
+    "order_status": 503,
+    "order_code": "MARKET_DATA_UNAVAILABLE"
+  },
+  "process": {
+    "rss_mb": 247,
+    "heap_mb": 75
+  },
+  "integrity_after_load": {
+    "ok": true,
+    "violations": 0
+  }
+}

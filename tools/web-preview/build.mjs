@@ -31,6 +31,7 @@ const aliases = {
   'expo-secure-store': shim('expo-secure-store.ts'),
   'expo-constants': shim('expo-constants.ts'),
   'expo-haptics': shim('expo-haptics.ts'),
+  'expo-local-authentication': shim('expo-local-authentication.ts'),
 };
 execFileSync(esbuild, [
   join(here, 'main.tsx'), '--tsconfig-raw={}', '--bundle', '--format=iife', '--target=es2020', '--jsx=automatic', '--minify', '--loader:.png=dataurl', '--log-level=warning',

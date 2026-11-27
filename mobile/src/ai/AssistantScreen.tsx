@@ -5,21 +5,23 @@ import { describeError } from '../api/client';
 import type { AiStatus } from '../api/contracts';
 import { api } from '../api/runtime';
 import { EmailVerificationCard } from '../auth/EmailVerification';
-import { EmptyState, LoadingState, ScreenHeader } from '../components';
+import { EmptyState, LoadingState } from '../components';
 import { spacing } from '../theme';
 import { useRemote } from '../trading/hooks';
-import { IconButton } from '../ui/kit';
+import { IconButton , Panel } from '../ui/kit';
 import type { ChatState } from './chatState';
 import { ChatThread } from './ChatThread';
 import type { ChatHero } from './ChatThread';
 import { ConversationsSheet } from './ConversationsSheet';
-import { TerminalStrip } from './terminal';
+import { AiHeader, TerminalStrip } from './terminal';
 import type { StripTone } from './terminal';
 import { useChat } from './useChat';
 import type { Chat } from './useChat';
-import { readable } from '../ui/layout';
+import { readable, useLayout } from '../ui/layout';
+import { AiAside, AiOrb, FocusBar, MarketContextPanel } from './AiAside';
 
 const HERO: ChatHero = {
+  tone: 'accent',
   eyebrow: 'AI Assistant · обучение и функции',
   title: 'Разберёмся вместе',
   text: 'Объясню, как устроены функции VeltriX и понятия рынка, и разберу ваш демо-портфель по цифрам. Я вижу только цифры демо-счёта — без почты и имени. Сделки не совершаю и не советую, что покупать.',
@@ -51,7 +53,7 @@ export function AssistantScreen({ onBack, onOpenSupport, onOpenArticle, draft }:
   if (status.data !== null && status.data.assistant.reason === 'EMAIL_NOT_VERIFIED') {
     return (
       <KeyboardAvoidingView style={styles.flex} behavior="padding">
-        <ScreenHeader title="AI Assistant" onBack={onBack} />
+        <AiHeader title="AI Assistant" onBack={onBack} />
         <TerminalStrip tone="idle" cells={['Подтвердите почту', 'Assistant']} />
         <ScrollView contentContainerStyle={[styles.content, readable]} keyboardShouldPersistTaps="handled">
           <EmailVerificationCard onVerified={() => void status.reload()} />
@@ -62,10 +64,13 @@ export function AssistantScreen({ onBack, onOpenSupport, onOpenArticle, draft }:
   if (status.data === null || !status.data.assistant.available) {
     return (
       <View style={styles.flex}>
-        <ScreenHeader title="AI Assistant" onBack={onBack} />
+        <AiHeader title="AI Assistant" onBack={onBack} />
         {status.data !== null ? (
           <>
             <TerminalStrip tone="idle" cells={['Не подключён', 'Assistant']} />
+            <View style={styles.orb}>
+              <AiOrb />
+            </View>
             <EmptyState
               title="AI Assistant пока не подключён"
               message="Ассистент работает через AI-провайдера на сервере VeltriX, а на этом сервере он ещё не включён. Рынок, торговля и портфель работают как обычно; ответы на вопросы о приложении есть в справке."
@@ -88,9 +93,36 @@ function AssistantChat({ status, onBack, onOpenArticle, draft }: { status: AiSta
   const chat = useChat('assistant', status.limits.usedRequests);
   const [sheet, setSheet] = useState(false);
   const strip = stripFor(status, chat);
+  const { desktop } = useLayout();
+  const thread = chat.loading ? (
+    <LoadingState message="Загружаем диалоги…" />
+  ) : chat.loadError !== null ? (
+    <EmptyState title="Не удалось загрузить диалоги" message={describeError(chat.loadError)} actionLabel="Повторить" onAction={chat.reload} />
+  ) : (
+    <ChatThread product="assistant" chat={chat} status={status} hero={HERO} disclaimer="Ответы AI могут ошибаться · не инвестиционный совет · торговля только DEMO" onOpenArticle={onOpenArticle} draft={draft} />
+  );
+  if (desktop) {
+    // Computer: the dialog in the middle, the dialog history and the market context the model sees on the right.
+    return (
+      <KeyboardAvoidingView style={styles.flex} behavior="padding">
+        <AiHeader title="AI Assistant" subtitle="Рынок, функции VeltriX и ваш демо-портфель" onBack={onBack} />
+        <TerminalStrip tone={strip.tone} cells={strip.cells}>
+          <FocusBar />
+        </TerminalStrip>
+        <View style={styles.desk}>
+          <Panel style={styles.deskChat} padded={false} fill glow>
+            {thread}
+          </Panel>
+          <AiAside chat={chat}>
+            <MarketContextPanel />
+          </AiAside>
+        </View>
+      </KeyboardAvoidingView>
+    );
+  }
   return (
     <KeyboardAvoidingView style={styles.flex} behavior="padding">
-      <ScreenHeader
+      <AiHeader
         title="AI Assistant"
         onBack={onBack}
         right={
@@ -100,7 +132,9 @@ function AssistantChat({ status, onBack, onOpenArticle, draft }: { status: AiSta
           </View>
         }
       />
-      <TerminalStrip tone={strip.tone} cells={strip.cells} />
+      <TerminalStrip tone={strip.tone} cells={strip.cells}>
+        <FocusBar />
+      </TerminalStrip>
       {chat.loading ? (
         <LoadingState message="Загружаем диалоги…" />
       ) : chat.loadError !== null ? (
@@ -117,4 +151,7 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   actions: { flexDirection: 'row', gap: 4 },
   content: { padding: spacing.lg, gap: spacing.md },
+  orb: { alignItems: 'center', marginTop: spacing.xl },
+  desk: { flex: 1, flexDirection: 'row', gap: spacing.md, padding: spacing.md, width: '100%', maxWidth: 1480, alignSelf: 'center', minHeight: 0 },
+  deskChat: { flex: 1, minWidth: 0 },
 });

@@ -1,0 +1,7 @@
+{
+  "name": "image-size",
+  "version": "2.1.0",
+  "description": "VeltriX copy of image-size 2.1.0 (security fix) with the 1.x call shape for Metro",
+  "license": "MIT",
+  "main": "index.js"
+}

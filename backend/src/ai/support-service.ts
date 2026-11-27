@@ -6,6 +6,7 @@ import type { OutboundHttp } from '../common/outbound-http.ts';
 import type { SupportConfig } from '../config/config.ts';
 import type { SupportStatus, SupportTicket, TicketCategory } from '../contracts/api-types.ts';
 import type { Database } from '../db/database.ts';
+import { classifySupportText } from './support-classifier.ts';
 
 interface Row {
   id: string;
@@ -62,18 +63,20 @@ export class SupportService {
     this.newId = options.idFactory ?? (() => randomUUID());
   }
 
+  /**
+   * Tickets are always accepted and stored (Phase 9). Without SUPPORT_WEBHOOK_URL no operator is
+   * connected: the ticket honestly stays «ожидает обработки» and is delivered once a helpdesk is set.
+   */
   status(aiAvailable: boolean): SupportStatus {
-    return { ticketsEnabled: this.config.webhookUrl !== undefined, email: this.config.email ?? null, aiAvailable, helpCenter: true };
+    return { ticketsEnabled: true, operatorConnected: this.config.webhookUrl !== undefined, email: this.config.email ?? null, aiAvailable, helpCenter: true };
   }
 
   list(userId: string): SupportTicket[] {
     return this.db.all<Row>('SELECT * FROM support_tickets WHERE user_id = ? ORDER BY seq DESC LIMIT 100', userId).map(toView);
   }
 
-  async create(userId: string, email: string, input: { category: TicketCategory; subject: string; message: string }): Promise<SupportTicket> {
-    if (this.config.webhookUrl === undefined) {
-      throw new AppError(ErrorCodes.FEATURE_DISABLED, 'Обращения в поддержку не подключены на сервере', 503, { email: this.config.email ?? null });
-    }
+  async create(userId: string, email: string, input: { category?: TicketCategory | undefined; subject: string; message: string }): Promise<SupportTicket> {
+    const category = input.category ?? classifySupportText(`${input.subject}\n${input.message}`).category;
     const now = this.clock.now();
     const today = Number(
       this.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM support_tickets WHERE user_id = ? AND created_at > ?', userId, now - 86_400_000)?.n ?? 0,
@@ -84,13 +87,14 @@ export class SupportService {
       "INSERT INTO support_tickets (id, user_id, category, subject, message, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)",
       id,
       userId,
-      input.category,
+      category,
       sanitize(input.subject),
       sanitize(input.message),
       now,
       now,
     );
-    await this.forward(id, userId, email);
+    if (this.config.webhookUrl !== undefined) await this.forward(id, userId, email);
+    else this.logger.info('Support ticket stored; no operator connected (SUPPORT_WEBHOOK_URL is not set)', { ticketId: id, category });
     return toView(this.require(userId, id));
   }
 

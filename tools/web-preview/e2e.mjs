@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
+import { createHmac } from 'node:crypto';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
@@ -82,7 +83,8 @@ async function step(name, fn) {
 }
 
 let backend = await startBackend();
-const browser = await chromium.launch();
+// CI uses Playwright's bundled Chromium; E2E_BROWSER_PATH points at a system Chrome for local runs.
+const browser = await chromium.launch(process.env.E2E_BROWSER_PATH ? { executablePath: process.env.E2E_BROWSER_PATH, args: ['--no-sandbox'] } : {});
 const page = await browser.newPage({ viewport: { width: 460, height: 900 }, deviceScaleFactor: 2 });
 page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
 if (process.env.E2E_DEBUG) {
@@ -191,6 +193,15 @@ try {
     await page.getByRole('button', { name: 'Открыть стакан' }).click();
     await text('Спред VeltriX').waitFor({ timeout: 10_000 });
     await shot('09-orderbook');
+    // Phase 12: where the price comes from — the execution feed first, three venues for comparison.
+    await text('Цена сходится с другими биржами').waitFor({ timeout: 15_000 });
+    for (const venue of ['OKX', 'Kraken', 'Coinbase']) await page.getByLabel(new RegExp(`^${venue}, для сравнения: На связи, покупка`)).first().waitFor({ timeout: 15_000 });
+    await page.getByLabel(/Bybit, источник исполнения: На связи/).first().waitFor();
+    await page.getByText('XBTUSDT', { exact: true }).first().waitFor();
+    await page.getByText(/VeltriX на них не торгует/).first().waitFor();
+    await page.getByText('XBTUSDT', { exact: true }).first().scrollIntoViewIfNeeded();
+    await shot('46-price-sources');
+    await page.getByRole('tab', { name: 'Сделки', exact: true }).scrollIntoViewIfNeeded();
     await page.getByRole('tab', { name: 'Сделки', exact: true }).click();
     await text('сделки биржи, без спреда VeltriX').waitFor({ timeout: 10_000 });
     await text('Объём BTC').waitFor();
@@ -223,6 +234,41 @@ try {
     await shot('08c-limit-cancelled');
     await page.getByRole('tab', { name: 'По рынку', exact: true }).click();
   });
+  await step('Phase 11: stop-loss — wrong side explained, placed with a reservation, listed as waiting, cancelled; OCO with one reservation, cancel one → both', async () => {
+    await page.getByRole('tab', { name: 'Стоп', exact: true }).click();
+    await text('Stop-Market: когда цена дойдёт до стопа').waitFor();
+    await page.getByLabel(/^Стоп.*USDT$/).fill('61000');
+    await page.getByLabel('Количество, BTC').fill('0.0005');
+    await button('Выставить: продажа BTC').click();
+    await text(/Продажа: Стоп должен быть ниже текущей цены/).waitFor();
+    await page.getByLabel(/^Стоп.*USDT$/).fill('59000');
+    await button('Выставить: продажа BTC').click();
+    await page.getByRole('alertdialog').waitFor();
+    await text(/Стоп-лосс\. Сработает, когда цена продажи упадёт до 59\s000/).waitFor();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Продать' }).click();
+    await text(/заявка ждёт цену срабатывания 59\s000/).waitFor({ timeout: 10_000 });
+    await text('Открытые заявки · 1').waitFor({ timeout: 10_000 });
+    await text('Стоп-лосс · стоп 59000 · ждёт').waitFor();
+    await shot('40-stop-loss-waiting');
+    await page.getByRole('button', { name: /Отменить заявку: продажа по 59/ }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Отменить заявку' }).click();
+    await page.getByText('Открытые заявки · 1').waitFor({ state: 'detached', timeout: 10_000 });
+    await page.getByRole('radio', { name: /^OCO/ }).or(page.getByRole('button', { name: /^OCO/ })).first().click();
+    await text('Две заявки с одним резервом').waitFor();
+    await page.getByLabel('Цель (лимит), USDT').fill('61000');
+    await page.getByLabel(/^Стоп.*USDT$/).fill('59000');
+    await page.getByLabel('Количество, BTC').fill('0.0005');
+    await button('Выставить: продажа BTC').click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Продать' }).click();
+    await text('Открытые заявки · 2').waitFor({ timeout: 10_000 });
+    await text(/OCO · Стоп-лосс · стоп 59000 · ждёт/).waitFor();
+    await shot('41-oco-open');
+    await page.getByRole('button', { name: /Отменить заявку: продажа по 61/ }).click();
+    await text('Вторая заявка OCO тоже отменится').waitFor();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Отменить заявку' }).click();
+    await page.getByText(/Открытые заявки · \d/).waitFor({ state: 'detached', timeout: 10_000 });
+    await page.getByRole('tab', { name: 'По рынку', exact: true }).click();
+  });
   await step('portfolio: position, value and P&L of the demo account', async () => {
     await page.locator('.tab', { hasText: 'Портфель' }).click();
     await text('Стоимость демо-счёта').waitFor({ timeout: 10_000 });
@@ -245,6 +291,54 @@ try {
     await text('Начальный баланс').waitFor();
     await shot('12-ledger');
     await page.getByRole('button', { name: 'Назад' }).click();
+  });
+  await step('Phase 11: analytics from the server ledger; journal — note, tags, filter, CSV export with the note inside', async () => {
+    await button('Аналитика результатов').click();
+    await text('Результат DEMO-торговли').waitFor({ timeout: 15_000 });
+    await page.getByText(/Заявок с исполнением/i).first().waitFor();
+    await text('BTC/USDT').waitFor();
+    await page.getByText(/Начальный баланс ·/).first().waitFor();
+    await shot('42-analytics');
+    await button('Журнал сделок').click();
+    await button('Экспорт CSV').waitFor({ timeout: 15_000 });
+    await page.getByRole('button', { name: /Добавить заметку: покупка/ }).first().click();
+    await page.getByLabel('Причина входа').fill('пробой уровня');
+    await page.getByLabel('Теги через запятую').fill('Пробой, свинг');
+    await button('Сохранить').click();
+    await text('#пробой').waitFor({ timeout: 10_000 });
+    await text('Вход: пробой уровня').waitFor();
+    await page.getByText(/размечено 1 из/i).waitFor({ timeout: 10_000 });
+    await shot('43-journal');
+    const [download] = await Promise.all([page.waitForEvent('download', { timeout: 15_000 }), button('Экспорт CSV').click()]);
+    const csv = readFileSync(await download.path(), 'utf8');
+    if (!/^\uFEFFdate_utc,order_id,symbol/.test(csv) || !csv.includes('пробой уровня') || !csv.includes('пробой свинг')) throw new Error(`journal CSV is wrong: ${csv.slice(0, 300)}`);
+    if (!/veltrix-demo-journal-\d{4}-\d{2}-\d{2}\.csv/.test(download.suggestedFilename())) throw new Error(`CSV file name: ${download.suggestedFilename()}`);
+    await page.getByRole('button', { name: 'Назад' }).click();
+    await page.getByRole('button', { name: 'Назад' }).click();
+  });
+  await step('Phase 11: market pulse with data age; chart — RSI pane, Bollinger, full screen', async () => {
+    await page.locator('.tab', { hasText: 'Рынок' }).click();
+    // On a phone the pulse is one line (the coin list stays on the first screen) until it is opened.
+    await button('Пульс рынка: развернуть').waitFor({ timeout: 20_000 });
+    await text('Bitcoin').waitFor({ timeout: 10_000 });
+    const firstCoin = await text('Bitcoin').boundingBox();
+    if (firstCoin === null || firstCoin.y > 700) throw new Error(`the coin list is pushed below the first screen: Bitcoin at y=${firstCoin?.y}`);
+    await button('Пульс рынка: развернуть').click();
+    await page.getByText(/Пульс рынка · CoinGecko/i).first().waitFor({ timeout: 20_000 });
+    await page.getByText(/Волатильность, сутки/i).first().waitFor({ timeout: 20_000 });
+    await page.getByText(/Bybit, без спреда VeltriX · обновлено/).first().waitFor();
+    await page.getByText(/Пары VeltriX · аналитика/i).first().scrollIntoViewIfNeeded();
+    await shot('44-market-pulse');
+    await button('Пульс рынка: свернуть').click();
+    await page.getByText(/Волатильность, сутки/i).first().waitFor({ state: 'detached', timeout: 10_000 });
+    await page.locator('.tab', { hasText: 'Торговля' }).click();
+    await button('Показать RSI 14 и полосы Боллинджера').click();
+    await page.getByLabel(/^RSI 14: \d/).first().waitFor({ timeout: 15_000 });
+    await button('График на весь экран').click();
+    await button('Закрыть полноэкранный график').waitFor({ timeout: 10_000 });
+    await shot('45-chart-fullscreen');
+    await button('Закрыть полноэкранный график').click();
+    await button('Скрыть RSI и полосы Боллинджера').click();
   });
   await step('price alert checked on the server reaches the notification center', async () => {
     const token = await page.evaluate(() => localStorage.getItem('veltrix-preview:veltrix.session.v1'));
@@ -269,6 +363,76 @@ try {
     await text('USD').waitFor({ timeout: 15_000 });
     await page.waitForTimeout(800);
     await shot('15-converter');
+    await page.getByRole('button', { name: 'Назад' }).click();
+  });
+  await step('futures simulator (DEMO): preview with liquidation price, open a LONG, margin is reserved, close, funds come back', async () => {
+    await page.locator('.tab', { hasText: 'Профиль' }).click();
+    await button('Фьючерсы (демо)').click();
+    await text('Фьючерсы · ДЕМО').waitFor({ timeout: 10_000 });
+    await text('Виртуальные средства, не деньги').waitFor();
+    const available = async () => {
+      const label = await page.getByLabel(/^Свободные виртуальные средства/).first().getAttribute('aria-label');
+      const num = Number((label ?? '').split(':')[1].replace(/[^\d,.-]/g, '').replace(',', '.'));
+      if (!Number.isFinite(num)) throw new Error(`cannot read the free balance: ${label}`);
+      return num;
+    };
+    const before = await available();
+    await page.getByLabel('Плечо 5x').click();
+    await page.getByLabel(/^Маржа, /).fill('100');
+    // The estimate appears only with a LIVE quote: liquidation price, fee and the position size.
+    await text('Цена ликвидации').waitFor({ timeout: 15_000 });
+    await text('Комиссия открытия').waitFor();
+    await shot('50-futures-preview');
+    await button('Открыть лонг (демо)').click();
+    await text('открыт: 5x').waitFor({ timeout: 15_000 });
+    await text('Результат сейчас').waitFor({ timeout: 10_000 });
+    await shot('51-futures-open-position');
+    const reserved = await available();
+    if (!(before - reserved >= 99 && before - reserved < 102)) throw new Error(`margin not reserved: before ${before}, after open ${reserved}`);
+    // The live card: lime hero, risk gauge, liquidation distance.
+    await page.getByTestId('futures-hero-pnl').waitFor({ timeout: 10_000 });
+    await page.getByLabel('Близость к ликвидации').first().waitFor();
+    // Details sheet: TP / SL by % of margin (converted to a price), saved on the server; then a quick 25 % partial close.
+    await page.locator('[data-testid^="futures-details-"]').first().click();
+    await page.getByTestId('futures-position-sheet').waitFor({ timeout: 10_000 });
+    await page.getByLabel('Тейк-профит — % от маржи').click();
+    await page.getByLabel(/^Тейк-профит, % от маржи/).fill('10');
+    await page.getByTestId('futures-tp-converted').getByText(/Цена уровня: \d/).waitFor({ timeout: 5_000 });
+    await page.getByLabel('Стоп-лосс — % от маржи').click();
+    await page.getByLabel(/^Стоп-лосс, % от маржи/).fill('25');
+    await page.getByTestId('futures-sl-converted').getByText(/Цена уровня: \d/).waitFor({ timeout: 5_000 });
+    await page.getByRole('button', { name: 'Сохранить уровни' }).click();
+    await text('Результат на тейк-профите').waitFor({ timeout: 10_000 });
+    await text('Результат на стоп-лоссе').waitFor();
+    await shot('54-futures-sheet-levels');
+    await page.getByLabel('Закрыть 25 процентов').click();
+    await page.getByTestId('futures-sheet-close').click();
+    const readResult = async () => {
+      const banner = await page.getByText(/Закрыто .* Результат/).first().innerText();
+      const n = Number((banner.match(/Результат:\s*([−-]?[\d.]+)/)?.[1] ?? 'NaN').replace('−', '-'));
+      if (!Number.isFinite(n)) throw new Error(`no result in the banner: ${banner}`);
+      return n;
+    };
+    await page.getByText(/Закрыто .* Результат/).first().waitFor({ timeout: 15_000 });
+    const partialResult = await readResult();
+    // 75 % remain, with the levels kept.
+    await text('Результат сейчас').waitFor({ timeout: 10_000 });
+    await text('Тейк-профит ').first().waitFor();
+    await page.getByRole('button', { name: 'Закрыть позицию' }).click();
+    await text('Результат сейчас').waitFor({ state: 'hidden', timeout: 15_000 });
+    const finalResult = await readResult();
+    await text('Открытых позиций нет').waitFor();
+    await shot('52-futures-closed');
+    // The closed position is in the history with its reason.
+    await page.getByText('История', { exact: true }).first().click();
+    await text('Лонг').waitFor({ timeout: 10_000 });
+    await text('Закрыта').waitFor({ timeout: 10_000 });
+    await shot('53-futures-history');
+    const after = await available();
+    // The ledger identity, read off the screen: free after = free before − fees + the result shown in the banner.
+    // Fees: 0.1 % of the notional (margin 100 × 5x = 500) at opening and at closing = 1.0 USDT.
+    const shown = partialResult + finalResult;
+    if (Math.abs(after - (before - 1.0 + shown)) > 0.05) throw new Error(`balance does not match: before ${before}, after ${after}, shown result ${shown} (expected ${before - 1.0 + shown})`);
     await page.getByRole('button', { name: 'Назад' }).click();
   });
   await step('settings change real behaviour (hide amounts)', async () => {
@@ -334,11 +498,11 @@ try {
     await button('У меня есть аккаунт').click();
     await page.getByLabel('Почта').fill(email);
     await page.getByLabel('Пароль', { exact: true }).fill('wrong-pass-1');
-    await page.getByRole('button', { name: 'Войти' }).click();
+    await page.getByRole('button', { name: 'Войти', exact: true }).click();
     await text('Неверная почта или пароль').waitFor({ timeout: 10_000 });
     await shot('23-login-error');
     await page.getByLabel('Пароль', { exact: true }).fill(password);
-    await page.getByRole('button', { name: 'Войти' }).click();
+    await page.getByRole('button', { name: 'Войти', exact: true }).click();
     // Signed in = the tab bar and the dashboard are there («Демо-счёт» alone also appears on the
     // login screen's subtitle).
     await page.locator('.tab', { hasText: 'Главная' }).waitFor({ timeout: 15_000 });
@@ -355,7 +519,7 @@ try {
     await button('У меня есть аккаунт').click();
     await page.getByLabel('Почта').fill(email);
     await page.getByLabel('Пароль', { exact: true }).fill(password);
-    await page.getByRole('button', { name: 'Войти' }).click();
+    await page.getByRole('button', { name: 'Войти', exact: true }).click();
     await page.locator('.tab', { hasText: 'Главная' }).waitFor({ timeout: 15_000 });
   };
   const ask = async (question) => {
@@ -497,6 +661,14 @@ try {
     await page.getByRole('button', { name: 'Отправить' }).click();
     await text('Обращение передано в поддержку').waitFor({ timeout: 10_000 });
     await text('Получено поддержкой').waitFor();
+    // Diagnostics of common problems: real checks on the server, the AI line tells the model is down.
+    await page.getByRole('tab', { name: 'Справка' }).click();
+    await page.getByRole('button', { name: 'Проверить приложение' }).click();
+    await text('Сервер VeltriX отвечает, вход выполнен.').waitFor({ timeout: 10_000 });
+    await text('Обращения принимаются и сразу передаются сотруднику.').waitFor();
+    const aiLine = await page.getByLabel(/^AI Assistant и AI Support:/).first().getAttribute('aria-label');
+    if (aiLine === null || /В порядке/.test(aiLine)) throw new Error(`diagnostics call a down AI «ok»: ${aiLine}`);
+    await shot('35-support-diagnostics');
     await page.getByRole('button', { name: 'Назад' }).click();
   });
   await step('CoinGecko down: the app marks prices as a saved copy, and clears the mark when data is fresh again', async () => {
@@ -568,6 +740,98 @@ try {
     await button('AI Assistant').click();
     await page.getByLabel('Сообщение').waitFor({ timeout: 10_000 });
     await text('Что показывает стакан заявок?').waitFor({ timeout: 10_000 });
+  });
+  await step('final release: two-factor sign-in — switched on in Settings with a code from the authenticator, then sign-in asks for the code; devices list', async () => {
+    // What an authenticator app does: HMAC-SHA1 of the 30-second step (RFC 6238), computed here from the key on the screen.
+    const totp = (base32, offset = 0) => {
+      const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+      let bits = 0, value = 0;
+      const bytes = [];
+      for (const ch of base32.replace(/\s/g, '')) {
+        value = (value << 5) | alphabet.indexOf(ch);
+        bits += 5;
+        if (bits >= 8) { bytes.push((value >>> (bits - 8)) & 255); bits -= 8; }
+      }
+      const msg = Buffer.alloc(8);
+      msg.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30_000) + offset));
+      const mac = createHmac('sha1', Buffer.from(bytes)).update(msg).digest();
+      const o = mac[mac.length - 1] & 15;
+      return String((((mac[o] & 127) << 24) | (mac[o + 1] << 16) | (mac[o + 2] << 8) | mac[o + 3]) % 1_000_000).padStart(6, '0');
+    };
+    const back = page.getByRole('button', { name: 'Назад' }).first();
+    if (await back.isVisible()) await back.click();
+    await page.locator('.tab', { hasText: 'Профиль' }).click();
+    await button('Настройки').click();
+    await text('Двухфакторный вход').waitFor({ timeout: 10_000 });
+    await text('Устройства и сеансы').waitFor();
+    await text('это устройство').waitFor({ timeout: 10_000 });
+    await page.getByRole('button', { name: 'Подключить', exact: true }).click();
+    await page.getByLabel('Пароль от аккаунта').fill(password);
+    await page.getByRole('button', { name: 'Дальше', exact: true }).click();
+    const keyLabel = await page.getByLabel(/^Ключ: /).first().getAttribute('aria-label', { timeout: 10_000 });
+    const secret = (keyLabel ?? '').replace('Ключ: ', '').replace(/\s/g, '');
+    if (!/^[A-Z2-7]{32}$/.test(secret)) throw new Error(`no key on the screen: ${keyLabel}`);
+    // One code string for setup AND the replay below: independent of where the 30 s step boundary falls.
+    const setupCode = totp(secret);
+    await page.getByLabel('Код', { exact: true }).fill(setupCode);
+    await shot('47-mfa-setup');
+    await page.getByRole('button', { name: 'Включить', exact: true }).click();
+    await text('Сохраните коды восстановления').waitFor({ timeout: 10_000 });
+    const codes = await page.getByLabel(/^Коды восстановления: /).first().getAttribute('aria-label');
+    if ((codes?.match(/[a-z2-9]{4}-[a-z2-9]{4}/g) ?? []).length !== 8) throw new Error(`expected 8 recovery codes: ${codes}`);
+    await shot('48-mfa-recovery-codes');
+    await page.getByRole('button', { name: 'Я сохранил коды', exact: true }).click();
+    await text('ВКЛ').waitFor({ timeout: 10_000 });
+    await page.getByRole('button', { name: 'Назад' }).click();
+    await page.getByRole('button', { name: 'Выйти', exact: true }).click();
+    await button('У меня есть аккаунт').click();
+    await page.getByLabel('Почта').fill(email);
+    await page.getByLabel('Пароль', { exact: true }).fill(password);
+    await page.getByRole('button', { name: 'Войти', exact: true }).click();
+    // The password alone is not enough now.
+    await text('Код входа').waitFor({ timeout: 10_000 });
+    await page.getByLabel('Код из приложения').fill(setupCode);
+    await page.getByRole('button', { name: 'Войти', exact: true }).click();
+    // The code used to switch it on is spent (same 30 s step): refused. The next one is accepted.
+    await text('уже использован').waitFor({ timeout: 10_000 });
+    await shot('49-mfa-code-step');
+    await page.getByLabel('Код из приложения').fill(totp(secret, 1));
+    await page.getByRole('button', { name: 'Войти', exact: true }).click();
+    await page.locator('.tab', { hasText: 'Главная' }).waitFor({ timeout: 15_000 });
+  });
+  await step('final release: admin panel — role from ADMIN_EMAILS, overview, users, maintenance switched on and off with the password, security trail', async () => {
+    await restartWith({ FAKE_AI: '1', ADMIN_EMAILS: email });
+    await page.reload();
+    await page.locator('.tab', { hasText: 'Профиль' }).click({ timeout: 20_000 });
+    await button('Панель администратора').click();
+    await text('Пользователи').waitFor({ timeout: 15_000 });
+    await text('Книги учёта').waitFor({ timeout: 15_000 });
+    await shot('50-admin-overview');
+    await page.getByRole('tab', { name: 'Флаги' }).click();
+    await text('Режим обслуживания').waitFor({ timeout: 10_000 });
+    await page.getByRole('button', { name: 'Включить', exact: true }).first().click();
+    await page.getByLabel('Ваш пароль — подтверждение действия').fill('wrong-pass-0');
+    await page.getByRole('button', { name: 'Подтвердить', exact: true }).click();
+    await text('неверно').waitFor({ timeout: 10_000 });
+    await page.getByLabel('Ваш пароль — подтверждение действия').fill(password);
+    await page.getByRole('button', { name: 'Подтвердить', exact: true }).click();
+    const cfg = async () => (await fetch(`${API}/v1/config`).then((r) => r.json())).data.features.maintenance;
+    for (let i = 0; i < 20 && !(await cfg()); i++) await page.waitForTimeout(250);
+    if (!(await cfg())) throw new Error('maintenance did not switch on');
+    await shot('51-admin-maintenance-on');
+    await page.getByRole('button', { name: 'Выключить', exact: true }).first().click();
+    await page.getByLabel('Ваш пароль — подтверждение действия').fill(password);
+    await page.getByRole('button', { name: 'Подтвердить', exact: true }).click();
+    for (let i = 0; i < 20 && (await cfg()); i++) await page.waitForTimeout(250);
+    if (await cfg()) throw new Error('maintenance did not switch off');
+    await page.getByRole('tab', { name: 'Пользователи' }).click();
+    await page.getByLabel('Поиск: начало почты или id').fill(email.slice(0, 8));
+    await page.getByRole('button', { name: `Пользователь ${email}` }).click({ timeout: 10_000 });
+    await text('2FA вкл').waitFor({ timeout: 10_000 });
+    await shot('52-admin-user');
+    await page.getByRole('tab', { name: 'Журнал' }).click();
+    await text('Изменён флаг').waitFor({ timeout: 10_000 });
+    await shot('53-admin-security');
   });
 } catch {
   // reported below

@@ -1,3 +1,4 @@
+import type { AssistantRequestContext } from './assistant-context.ts';
 import { randomUUID } from 'node:crypto';
 import type { Clock } from '../common/clock.ts';
 import { AppError, ErrorCodes } from '../common/errors.ts';
@@ -30,9 +31,10 @@ export interface AiServiceOptions {
   readonly clock: Clock;
   readonly logger: Logger;
   /** Refreshes public market data used by assistantContext (bounded wait; failures are ignored). */
-  readonly prepareContext?: () => Promise<void>;
+  readonly prepareContext?: (context: AssistantRequestContext, question: string) => Promise<void>;
   /** Anonymous, numbers-only context for AI Assistant (no e-mail, name or ids). */
-  readonly assistantContext: (userId: string) => string;
+  /** Reference data for one Assistant question: only what the question needs (assistant-context.ts). */
+  readonly assistantContext: (userId: string, question: string, context: AssistantRequestContext) => string;
   readonly idFactory?: () => string;
   /** E-mail verification gate: false = this account may not use AI yet. Default: everyone may. */
   readonly canUseAi?: (userId: string) => boolean;
@@ -147,6 +149,16 @@ class ProviderHealth {
     return now < this.pausedUntil;
   }
 
+  /** For the status shown to people: paused, or the last provider call failed on the provider's side. */
+  troubled(now: number): boolean {
+    if (this.paused(now)) return true;
+    if (this.consecutiveFailures === 0) return false;
+    return this.lastFailureKind === 'timeout' || this.lastFailureKind === 'unavailable' || this.lastFailureKind === 'rate_limited' || this.lastFailureKind === 'auth';
+  }
+
+  /** Until when the provider's free daily quota is known to be used up (no calls until then). */
+  quotaUntil = 0;
+
   success(): void {
     this.failures = 0;
     this.accounts.clear();
@@ -160,6 +172,13 @@ class ProviderHealth {
    * key (401/403) or an unknown model (404) is configuration: pause longer.
    */
   failure(error: AiProviderError, userId: string, now: number): void {
+    if (error.providerType === 'daily_quota') {
+      // The free quota is gone: asking again only burns requests. Pause until the provider says, at most 1 h.
+      const wait = Math.min(QUOTA_PAUSE_MAX_MS, Math.max(QUOTA_PAUSE_MIN_MS, error.retryAfterMs ?? QUOTA_PAUSE_MIN_MS));
+      this.pausedUntil = now + wait;
+      this.quotaUntil = now + wait;
+      return;
+    }
     if (error.kind === 'auth' || (error.kind === 'bad_request' && error.status === 404)) {
       this.pausedUntil = now + CONFIG_PAUSE_MS;
       return;
@@ -170,6 +189,9 @@ class ProviderHealth {
     if (this.failures >= FAILURES_BEFORE_PAUSE && this.accounts.size >= 2) this.pausedUntil = now + TRANSIENT_PAUSE_MS;
   }
 }
+
+const QUOTA_PAUSE_MIN_MS = 5 * 60_000;
+const QUOTA_PAUSE_MAX_MS = 60 * 60_000;
 
 const REASON: Record<AiErrorKind, AiFallbackReason> = {
   timeout: 'TIMEOUT',
@@ -189,6 +211,7 @@ const REASON_TEXT: Record<AiFallbackReason, string> = {
   UNAVAILABLE: 'сервис AI временно недоступен',
   INVALID_RESPONSE: 'сервис AI вернул непригодный ответ',
   CIRCUIT_OPEN: 'сервис AI временно недоступен',
+  QUOTA_EXHAUSTED: 'бесплатная квота AI-провайдера на сегодня закончилась (VeltriX работает на бесплатном тарифе и не переходит на платный). AI снова заработает после сброса квоты',
 };
 
 interface PreparedRequest {
@@ -254,7 +277,8 @@ export class AiService {
       support: { available, reason, helpCenter: true },
       provider: provider?.name ?? null,
       model: provider?.model ?? null,
-      degraded: configured && this.health.paused(clock.now()),
+      degraded: configured && this.health.troubled(clock.now()),
+      quotaExhausted: configured && clock.now() < this.health.quotaUntil,
       limits: {
         maxInputChars: config.maxInputChars,
         dailyRequests: config.userDailyRequests,
@@ -307,7 +331,7 @@ export class AiService {
    * @param clientMessageId optional key from the app: sending the same key again (a retry after a
    *        lost connection) returns the stored exchange instead of asking the AI a second time.
    */
-  async sendMessage(userId: string, conversationId: string, text: string, clientMessageId?: string, language: AiLanguage = 'auto'): Promise<AiReply> {
+  async sendMessage(userId: string, conversationId: string, text: string, clientMessageId?: string, language: AiLanguage = 'auto', context: AssistantRequestContext = {}): Promise<AiReply> {
     const { provider, config, clock } = this.options;
     const conversation = this.requireConversation(userId, conversationId);
     const product = conversation.product as AiProduct;
@@ -337,10 +361,10 @@ export class AiService {
     if (!paused && product === 'assistant' && this.options.prepareContext !== undefined) {
       // At most 2 s: a slow exchange must not hold the answer; stale or missing data is said in the context.
       let timer: ReturnType<typeof setTimeout> | undefined;
-      await Promise.race([this.options.prepareContext().catch(() => undefined), new Promise((resolve) => (timer = setTimeout(resolve, 2_000)))]);
+      await Promise.race([this.options.prepareContext(context, input.text).catch(() => undefined), new Promise((resolve) => (timer = setTimeout(resolve, 2_000)))]);
       clearTimeout(timer);
     }
-    const request = paused ? null : this.buildRequest(product, userId, conversation.id, input.text, language);
+    const request = paused ? null : this.buildRequest(product, userId, conversation.id, input.text, language, context);
     const estimate = request === null ? 0 : estimateTokens(request) + config.maxOutputTokens;
     this.checkLimits(userId, estimate);
     const rate = this.perMinute.take(userId);
@@ -362,7 +386,7 @@ export class AiService {
     this.inFlight += 1;
     try {
       const started = clock.now();
-      const outcome = request === null ? this.fallback(product, input.text, 'CIRCUIT_OPEN') : await this.answer(provider, product, userId, request);
+      const outcome = request === null ? this.fallback(product, input.text, clock.now() < this.health.quotaUntil ? 'QUOTA_EXHAUSTED' : 'CIRCUIT_OPEN') : await this.answer(provider, product, userId, request);
       if (request !== null) this.settle(userId, estimate, outcome);
       this.recordStats(outcome.source === 'ai' ? { aiAnswers: 1 } : { fallbacks: 1 });
       let reply: { userMessage: AiMessageView; reply: AiMessageView };
@@ -420,8 +444,8 @@ export class AiService {
     this.purgeTimer = null;
   }
 
-  private buildRequest(product: AiProduct, userId: string, conversationId: string, question: string, language: AiLanguage = 'auto'): PreparedRequest {
-    const reference = this.reference(product, userId, question);
+  private buildRequest(product: AiProduct, userId: string, conversationId: string, question: string, language: AiLanguage = 'auto', context: AssistantRequestContext = {}): PreparedRequest {
+    const reference = this.reference(product, userId, question, context);
     const base = product === 'assistant' ? ASSISTANT_SYSTEM_PROMPT : SUPPORT_SYSTEM_PROMPT;
     const lang = languageInstruction(language);
     return {
@@ -472,7 +496,7 @@ export class AiService {
       // A rejected key or model needs an operator; transient trouble is a warning.
       if (failure.kind === 'auth' || (failure.kind === 'bad_request' && failure.status === 404)) logger.error('AI provider rejected the request: check AI_API_KEY, AI_MODEL and AI_BASE_URL', details);
       else logger.warn('AI provider call failed', details);
-      return this.fallback(product, question, REASON[failure.kind]);
+      return this.fallback(product, question, failure.providerType === 'daily_quota' ? 'QUOTA_EXHAUSTED' : REASON[failure.kind]);
     }
     this.recordStats({ providerCalls: 1, latencyMs: clock.now() - started, inputTokens: answer.inputTokens, outputTokens: answer.outputTokens });
     this.health.noteSuccess(clock.now());
@@ -586,13 +610,13 @@ export class AiService {
   }
 
   /** Reference data: numbers of the demo account (assistant) and help articles found for the question. */
-  private reference(product: AiProduct, userId: string, question: string): { text: string; articles: HelpArticle[] } {
+  private reference(product: AiProduct, userId: string, question: string, context: AssistantRequestContext = {}): { text: string; articles: HelpArticle[] } {
     const articles = searchArticles(question, product === 'assistant' ? 2 : 3)
       .map((summary) => getArticle(summary.id))
       .filter((article) => article !== undefined);
     const quoted = articles.map((article) => `Статья справки «${article.title}»:\n${article.body}`);
     if (product === 'assistant') {
-      return { text: [this.options.assistantContext(userId), quoted.length > 0 ? `\nСправка VeltriX по теме вопроса:\n${quoted.join('\n\n')}` : ''].join('\n'), articles };
+      return { text: [this.options.assistantContext(userId, question, context), quoted.length > 0 ? `\nСправка VeltriX по теме вопроса:\n${quoted.join('\n\n')}` : ''].join('\n'), articles };
     }
     return { text: quoted.length > 0 ? quoted.join('\n\n') : 'Подходящих статей справки не найдено.', articles };
   }

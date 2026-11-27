@@ -5,21 +5,25 @@ import { KeyboardAvoidingView, Linking, Pressable, ScrollView, StyleSheet, Text,
 import { describeError } from '../api/client';
 import type { AiStatus, HelpArticle, HelpArticleSummary, SupportStatus, SupportTicket, TicketCategory } from '../api/contracts';
 import { api } from '../api/runtime';
-import { Button, EmptyState, LoadingState, ScreenHeader } from '../components';
+import { Button, EmptyState, LoadingState } from '../components';
 import { colors, radius, sizes, spacing, typography } from '../theme';
 import { formatDateTime } from '../trading/format';
 import { useRemote } from '../trading/hooks';
-import { Banner, Card, IconButton, Pill, SectionLabel, Segmented, TextField } from '../ui/kit';
+import { Banner, Card, Chip, IconButton, SectionLabel, Segmented, TextField , Panel } from '../ui/kit';
 import { EmailVerificationCard } from '../auth/EmailVerification';
 import { stripFor } from './AssistantScreen';
 import { ChatThread } from './ChatThread';
 import type { ChatHero } from './ChatThread';
 import { ConversationsSheet } from './ConversationsSheet';
-import { Mono, TerminalStrip } from './terminal';
+import { AiHeader, Mono, StatusPill, TerminalStrip } from './terminal';
 import { useChat } from './useChat';
-import { readable } from '../ui/layout';
+import { aiCheck, marketCheck, serverCheck, ticketsCheck } from './diagnostics';
+import type { CheckResult, Outcome } from './diagnostics';
+import { readable, useLayout } from '../ui/layout';
+import { AiAside } from './AiAside';
 
 const HERO: ChatHero = {
+  tone: 'mint',
   eyebrow: 'AI Support · помощь по приложению',
   title: 'Что случилось?',
   text: 'Опишите, что делали и что увидели — например, текст ошибки. AI Support предложит шаги по справке VeltriX, а если нужен человек — подготовит обращение в поддержку.',
@@ -65,7 +69,7 @@ export function SupportScreen({ onBack, initialAsk, initialArticle }: { onBack: 
   if (status.data === null) {
     return (
       <View style={styles.flex}>
-        <ScreenHeader title="Поддержка" onBack={onBack} />
+        <AiHeader title="Поддержка" onBack={onBack} />
         {status.error !== null ? <EmptyState title="Не удалось связаться с сервером" message={describeError(status.error)} actionLabel="Повторить" onAction={() => void status.reload()} /> : <LoadingState />}
       </View>
     );
@@ -115,9 +119,96 @@ function SupportDesk({
     setTab('tickets');
   };
 
+  const { desktop } = useLayout();
+  const aiThread =
+    chat.loading ? (
+      <LoadingState message="Загружаем диалоги…" />
+    ) : chat.loadError !== null ? (
+      <EmptyState title="Не удалось загрузить диалоги" message={describeError(chat.loadError)} actionLabel="Повторить" onAction={chat.reload} />
+    ) : (
+      <ChatThread
+        product="support"
+        chat={chat}
+        status={ai}
+        hero={HERO}
+        draft={ask}
+        disclaimer="AI Support не просит пароли, коды и сид-фразы · ответы AI могут ошибаться"
+        onOpenArticle={openArticle}
+        onEscalate={(d) => toTicket({ ...d, category: 'other', origin: 'AI Support' })}
+      />
+    );
+  const pageBody = (
+    <ScrollView contentContainerStyle={[styles.content, !desktop && readable]} keyboardShouldPersistTaps="handled">
+      {tab === 'ai' && needsEmail ? (
+        <EmailVerificationCard onVerified={onReload} />
+      ) : tab === 'help' ? (
+        <HelpCenter
+          query={query}
+          setQuery={setQuery}
+          articleId={articleId}
+          setArticleId={setArticleId}
+          aiOn={aiTab}
+          onAsk={(text) => {
+            setAsk(text);
+            setTab('ai');
+          }}
+          onTicket={toTicket}
+        />
+      ) : (
+        <Tickets status={support} draft={draft} />
+      )}
+    </ScrollView>
+  );
+
+  if (desktop) {
+    // Computer: sections on the left (help, AI chat, tickets with statuses), the page in the middle,
+    // and next to the AI chat — its dialog history.
+    const sections: { value: SupportTab; label: string; icon: keyof typeof MaterialIcons.glyphMap; text: string }[] = [
+      { value: 'help', label: 'Справка', icon: 'menu-book', text: 'FAQ по категориям и поиск' },
+      ...(aiTab ? [{ value: 'ai' as const, label: 'AI Support', icon: 'support-agent' as const, text: aiOn ? 'Чат по справке VeltriX' : 'Подтвердите почту' }] : []),
+      { value: 'tickets', label: 'Обращения', icon: 'confirmation-number', text: 'Статусы ваших запросов' },
+    ];
+    return (
+      <KeyboardAvoidingView style={styles.flex} behavior="padding">
+        <AiHeader title="AI Support" subtitle="Помощь по аккаунту, заявкам и техническим вопросам" onBack={onBack} />
+        <TerminalStrip tone={strip.tone} cells={strip.cells} />
+        <View style={styles.desk}>
+          <View style={styles.deskNav} accessibilityRole="tablist" accessibilityLabel="Раздел поддержки">
+            {sections.map((section) => {
+              const active = tab === section.value;
+              return (
+                <Pressable
+                  key={section.value}
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: active }}
+                  onPress={() => setTab(section.value)}
+                  style={({ hovered }: { pressed: boolean; hovered?: boolean }) => [styles.deskNavItem, active && styles.deskNavActive, hovered && !active && styles.deskNavHover]}
+                >
+                  <MaterialIcons name={section.icon} size={20} color={active ? colors.positive : colors.textSecondary} />
+                  <View style={styles.flex}>
+                    <Text style={[typography.bodyStrong, { color: active ? colors.textPrimary : colors.textSecondary }]}>{section.label}</Text>
+                    <Text style={[typography.caption, { color: colors.textTertiary }]}>{section.text}</Text>
+                  </View>
+                </Pressable>
+              );
+            })}
+            <View style={styles.deskNote}>
+              <Text style={[typography.micro, { color: colors.textTertiary }]}>Безопасность</Text>
+              <Text style={[typography.caption, { color: colors.textSecondary }]}>Поддержка VeltriX никогда не просит пароль, коды из писем, ключи и сид-фразы.</Text>
+            </View>
+          </View>
+          <Panel style={styles.deskMain} padded={false} fill glow={tab === 'ai' && aiOn}>
+            {tab === 'ai' && aiOn ? aiThread : pageBody}
+          </Panel>
+          {tab === 'ai' && aiOn ? <AiAside chat={chat} /> : null}
+        </View>
+      </KeyboardAvoidingView>
+    );
+  }
+
   return (
     <KeyboardAvoidingView style={styles.flex} behavior="padding">
-      <ScreenHeader
+      <AiHeader
         title="Поддержка"
         onBack={onBack}
         right={
@@ -133,45 +224,7 @@ function SupportDesk({
       <View style={styles.tabs}>
         <Segmented options={options} value={tab} onChange={(v) => setTab(v)} accessibilityLabel="Раздел поддержки" />
       </View>
-      {tab === 'ai' && aiOn ? (
-        chat.loading ? (
-          <LoadingState message="Загружаем диалоги…" />
-        ) : chat.loadError !== null ? (
-          <EmptyState title="Не удалось загрузить диалоги" message={describeError(chat.loadError)} actionLabel="Повторить" onAction={chat.reload} />
-        ) : (
-          <ChatThread
-            product="support"
-            chat={chat}
-            status={ai}
-            hero={HERO}
-            draft={ask}
-            disclaimer="AI Support не просит пароли, коды и сид-фразы · ответы AI могут ошибаться"
-            onOpenArticle={openArticle}
-            onEscalate={(d) => toTicket({ ...d, category: 'other', origin: 'AI Support' })}
-          />
-        )
-      ) : (
-        <ScrollView contentContainerStyle={[styles.content, readable]} keyboardShouldPersistTaps="handled">
-          {tab === 'ai' && needsEmail ? (
-            <EmailVerificationCard onVerified={onReload} />
-          ) : tab === 'help' ? (
-            <HelpCenter
-              query={query}
-              setQuery={setQuery}
-              articleId={articleId}
-              setArticleId={setArticleId}
-              aiOn={aiTab}
-              onAsk={(text) => {
-                setAsk(text);
-                setTab('ai');
-              }}
-              onTicket={toTicket}
-            />
-          ) : (
-            <Tickets status={support} draft={draft} />
-          )}
-        </ScrollView>
-      )}
+      {tab === 'ai' && aiOn ? aiThread : pageBody}
       <ConversationsSheet visible={sheet} onClose={() => setSheet(false)} chat={chat} title="AI Support" />
     </KeyboardAvoidingView>
   );
@@ -242,14 +295,14 @@ function HelpCenter({
     return (
       <View style={styles.gap}>
         <Pressable accessibilityRole="button" onPress={() => setArticleId(null)} hitSlop={8} style={styles.backLink}>
-          <Text style={[typography.label, styles.accent]}>← К статьям</Text>
+          <Text style={[typography.caption, styles.primary, styles.bold]}>← К статьям</Text>
         </Pressable>
         {article === null ? (
           error !== null ? <Banner tone="error" title={error} /> : <LoadingState />
         ) : (
           <>
             <Card>
-              <Mono color={colors.accent}>{CATEGORY_LABEL[article.category] ?? 'Справка'}</Mono>
+              <Mono color={colors.textSecondary}>{CATEGORY_LABEL[article.category] ?? 'Справка'}</Mono>
               <Text accessibilityRole="header" style={[typography.heading, styles.primary, styles.articleTitle]}>
                 {article.title}
               </Text>
@@ -292,13 +345,14 @@ function HelpCenter({
     <View>
       <TextField label="Поиск по справке" value={query} onChangeText={setQuery} placeholder="Например: комиссия, нет связи, пароль" returnKeyType="search" />
       {error !== null ? <Banner tone="error" title={error} /> : null}
+      {query === '' ? <Diagnostics onOpen={setArticleId} /> : null}
       {query === '' && common.length > 0 ? (
         <>
           <SectionLabel>Частые проблемы</SectionLabel>
           <View style={styles.commonGrid}>
             {common.map((c) => (
               <Pressable key={c.id} accessibilityRole="button" accessibilityLabel={c.article?.title} onPress={() => setArticleId(c.id)} style={({ pressed }) => [styles.common, pressed && styles.pressed]}>
-                <MaterialIcons name={c.icon} size={20} color={colors.accent} />
+                <View style={styles.commonIcon}><MaterialIcons name={c.icon} size={20} color={colors.onSheet} /></View>
                 <Text style={[typography.bodyStrong, styles.primary]} numberOfLines={2}>
                   {c.article?.title}
                 </Text>
@@ -310,9 +364,7 @@ function HelpCenter({
       <SectionLabel>{query === '' ? 'Все статьи' : 'Найдено'}</SectionLabel>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
         {['all', ...categories].map((c) => (
-          <Pressable key={c} accessibilityRole="button" accessibilityState={{ selected: category === c }} onPress={() => setCategory(c)} style={[styles.chip, category === c && styles.chipActive]}>
-            <Text style={[typography.caption, styles.chipText, category === c && styles.chipTextActive]}>{c === 'all' ? 'Все' : (CATEGORY_LABEL[c] ?? c)}</Text>
-          </Pressable>
+          <Chip key={c} label={c === 'all' ? 'Все' : (CATEGORY_LABEL[c] ?? c)} selected={category === c} onPress={() => setCategory(c)} />
         ))}
       </ScrollView>
       {results === null ? <LoadingState message="Ищем…" /> : list.length === 0 ? <Text style={[typography.body, styles.secondary]}>Ничего не нашлось. Попробуйте другие слова{aiOn ? ', спросите AI Support' : ''} или создайте обращение.</Text> : null}
@@ -329,9 +381,72 @@ function HelpCenter({
   );
 }
 
+async function settle<T>(p: Promise<T>): Promise<Outcome<T>> {
+  try {
+    return { ok: true, value: await p };
+  } catch (error) {
+    return { ok: false, error };
+  }
+}
+
+const CHECK_TONE: Readonly<Record<CheckResult['tone'], { icon: keyof typeof MaterialIcons.glyphMap; color: string; label: string }>> = {
+  ok: { icon: 'check-circle', color: colors.positive, label: 'В порядке' },
+  warn: { icon: 'error-outline', color: colors.warning, label: 'Внимание' },
+  error: { icon: 'cancel', color: colors.negative, label: 'Проблема' },
+};
+
+/** «Проверить приложение»: the common problems checked on the real server, with the article for each. */
+function Diagnostics({ onOpen }: { onOpen: (id: string) => void }) {
+  const [running, setRunning] = useState(false);
+  const [results, setResults] = useState<CheckResult[] | null>(null);
+  const run = async () => {
+    setRunning(true);
+    const [me, quotes, ai, support] = await Promise.all([
+      settle(api.me()),
+      settle(api.quotes().then((r) => ({ total: r.quotes.length, live: r.quotes.filter((q) => q.quote !== null).length }))),
+      settle(api.aiStatus()),
+      settle(api.supportStatus()),
+    ]);
+    setResults([serverCheck(me), marketCheck(quotes), aiCheck(ai), ticketsCheck(support)]);
+    setRunning(false);
+  };
+  return (
+    <Card style={styles.diag}>
+      <View style={styles.diagHead}>
+        <View style={styles.commonIcon}><MaterialIcons name="health-and-safety" size={20} color={colors.onSheet} /></View>
+        <View style={styles.flex}>
+          <Text style={[typography.bodyStrong, styles.primary]}>Диагностика</Text>
+          <Text style={[typography.caption, styles.secondary]}>Проверим связь, вход, котировки, AI и обращения на сервере VeltriX.</Text>
+        </View>
+      </View>
+      {results?.map((r) => {
+        const t = CHECK_TONE[r.tone];
+        return (
+          <Pressable
+            key={r.id}
+            accessibilityRole={r.articleId !== undefined ? 'button' : 'text'}
+            accessibilityLabel={`${r.title}: ${t.label}. ${r.text}`}
+            disabled={r.articleId === undefined}
+            onPress={() => r.articleId !== undefined && onOpen(r.articleId)}
+            style={({ pressed }) => [styles.diagRow, pressed && styles.pressed]}
+          >
+            <MaterialIcons name={t.icon} size={18} color={t.color} />
+            <View style={styles.flex}>
+              <Text style={[typography.label, styles.primary]}>{r.title}</Text>
+              <Text style={[typography.caption, styles.secondary]}>{r.text}</Text>
+            </View>
+            {r.articleId !== undefined ? <MaterialIcons name="chevron-right" size={18} color={colors.textTertiary} /> : null}
+          </Pressable>
+        );
+      }) ?? null}
+      <Button label={running ? 'Проверяем…' : results === null ? 'Проверить приложение' : 'Проверить ещё раз'} variant="secondary" disabled={running} onPress={() => void run()} />
+    </Card>
+  );
+}
+
 const STATUS_VIEW: Readonly<Record<SupportTicket['status'], { label: string; tone: 'accent' | 'warning' | 'negative'; text: string }>> = {
   forwarded: { label: 'Передано', tone: 'accent', text: 'Получено поддержкой. Ответ придёт на почту аккаунта.' },
-  pending: { label: 'Ожидает отправки', tone: 'warning', text: 'Сохранено на сервере. Канал поддержки сейчас не отвечает — отправим автоматически.' },
+  pending: { label: 'Ожидает обработки', tone: 'warning', text: 'Сохранено на сервере. Канал поддержки сейчас не отвечает — отправим автоматически.' },
   failed: { label: 'Не доставлено', tone: 'negative', text: 'Передать не удалось. Напишите нам на почту — так вопрос точно не потеряется.' },
 };
 
@@ -352,6 +467,27 @@ function Tickets({ status, draft }: { status: SupportStatus; draft: TicketDraft 
     setSent(null);
   }, [draft]);
   const valid = subject.trim().length >= 3 && message.trim().length >= 10;
+  // Phase 9: the server suggests the category from the text; the user can still pick another one.
+  const [picked, setPicked] = useState(draft?.category !== undefined && draft.category !== 'other');
+  const [suggested, setSuggested] = useState<string | null>(null);
+  useEffect(() => {
+    const text = `${subject}\n${message}`.trim();
+    if (picked || text.length < 8) return;
+    const timer = setTimeout(() => {
+      api
+        .classifySupport(text)
+        .then((c) => {
+          setCategory(c.category);
+          setSuggested(c.label);
+        })
+        .catch(() => undefined);
+    }, 500);
+    return () => clearTimeout(timer);
+  }, [subject, message, picked]);
+  // Honest about who reads it: without a connected helpdesk a ticket waits, nobody answers yet.
+  const pendingText = status.operatorConnected
+    ? STATUS_VIEW.pending.text
+    : 'Сохранено на сервере и ожидает обработки. Оператор поддержки к этому серверу пока не подключён — обращение передадут, когда он появится. Ответы на частые вопросы — в справке.';
 
   if (!status.ticketsEnabled) {
     return (
@@ -369,19 +505,35 @@ function Tickets({ status, draft }: { status: SupportStatus; draft: TicketDraft 
       <Card>
         {sent !== null ? (
           <View style={styles.gapBottom}>
-            <Banner tone="info" title={sent.status === 'forwarded' ? 'Обращение передано в поддержку' : 'Обращение сохранено, отправим при восстановлении связи'} message="Ответ придёт на почту аккаунта." />
+            <Banner
+              tone="info"
+              title={sent.status === 'forwarded' ? 'Обращение передано в поддержку' : status.operatorConnected ? 'Обращение сохранено, отправим при восстановлении связи' : 'Обращение сохранено и ожидает обработки'}
+              message={sent.status === 'forwarded' || status.operatorConnected ? 'Ответ придёт на почту аккаунта.' : 'Оператор пока не подключён: живой ответ не придёт сразу. Статус — в списке ниже.'}
+            />
           </View>
         ) : draft !== null && message === draft.message ? (
           <View style={styles.gapBottom}>
             <Banner tone="info" title={`Черновик из ${draft.origin}`} message="Проверьте и дополните текст перед отправкой. Пароли, коды и ключи не добавляйте." />
           </View>
         ) : null}
+        {!status.operatorConnected ? (
+          <View style={styles.gapBottom}>
+            <Banner tone="warning" title="Оператор поддержки пока не подключён" message="Обращение сохранится со статусом «ожидает обработки». Быстрые ответы — в справке и в чате AI Support." />
+          </View>
+        ) : null}
         <Text style={[typography.label, styles.secondary, styles.gapBottom]}>Тема обращения</Text>
+        {suggested !== null && !picked ? <Text style={[typography.caption, styles.secondary, styles.gapBottom]}>Категория определена по тексту: {suggested}. Можно выбрать другую.</Text> : null}
         <View style={styles.categoryRow}>
           {TICKET_CATEGORIES.map((c) => (
-            <Pressable key={c.value} accessibilityRole="button" accessibilityState={{ selected: category === c.value }} onPress={() => setCategory(c.value)} style={[styles.chip, category === c.value && styles.chipActive]}>
-              <Text style={[typography.caption, styles.chipText, category === c.value && styles.chipTextActive]}>{c.label}</Text>
-            </Pressable>
+            <Chip
+              key={c.value}
+              label={c.label}
+              selected={category === c.value}
+              onPress={() => {
+                setCategory(c.value);
+                setPicked(true);
+              }}
+            />
           ))}
         </View>
         <TextField label="Кратко" value={subject} onChangeText={setSubject} maxLength={120} />
@@ -424,9 +576,9 @@ function Tickets({ status, draft }: { status: SupportStatus; draft: TicketDraft 
                     <Text style={[typography.bodyStrong, styles.primary, styles.flexShrink]} numberOfLines={expanded ? undefined : 1}>
                       {t.subject}
                     </Text>
-                    <Pill label={view.label} tone={view.tone} />
+                    <StatusPill label={view.label} tone={view.tone === 'accent' ? 'live' : view.tone === 'warning' ? 'warn' : 'off'} dot onGraphite />
                   </View>
-                  <Text style={[typography.caption, styles.secondary]}>{view.text}</Text>
+                  <Text style={[typography.caption, styles.secondary]}>{t.status === 'pending' ? pendingText : view.text}</Text>
                   <Mono>{`${formatDateTime(t.createdAt)} · ${t.id.slice(0, 12)}`}</Mono>
                   {expanded ? (
                     <Text selectable style={[typography.body, styles.secondary, styles.ticketText]}>
@@ -445,6 +597,16 @@ function Tickets({ status, draft }: { status: SupportStatus; draft: TicketDraft 
 }
 
 const styles = StyleSheet.create({
+  diag: { gap: spacing.sm, marginTop: spacing.md },
+  diagHead: { flexDirection: 'row', gap: spacing.md, alignItems: 'flex-start' },
+  diagRow: { flexDirection: 'row', gap: spacing.sm, alignItems: 'flex-start', paddingVertical: spacing.xs, minHeight: 44 },
+  desk: { flex: 1, flexDirection: 'row', gap: spacing.md, padding: spacing.md, width: '100%', maxWidth: 1480, alignSelf: 'center', minHeight: 0 },
+  deskNav: { width: 240, gap: spacing.xs },
+  deskNavItem: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, padding: spacing.md, borderRadius: radius.md, borderWidth: 1, borderColor: 'transparent' },
+  deskNavActive: { backgroundColor: colors.positiveMuted, borderColor: 'rgba(59, 224, 161, 0.3)' },
+  deskNavHover: { backgroundColor: colors.surface },
+  deskNote: { marginTop: spacing.lg, gap: spacing.xs, padding: spacing.md, borderRadius: radius.md, borderWidth: 1, borderColor: colors.hairlineStrong },
+  deskMain: { flex: 1, minWidth: 0 },
   flex: { flex: 1 },
   flexShrink: { flexShrink: 1 },
   actions: { flexDirection: 'row', gap: 4 },
@@ -452,31 +614,18 @@ const styles = StyleSheet.create({
   content: { padding: sizes.screenPadding, paddingBottom: spacing.xxl },
   primary: { color: colors.textPrimary },
   secondary: { color: colors.textSecondary },
-  accent: { color: colors.accent },
   pressed: { opacity: 0.72 },
   gap: { gap: spacing.sm },
   gapBottom: { marginBottom: spacing.sm },
-  backLink: { minHeight: 36, justifyContent: 'center' },
+  backLink: { minHeight: 36, alignSelf: 'flex-start', justifyContent: 'center', paddingHorizontal: spacing.md, borderRadius: radius.pill, backgroundColor: colors.surfaceHigh },
   articleTitle: { marginTop: spacing.xs, marginBottom: spacing.sm },
   commonGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginBottom: spacing.sm },
-  common: {
-    flexGrow: 1,
-    flexBasis: '46%',
-    minHeight: 84,
-    gap: spacing.sm,
-    padding: spacing.md,
-    borderRadius: radius.md,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
+  common: { flexGrow: 1, flexBasis: '46%', minHeight: 96, gap: spacing.sm, padding: spacing.md, borderRadius: radius.xl, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.hairline },
+  commonIcon: { width: 36, height: 36, borderRadius: 18, backgroundColor: colors.sheet, alignItems: 'center', justifyContent: 'center' },
+  bold: { fontWeight: '700' },
   chips: { gap: spacing.xs, paddingBottom: spacing.md },
-  chip: { minHeight: 36, justifyContent: 'center', paddingHorizontal: spacing.md, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface },
-  chipActive: { backgroundColor: colors.surfaceHigh, borderColor: colors.borderStrong },
-  chipText: { color: colors.textSecondary },
-  chipTextActive: { color: colors.textPrimary, fontWeight: '700' },
   categoryRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginBottom: spacing.md },
-  article: { gap: 4, paddingVertical: spacing.md, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
+  article: { gap: 4, padding: spacing.lg, marginBottom: spacing.sm, borderRadius: radius.xl, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.hairline },
   ticket: { marginBottom: spacing.sm, gap: spacing.xs },
   ticketText: { marginTop: spacing.xs },
   between: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing.sm },

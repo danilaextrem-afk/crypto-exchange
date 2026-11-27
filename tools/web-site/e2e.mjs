@@ -25,7 +25,7 @@ if (!process.env.SKIP_BUILD) {
   rmSync(dist, { recursive: true, force: true });
   const env = { ...process.env };
   delete env.EXPO_PUBLIC_VELTRIX_API_URL; // the site uses its own origin
-  execFileSync('npx', ['expo', 'export', '--platform', 'web', '--output-dir', dist], { cwd: mobileDir, env, stdio: ['ignore', 'ignore', 'inherit'] });
+  execFileSync('npx', ['expo', 'export', '--platform', 'web', '--output-dir', dist, '--clear'], { cwd: mobileDir, env, stdio: ['ignore', 'ignore', 'inherit'] });
   console.log('built the website with expo export -p web');
 }
 
@@ -60,7 +60,8 @@ await new Promise((resolve, reject) => {
 
 const require = createRequire(join(root, 'tools', 'web-preview', 'e2e.mjs'));
 const { chromium } = require('playwright');
-const browser = await chromium.launch();
+// CI uses Playwright's bundled Chromium; E2E_BROWSER_PATH points at a system Chrome for local runs.
+const browser = await chromium.launch(process.env.E2E_BROWSER_PATH ? { executablePath: process.env.E2E_BROWSER_PATH, args: ['--no-sandbox'] } : {});
 const results = [];
 const pageErrors = [];
 let failed = false;
@@ -124,15 +125,16 @@ await step('registration on the site → signed in; the session is an HttpOnly c
   if (readable.includes('vx_session')) throw new Error('document.cookie exposes the session');
 });
 
-await step('desktop layout: sidebar navigation with the brand; dashboard in a centred column', async () => {
-  await page.getByRole('tab', { name: 'Торговля' }).waitFor();
+await step('desktop layout: sidebar with every section (market, AI, account) and the live status line; two-column dashboard', async () => {
+  for (const name of ['Главная', 'Рынок', 'Терминал', 'Портфель', 'История', 'AI Assistant', 'AI Support', 'Настройки', 'О платформе']) await page.getByRole('link', { name, exact: true }).waitFor();
+  await text('Поток котировок: подключён').waitFor({ timeout: 20_000 });
   await text('КАПИТАЛИЗАЦИЯ РЫНКА').waitFor({ timeout: 15_000 });
   await page.waitForTimeout(800);
   await shot('02-dashboard-desktop');
 });
 
 await step('terminal on desktop: chart, order book and order panel side by side', async () => {
-  await page.getByRole('tab', { name: 'Торговля' }).click();
+  await page.getByRole('link', { name: 'Терминал', exact: true }).click();
   await text('LIVE').waitFor({ timeout: 20_000 });
   await text('цены биржи без спреда VeltriX').waitFor({ timeout: 15_000 });
   await page.getByRole('tab', { name: 'Стакан', exact: true }).waitFor();
@@ -159,27 +161,28 @@ await step('limit order: reserve, open list, Esc closes the cancel dialog withou
   await page.getByLabel('Количество, BTC').fill('0.001');
   await page.getByRole('button', { name: 'Выставить: покупка BTC' }).click();
   await page.getByRole('alertdialog').getByRole('button', { name: 'Купить' }).click();
-  await text('Открытые заявки · 1').waitFor({ timeout: 15_000 });
+  await page.getByRole('button', { name: /Отменить заявку: покупка/ }).waitFor({ timeout: 15_000 });
   await text('В резерве заявок: 59,059 USDT').waitFor();
   await page.getByRole('button', { name: /Отменить заявку: покупка/ }).click();
   await page.getByRole('alertdialog').waitFor();
   await page.keyboard.press('Escape');
   await page.getByRole('alertdialog').waitFor({ state: 'detached' });
-  await text('Открытые заявки · 1').waitFor();
+  await page.getByRole('button', { name: /Отменить заявку: покупка/ }).waitFor();
   await shot('05-limit-open-desktop');
   await page.getByRole('button', { name: /Отменить заявку: покупка/ }).click();
   await page.getByRole('alertdialog').getByRole('button', { name: 'Отменить заявку' }).click();
-  await page.getByText('Открытые заявки · 1').waitFor({ state: 'detached', timeout: 15_000 });
+  await page.getByRole('button', { name: /Отменить заявку: покупка/ }).waitFor({ state: 'detached', timeout: 15_000 });
 });
 
 await step('portfolio, markets, history from the same account', async () => {
-  await page.getByRole('tab', { name: 'Портфель' }).click();
+  await page.getByRole('link', { name: 'Портфель', exact: true }).click();
   await text('Стоимость демо-счёта').waitFor({ timeout: 15_000 });
   await text('BTC').waitFor();
   await page.waitForTimeout(600);
   await shot('06-portfolio-desktop');
-  await page.getByRole('tab', { name: 'Рынок' }).click();
+  await page.getByRole('link', { name: 'Рынок', exact: true }).click();
   await text('Ethereum').waitFor({ timeout: 15_000 });
+  await text('Диапазон 24ч').waitFor();
   await page.waitForTimeout(600);
   await shot('07-markets-desktop');
 });
@@ -205,9 +208,63 @@ await step('a deep link reloads into the same signed-in page (session survives r
   await text('LIVE').waitFor({ timeout: 20_000 });
 });
 
+await step('Phase 11 on the desktop terminal: panels are toggled, the layout changes and is remembered after a reload; stop order types are in the form', async () => {
+  const button = (name) => page.getByRole('button', { name, exact: false }).first();
+  await button('Настроить панели терминала').click();
+  await button('Глубина рынка: скрыто').click();
+  await page.getByLabel(/^Глубина рынка: на покупку/).first().waitFor({ timeout: 15_000 });
+  await button('Стакан и сделки: показано').click();
+  await page.getByRole('tab', { name: 'Стакан', exact: true }).waitFor({ state: 'detached', timeout: 10_000 });
+  await button('Форма заявки слева: выключено').click();
+  const form = await page.getByText('Количество, BTC').first().boundingBox();
+  const depth = await page.getByLabel(/^Глубина рынка: на покупку/).first().boundingBox();
+  if (form === null || depth === null || !(form.x < depth.x)) throw new Error(`the order form did not move to the left: form x=${form?.x}, depth x=${depth?.x}`);
+  await page.waitForTimeout(600);
+  await shot('09-terminal-panels-desktop');
+  await page.reload();
+  await page.getByLabel(/^Глубина рынка: на покупку/).first().waitFor({ timeout: 20_000 });
+  if ((await page.getByRole('tab', { name: 'Стакан', exact: true }).count()) !== 0) throw new Error('the hidden order book came back after a reload');
+  await button('Настроить панели терминала').click();
+  await button('Вернуть панели по умолчанию').click();
+  await page.getByRole('tab', { name: 'Стакан', exact: true }).waitFor({ timeout: 10_000 });
+  await page.getByLabel(/^Глубина рынка: на покупку/).first().waitFor({ state: 'detached', timeout: 10_000 });
+  await button('Настроить панели терминала').click();
+  // Conditional orders in the same form.
+  await page.getByRole('tab', { name: 'Стоп', exact: true }).click();
+  await page.getByText(/Стоп-лосс|Стоп-маркет/).first().waitFor({ timeout: 10_000 });
+  await page.getByText(/OCO/).first().waitFor();
+});
+
+await step('Phase 12 on the desktop terminal: the «Источники цен» panel — execution feed and three venues for comparison', async () => {
+  const button = (name) => page.getByRole('button', { name, exact: false }).first();
+  await page.goto(`${BASE}/trade`);
+  await button('Настроить панели терминала').click();
+  await button('Источники цен: скрыто').click();
+  await page.getByText('Цена сходится с другими биржами').first().waitFor({ timeout: 20_000 });
+  for (const venue of ['OKX', 'Kraken', 'Coinbase']) await page.getByLabel(new RegExp(`^${venue}, для сравнения: На связи, покупка`)).first().waitFor({ timeout: 15_000 });
+  await page.getByLabel(/Bybit, источник исполнения: На связи/).first().waitFor();
+  await page.getByText(/VeltriX на них не торгует/).first().waitFor();
+  await page.getByText('Цена сходится с другими биржами').first().scrollIntoViewIfNeeded();
+  await page.waitForTimeout(500);
+  await shot('12-price-sources-desktop');
+  await button('Вернуть панели по умолчанию').click();
+  await button('Настроить панели терминала').click();
+});
+
+await step('Phase 11 pages on the site: analytics from the server ledger, trade journal with the fills of this account', async () => {
+  await page.goto(`${BASE}/analytics`);
+  await page.getByText(/Реализованн/i).first().waitFor({ timeout: 20_000 });
+  await page.waitForTimeout(600);
+  await shot('10-analytics-desktop');
+  await page.goto(`${BASE}/journal`);
+  await page.getByText(/BTC\/USDT|BTCUSDT/).first().waitFor({ timeout: 20_000 });
+  await page.waitForTimeout(600);
+  await shot('11-journal-desktop');
+});
+
 await step('sign out clears the cookie; the landing is back', async () => {
   await page.goto(`${BASE}/`);
-  await page.getByRole('tab', { name: 'Профиль' }).click();
+  await page.getByRole('link', { name: /^Профиль/ }).click();
   await page.getByRole('button', { name: /Выйти/ }).first().click();
   const dialog = page.getByRole('alertdialog');
   if (await dialog.isVisible().catch(() => false)) await dialog.getByRole('button', { name: /Выйти/ }).last().click();
@@ -232,7 +289,7 @@ for (const [label, viewport] of [
     await p.getByRole('button', { name: 'У меня есть аккаунт' }).click();
     await p.getByLabel('Почта').fill(email);
     await p.getByLabel('Пароль', { exact: true }).fill(password);
-    await p.getByRole('button', { name: 'Войти' }).last().click();
+    await p.getByRole('button', { name: 'Войти', exact: true }).last().click();
     await p.getByText('Демо-счёт').first().waitFor({ timeout: 20_000 });
     await p.getByRole('tab', { name: 'Торговля' }).click();
     await p.getByText('LIVE', { exact: true }).first().waitFor({ timeout: 20_000 });

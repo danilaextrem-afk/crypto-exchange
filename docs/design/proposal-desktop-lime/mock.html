@@ -1,0 +1,70 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>VeltriX — предложение: лаймовый сайт</title>
+<style>
+:root{--lime:#D2F5A0;--ink:#0A0D0A;--muted:rgba(10,13,10,.62);--black:#000;--g1:#111414;--g2:#1E2323;--g3:#252B2B;--t1:#F4F6F2;--t2:#ACB3B0;--t3:#828B89;--up:#3BE0A1;--down:#FF5F57;--neon:#C6FF00}
+*{box-sizing:border-box;margin:0;font-family:-apple-system,"SF Pro Display","Segoe UI",Inter,Roboto,sans-serif}
+body{background:#060707;color:var(--t1);width:1440px;height:900px;display:flex;overflow:hidden}
+.side{width:236px;background:#000;border-right:1px solid rgba(244,246,242,.08);padding:20px 14px;display:flex;flex-direction:column;gap:4px}
+.brand{font-weight:800;font-size:20px;padding:4px 10px 18px}.brand b{color:var(--neon)}
+.grp{font-size:10px;letter-spacing:.9px;color:var(--t3);font-weight:700;margin:12px 12px 6px;text-transform:uppercase}
+.it{padding:11px 14px;border-radius:14px;color:var(--t2);font-weight:600;font-size:15px}
+.it.on{background:var(--lime);color:var(--ink)}
+.main{flex:1;padding:22px 26px;display:grid;grid-template-columns:1.05fr 1fr;grid-template-rows:auto 1fr;gap:18px}
+.hero{background:var(--lime);color:var(--ink);border-radius:36px;padding:28px 30px;position:relative;overflow:hidden;min-height:330px}
+.row{display:flex;justify-content:space-between;align-items:center}
+.av{width:52px;height:52px;border-radius:50%;background:var(--ink);color:var(--lime);display:grid;place-items:center;font-weight:800;font-size:22px}
+.circ{width:48px;height:48px;border-radius:50%;border:1.5px solid rgba(10,13,10,.85);display:grid;place-items:center;font-size:20px}
+.lbl{font-weight:600;font-size:16px;margin-top:34px}
+.bal{font-size:64px;font-weight:600;letter-spacing:-2px;line-height:1.1}
+.pill{display:inline-block;background:var(--ink);color:var(--lime);border-radius:99px;padding:6px 14px;font-weight:700;font-size:14px;margin-right:8px}
+.pnl{position:absolute;right:-10px;top:90px;transform:rotate(18deg);background:var(--ink);color:var(--lime);border-radius:99px;padding:8px 22px 8px 8px;font-weight:700;font-size:18px;display:flex;gap:10px;align-items:center}
+.pnl i{width:30px;height:30px;border-radius:50%;background:#1D221B;display:grid;place-items:center;font-style:normal}
+.arc{position:absolute;right:30px;bottom:24px;display:flex;gap:14px}
+.hatch{position:absolute;width:150px;height:80px;border-radius:50%;left:260px;top:30px;transform:rotate(-24deg);background:repeating-linear-gradient(55deg,rgba(10,13,10,.55) 0 1.4px,transparent 1.4px 7px)}
+.sheet{background:#000;border-radius:36px;padding:22px 24px;border:1px solid rgba(244,246,242,.07)}
+.h{font-weight:800;font-size:17px;margin-bottom:6px}.sub{color:var(--t2);font-size:12px;margin-bottom:8px}
+.coin{display:flex;align-items:center;gap:14px;padding:12px 0;border-bottom:1px solid rgba(244,246,242,.06)}
+.ci{width:42px;height:42px;border-radius:50%;background:#22262A;display:grid;place-items:center;color:var(--t2);font-weight:700}
+.cn{flex:1}.cn b{display:block;font-size:16px}.cn span{color:var(--t2);font-size:12px}
+.cp{text-align:right}.cp b{display:block;font-size:16px}.cp span{font-size:12px}
+.term{grid-column:2;grid-row:1/3;display:flex;flex-direction:column;gap:16px}
+.chart{background:#151818;border-radius:28px;height:300px;position:relative;overflow:hidden;padding:16px}
+.tools{position:absolute;left:14px;top:16px;display:flex;flex-direction:column;gap:10px}
+.tools div{width:40px;height:40px;border-radius:50%;background:rgba(37,43,43,.92);display:grid;place-items:center;color:var(--t2)}
+.tools .on{background:var(--lime);color:var(--ink)}
+.c{position:absolute;bottom:40px;width:9px;border-radius:1px}
+.form{background:#000;border-radius:32px;padding:18px;display:flex;flex-direction:column;gap:12px;position:relative;z-index:2}
+.seg{display:flex;background:#000;border:1px solid rgba(244,246,242,.12);border-radius:99px;padding:4px}
+.seg div{flex:1;text-align:center;padding:11px;border-radius:99px;color:var(--t2);font-weight:700;font-size:14px}.seg .on{background:var(--lime);color:var(--ink)}
+.fld{background:#232726;border-radius:18px;padding:16px 18px;display:flex;justify-content:space-between;color:var(--t2)}.fld b{color:var(--t1)}
+.btns{display:flex;gap:10px}.btns div{flex:1;text-align:center;padding:15px;border-radius:99px;background:#232726;font-weight:700}
+.price{background:var(--lime);color:var(--ink);border-radius:32px;padding:56px 26px 22px;margin-top:-50px}
+.big{font-size:52px;font-weight:700;letter-spacing:-1.6px}
+.tag{position:absolute;right:16px;top:12px;font-size:11px;color:var(--t3);letter-spacing:.8px;font-weight:700}
+</style></head><body>
+<div class="side"><div class="brand">Veltri<b>X</b></div>
+<div class="grp">Рынок</div><div class="it on">Главная</div><div class="it">Рынок</div><div class="it">Терминал</div><div class="it">Портфель</div><div class="it">История</div>
+<div class="grp">Интеллект</div><div class="it">AI Assistant</div><div class="it">AI Support</div>
+<div class="grp">Аккаунт</div><div class="it">Профиль</div><div class="it">Настройки</div><div class="it">О платформе</div></div>
+<div class="main">
+ <div class="hero"><div class="hatch"></div>
+  <div class="row"><div class="av">S</div><div style="display:flex;gap:10px"><div class="circ">🔔</div><div class="circ">💬</div></div></div>
+  <div class="lbl">Демо-счёт (USDT)</div><div class="bal">9 972,79</div>
+  <div style="margin-top:10px"><span class="pill">▼ −0,27 %</span></div>
+  <div class="pnl"><i>🚀</i>PnL −27,20</div>
+  <div class="arc"><div class="circ">☆</div><div class="circ">⇄</div><div class="circ">⟳</div><div class="circ">🔔</div><div class="circ">＋</div></div>
+ </div>
+ <div class="term">
+  <div class="chart"><div class="tag">BTC/USDT · 1 Ч · МАКЕТ</div><div class="tools"><div class="on">〰</div><div>＋</div><div>−</div></div>
+   <script>for(let i=0;i<46;i++){const h=20+Math.abs(Math.sin(i*.7)*90)+i*1.3,up=Math.sin(i*1.3)>-.2;document.write(`<div class="c" style="left:${70+i*13}px;height:${30+Math.abs(Math.cos(i))*40}px;bottom:${40+h}px;background:${up?'#3BE0A1':'#FF5F57'}"></div>`)}</script>
+  </div>
+  <div class="form"><div class="seg"><div class="on">Лимит</div><div>По рынку</div></div>
+   <div class="fld">Цена <b>59 000 USDT</b></div><div class="fld">Количество <b>0,01 BTC</b></div>
+   <div class="btns"><div style="color:var(--down)">Продать</div><div style="color:var(--lime);border:1px solid rgba(210,245,160,.35)">Купить</div></div></div>
+  <div class="price"><div class="row"><b style="font-size:22px">BTC/USDT</b><span style="font-size:13px">За 24 ч <b>▲ +1,61%</b></span></div><div class="big">60 060,51</div><div style="color:var(--muted)">Продажа 59 940,00 · спред 0,1%</div></div>
+ </div>
+ <div class="sheet"><div class="h">Популярные монеты</div><div class="sub">Крупнейшие по рыночной капитализации</div>
+  <div class="coin"><div class="ci">B</div><div class="cn"><b>Bitcoin</b><span>BTC</span></div><div class="cp"><b>$60 000,00</b><span style="color:var(--down)">▼ 1,50%</span></div></div>
+  <div class="coin"><div class="ci">E</div><div class="cn"><b>Ethereum</b><span>ETH</span></div><div class="cp"><b>$3 000,00</b><span style="color:var(--up)">▲ 3,64%</span></div></div>
+  <div class="coin"><div class="ci">S</div><div class="cn"><b>Solana</b><span>SOL</span></div><div class="cp"><b>$150,00</b><span style="color:var(--down)">▼ 5,41%</span></div></div>
+ </div>
+</div></body></html>

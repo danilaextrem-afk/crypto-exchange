@@ -1,3 +1,4 @@
+import { CATEGORY_LABEL, classifySupportText } from '../ai/support-classifier.ts';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AccountsService, AuthContext } from '../accounts/accounts-service.ts';
@@ -5,6 +6,10 @@ import type { AiService } from '../ai/ai-service.ts';
 import { getArticle, searchArticles } from '../ai/help-center.ts';
 import type { SupportService } from '../ai/support-service.ts';
 import type { AuditLog } from '../security/audit-log.ts';
+import type { SecurityMonitor } from '../security/security-monitor.ts';
+import type { IntegrityReport } from '../ops/integrity.ts';
+import { routeGroup } from '../ops/metrics.ts';
+import type { MetricSample, Metrics } from '../ops/metrics.ts';
 import type { WatchlistService } from '../watchlist/watchlist-service.ts';
 import type { AlertInput, AlertsService } from '../alerts/alerts-service.ts';
 import type { Clock } from '../common/clock.ts';
@@ -12,7 +17,8 @@ import { AppError, ErrorCodes, isAppError } from '../common/errors.ts';
 import type { Logger } from '../common/logger.ts';
 import { clientIp } from '../common/net.ts';
 import { RateLimiter } from '../common/rate-limiter.ts';
-import { badRequest, BodyReader, cursorParam, intParam } from '../common/validate.ts';
+import { badRequest, BodyReader, cursorParam, intParam, plainDecimalFromNumber } from '../common/validate.ts';
+import { Decimal } from '../common/decimal.ts';
 import type { AppConfig } from '../config/config.ts';
 import type { AlertCondition, ApiErrorBody, TicketCategory, UserSettings } from '../contracts/api-types.ts';
 import type { DemoLedger } from '../demo-trading/demo-ledger.ts';
@@ -24,8 +30,26 @@ import type { MarketStatsService } from '../market-data/market-stats.ts';
 import type { CandleInterval } from '../contracts/api-types.ts';
 import type { NotificationsService } from '../notifications/notifications-service.ts';
 import type { PortfolioService } from '../portfolio/portfolio-service.ts';
-import { parsePlaceOrder } from './order-request.ts';
+import type { ReconciliationService } from '../accounting/reconciliation.ts';
+import type { AdminService, Permission, Role } from '../admin/admin-service.ts';
+import { ROLES, TICKET_PRIORITY, TICKET_PROGRESS } from '../admin/admin-service.ts';
+import type { FeatureFlags, FlagKey } from '../admin/feature-flags.ts';
+import { FLAGS } from '../admin/feature-flags.ts';
+import type { CommunityService } from '../community/community-service.ts';
+import { communityRoutes } from '../community/community-routes.ts';
+import type { ComplianceBundle } from '../compliance/compliance-service.ts';
+import { complianceRoutes } from '../compliance/compliance-routes.ts';
+import type { LiquidityAggregator } from '../liquidity/aggregator.ts';
+import { loadIntelligence } from '../market-data/intelligence.ts';
+import { JournalService, parseJournalUpdate } from '../journal/journal-service.ts';
+import { parsePlaceOco, parsePlaceOrder } from './order-request.ts';
+import type { FuturesService } from '../futures/futures-service.ts';
+import { parseFuturesClose, parseFuturesOpen, parseFuturesPreview, parseFuturesProtect } from '../futures/futures-request.ts';
 import { toBookView, toPublicConfig, toQuoteView, toStatusView } from './presenters.ts';
+import type { PasskeyService } from '../security/webauthn/passkey-service.ts';
+import { passkeyRoutes } from './passkey-routes.ts';
+import { liveModeRoutes } from './mode-router.ts';
+import type { LiveTradingModule } from './mode-router.ts';
 
 export interface HttpApiOptions {
   readonly config: AppConfig;
@@ -48,7 +72,45 @@ export interface HttpApiOptions {
   readonly candles?: CandleService;
   /** 24h statistics and recent public trades (Phase 5 M3); optional for older tests. */
   readonly marketStats?: MarketStatsService;
+  /** Phase 11: the trader's journal. */
+  readonly journal?: JournalService;
+  /** Phase 12: reference price venues and the price check; optional for older tests. */
+  readonly liquidity?: LiquidityAggregator;
+  /** Phase 12: reconciliation of the DEMO books (ops only). */
+  readonly reconciliation?: ReconciliationService;
+  /** Final release: staff roles and actions; feature flags and maintenance. Optional for older tests. */
+  readonly admin?: AdminService;
+  readonly flags?: FeatureFlags;
+  /** Futures simulator (DEMO); optional for older tests. */
+  readonly futures?: FuturesService;
+  /** Community module (posts, reports, moderation); optional for older tests. */
+  readonly community?: CommunityService;
+  /** Compliance layer (KYC/AML readiness, consents, staff review); optional for older tests. */
+  readonly compliance?: ComplianceBundle;
+  /** Final release: what the admin overview shows about the other subsystems. */
+  readonly adminStatus?: () => Record<string, unknown>;
+  /** Phase 10: request counters and latency histograms (GET /v1/ops/metrics). Optional for older tests. */
+  readonly metrics?: Metrics;
+  /** Phase 10: scanner / guessing detection. Optional for older tests. */
+  readonly securityMonitor?: SecurityMonitor;
+  /** Phase 10: gauges of the other subsystems for /v1/ops/metrics (database, WebSocket, market data, process). */
+  readonly gauges?: () => MetricSample[];
+  /** Phase 10: read-only accounting integrity check (GET /v1/ops/integrity). */
+  readonly integrity?: () => IntegrityReport;
+  /** Phase 10: throws when the database does not answer; used by /ready. */
+  readonly dbPing?: () => void;
+  /** Passkeys (WebAuthn): routes in passkey-routes.ts. Optional for older tests. */
+  readonly passkeys?: PasskeyService;
+  /** LIVE trading (mounted through the mode router); optional for older tests. */
+  readonly live?: LiveTradingModule;
 }
+
+/** Said with every comparison: other venues' prices are never VeltriX liquidity. */
+export const LIQUIDITY_DISCLOSURE =
+  'DEMO-заявки VeltriX исполняет только по стакану Bybit со спредом VeltriX. Цены других бирж показаны для сравнения и контроля качества данных: VeltriX на них не торгует и их ликвидностью не располагает.';
+
+/** A 6-digit code from the authenticator app, or a recovery code «abcd-efgh». */
+const MFA_CODE_FIELD = { max: 16, pattern: /^(\s*\d{3}\s*\d{3}\s*|\s*[A-Za-z0-9]{4}-[A-Za-z0-9]{4}\s*)$/, hint: 'code must be 6 digits from the authenticator app or a recovery code like abcd-efgh' };
 
 interface Ctx {
   readonly req: IncomingMessage;
@@ -77,13 +139,14 @@ interface Route {
   readonly handler: (ctx: Ctx) => Promise<Result> | Result;
 }
 
+const FUTURES_ID_RE = /^fut_pos_[A-Za-z0-9-]{1,64}$/;
 const ORDER_ID_RE = /^demo_ord_[A-Za-z0-9-]{1,64}$/;
 const ID_RE = /^[a-z]{3}_[A-Za-z0-9-]{8,64}$/;
 const COIN_ID_RE = /^[a-z0-9][a-z0-9-]{0,99}$/;
 const SYMBOL_PARAM_RE = /^[A-Z0-9]{4,20}$/;
 const EMAIL_FIELD = { max: 254, hint: 'email must be an e-mail address' } as const;
 const PASSWORD_FIELD = { min: 1, max: 128, trim: false } as const;
-const SETTING_NAMES: ReadonlyArray<keyof UserSettings> = ['hideBalances', 'confirmOrders', 'notifyOrderFills', 'deviceNotifications'];
+const SETTING_NAMES: ReadonlyArray<keyof UserSettings> = ['hideBalances', 'confirmOrders', 'notifyOrderFills', 'deviceNotifications', 'notifyMarketMoves'];
 const TICKET_CATEGORIES: readonly TicketCategory[] = ['account', 'trading', 'market_data', 'bug', 'other'];
 
 const BASE_HEADERS: Readonly<Record<string, string>> = {
@@ -128,13 +191,56 @@ function alertInput(reader: BodyReader): AlertInput {
     image: image ?? null,
     currency: reader.optionalString('currency', { max: 5, pattern: /^[a-z]{2,5}$/, hint: 'currency must be a CoinGecko vs_currency like "usd"' }) ?? 'usd',
     condition: reader.oneOf<AlertCondition>('condition', ['above', 'below']),
-    targetPrice: reader.decimal('targetPrice', { positive: true }),
+    targetPrice: reader.has('changePercent') ? Decimal.ZERO : reader.decimal('targetPrice', { positive: true }),
+    ...(reader.has('changePercent') ? { changePercent: reader.decimal('changePercent', { positive: true }) } : {}),
   };
 }
 
+/**
+ * Phase 11: a «change by N %» alert gets its target from the current CoinGecko price (the same source
+ * the checker uses): N % above it for "above", N % below for "below". No price → 503, nothing stored.
+ */
+async function withPercentTarget(input: AlertInput, gateway: CoinGeckoGateway): Promise<AlertInput> {
+  if (input.changePercent === undefined) return input;
+  if (input.changePercent.gt(Decimal.fromInt(1000)) || (input.condition === 'below' && input.changePercent.gte(Decimal.fromInt(100)))) {
+    throw badRequest('changePercent must be above 0 and below 100 for "below" (at most 1000 for "above")');
+  }
+  let price: Decimal | null = null;
+  try {
+    const { data } = await gateway.getJson('simple/price', new URLSearchParams({ ids: input.coinId, vs_currencies: input.currency, precision: 'full' }));
+    const value = (data as Record<string, Record<string, unknown>> | null)?.[input.coinId]?.[input.currency];
+    const text = typeof value === 'number' && value > 0 ? plainDecimalFromNumber(value) : null;
+    price = text === null ? null : Decimal.tryParse(text);
+  } catch {
+    price = null;
+  }
+  if (price === null || !price.isPositive()) throw new AppError(ErrorCodes.MARKET_DATA_UNAVAILABLE, 'Нет текущей цены монеты: оповещение в процентах сейчас не создать', 503, { coinId: input.coinId });
+  const move = price.percentOf(input.changePercent);
+  const target = (input.condition === 'above' ? price.add(move) : price.sub(move)).roundToScale(8, 'half-up');
+  return { ...input, targetPrice: target, basePrice: price };
+}
+
+/** One entry of the real route table (also those mounted from community-routes, compliance-routes and passkey-routes). */
+export interface RouteInfo {
+  readonly method: string;
+  readonly pattern: RegExp;
+  readonly auth: boolean;
+}
+
+/** The request handler plus a read-only view of the real route table (used by the route-wide security matrix tests). */
+export type HttpHandler = ((req: IncomingMessage, res: ServerResponse) => void) & { readonly routes: readonly RouteInfo[] };
+
 /** Builds the request handler for node:http. No framework, no runtime dependencies. */
-export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessage, res: ServerResponse) => void {
+export function createHttpHandler(options: HttpApiOptions): HttpHandler {
   const { config, clock, logger, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist } = options;
+  const requireJournal = () => requireJournalOf(options.journal);
+  /** The futures simulator behind its admin flag: off answers 403 FEATURE_DISABLED (same shape as the AI flag). */
+  const requireFutures = (reduceOnly = false): FuturesService => {
+    if (options.futures === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
+    // Off blocks opening only: nobody is locked into a position (reading, history and closing stay open).
+    if (!reduceOnly && options.flags?.isOn('futures') === false) throw new AppError(ErrorCodes.FEATURE_DISABLED, 'Симулятор фьючерсов временно отключён администратором', 403);
+    return options.futures;
+  };
   const now = () => clock.now();
   const ipLimiter = new RateLimiter({ ...config.api.rateLimit, maxKeys: 50_000, now });
   const orderLimiter = new RateLimiter({ ...config.api.orderRateLimit, maxKeys: 50_000, now });
@@ -191,7 +297,12 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
     return pair;
   }
 
-  function symbolFilter(url: URL): string | null {
+  function requireJournalOf(journal: JournalService | undefined): JournalService {
+  if (journal === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
+  return journal;
+}
+
+function symbolFilter(url: URL): string | null {
     const symbol = url.searchParams.get('symbol');
     if (symbol === null || symbol === '') return null;
     if (hub.get(symbol) === undefined) throw new AppError(ErrorCodes.UNKNOWN_SYMBOL, 'Unknown symbol', 400, { symbols: hub.symbols() });
@@ -218,18 +329,38 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
     return id;
   }
 
-  /** Operator endpoints: bearer OPS_TOKEN (constant-time compare). Without OPS_TOKEN they do not exist. */
-  function requireOps(req: IncomingMessage, ip: string): void {
-    const expected = config.ops.token;
-    if (expected === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
+  /**
+   * Operator endpoints (constant-time compares). Two roles (Phase 10):
+   *  - OPS_TOKEN: full access, including routes that spend money (the AI probe);
+   *  - OPS_READONLY_TOKEN: reading only (metrics, audit, health), meant for dashboards and alerting.
+   * Without any token the endpoints do not exist; a route that needs `write` does not exist either
+   * unless OPS_TOKEN is set. A read-only token on a `write` route is refused with 403.
+   */
+  function requireOps(req: IncomingMessage, ip: string, access: 'read' | 'write' = 'read', quiet = false): void {
+    const fullToken = config.ops.token;
+    const readToken = config.ops.readOnlyToken;
+    if (fullToken === undefined && readToken === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
+    if (access === 'write' && fullToken === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
     throttleAuth(ip);
     const given = Buffer.from(bearer(req) ?? '', 'utf8');
-    const wanted = Buffer.from(expected, 'utf8');
-    if (given.length !== wanted.length || !timingSafeEqual(given, wanted)) {
+    const matches = (expected: string | undefined): boolean => {
+      if (expected === undefined) return false;
+      const wanted = Buffer.from(expected, 'utf8');
+      return given.length === wanted.length && timingSafeEqual(given, wanted);
+    };
+    // Both are always evaluated: the time does not show which token was close.
+    const isFull = matches(fullToken);
+    const isRead = matches(readToken);
+    if (!isFull && !isRead) {
       audit?.record('ops.denied', { ip });
       throw unauthorized();
     }
-    audit?.record('ops.access', { ip, details: { path: 'ops' } });
+    if (access === 'write' && !isFull) {
+      audit?.record('ops.denied', { ip, details: { reason: 'read_only_token' } });
+      throw new AppError(ErrorCodes.UNAUTHORIZED, 'This token is read-only', 403);
+    }
+    // A monitoring system scrapes every few seconds: those reads are counted in the metrics, not in the audit trail.
+    if (!quiet) audit?.record('ops.access', { ip, details: { path: 'ops', role: isFull ? 'full' : 'read' } });
   }
 
   function idParam(params: readonly string[], prefix: string): string {
@@ -244,7 +375,50 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
   const features = () => {
     const status = ai.status(null);
     const supportStatus = support.status(status.support.available);
-    return { aiAssistant: status.assistant.available, aiSupport: status.support.available, supportTickets: supportStatus.ticketsEnabled, supportEmail: supportStatus.email };
+    const flag = (key: FlagKey) => options.flags?.isOn(key) ?? true;
+    return {
+      aiAssistant: status.assistant.available && flag('ai'),
+      aiSupport: status.support.available && flag('ai'),
+      supportTickets: supportStatus.ticketsEnabled,
+      supportEmail: supportStatus.email,
+      maintenance: options.flags?.isOn('maintenance') ?? false,
+      registration: flag('registration'),
+      community: flag('community'),
+      futures: flag('futures'),
+    };
+  };
+
+  /** Final release: maintenance mode refuses actions that create something new; reading and cancelling work. */
+  const notInMaintenance = (): void => {
+    if (options.flags?.isOn('maintenance') === true) throw new AppError(ErrorCodes.MAINTENANCE, 'Идут технические работы: новые заявки, сброс счёта и регистрация временно недоступны. Просмотр и отмена заявок работают.', 503);
+  };
+
+  /** Final release: the gate of every staff request (role + permission + two-factor sign-in). */
+  const staff = (userId: string, permission: Permission, ip: string | null) => {
+    const admin = options.admin;
+    if (admin === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
+    admin.require(userId, permission, ip, accounts.mfaService?.enabledFor(userId) ?? false);
+    return admin;
+  };
+  /** Critical staff actions: the password again (with the re-check lockout). */
+  const confirmStaff = async (userId: string, password: string, ip: string | null) => {
+    await accounts.confirmPassword(userId, password, ip);
+  };
+  const userParam = (params: readonly string[]) => idParam(params, 'usr');
+
+  const requireMfa = () => {
+    const mfa = accounts.mfaService;
+    if (mfa === null) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
+    return mfa;
+  };
+
+  /** Phase 12: with LIQUIDITY_GUARD=block a new order waits while the execution price disagrees with the other venues. */
+  const priceCheck = (symbol: string | null, userId: string): void => {
+    const pair = symbol ?? hub.defaultPair.symbol;
+    const reason = options.liquidity?.blockReason(pair) ?? null;
+    if (reason === null) return;
+    audit?.record('liquidity.order_blocked', { userId, details: { symbol: pair } });
+    throw new AppError(ErrorCodes.PRICE_CHECK_FAILED, reason, 503, { symbol: pair });
   };
 
   const routes: Route[] = [
@@ -255,14 +429,44 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
       pattern: /^\/ready$/,
       auth: false,
       handler: () => {
+        // The database is checked first: without it nothing works, whatever the markets say.
+        try {
+          options.dbPing?.();
+        } catch (error) {
+          logger.error('Readiness: the database does not answer', { error });
+          throw new AppError(ErrorCodes.INTERNAL_ERROR, 'Database is not available', 503, { database: 'down' });
+        }
         const statuses = hub.pairs.map((p) => ({ symbol: p.symbol, status: p.market.getState().status }));
         if (statuses.some((s) => s.status !== 'live')) throw new AppError(ErrorCodes.MARKET_DATA_UNAVAILABLE, 'Market data is not live for every pair', 503, { markets: statuses });
-        return ok({ status: 'ready', markets: statuses, serverTime: now() });
+        return ok({ status: 'ready', database: 'ok', markets: statuses, serverTime: now() });
       },
     },
     { method: 'GET', pattern: /^\/v1\/config$/, auth: false, handler: () => ok(toPublicConfig(config, hub.pairs, features(), now())) },
 
     // ---------------------------------------------------------------- market data (public)
+    {
+      method: 'GET',
+      pattern: /^\/v1\/market\/intelligence$/,
+      auth: false,
+      handler: async () => {
+        const { candles, marketStats } = options;
+        if (candles === undefined || marketStats === undefined) throw new AppError(ErrorCodes.MARKET_DATA_UNAVAILABLE, 'Market statistics are not available on this server', 503);
+        return ok(await loadIntelligence(hub.symbols(), { source: config.markets.dataMode === 'simulated' ? 'simulated' : 'bybit', candles: (s) => candles.get(s, '1h'), ticker: (s) => marketStats.ticker(s) }, now()));
+      },
+    },
+    {
+      // Phase 12: where the price comes from. The execution feed first, then the reference venues.
+      method: 'GET',
+      pattern: /^\/v1\/market\/liquidity$/,
+      auth: false,
+      handler: ({ url }) => {
+        const { liquidity } = options;
+        const symbol = url.searchParams.get('symbol');
+        if (symbol !== null && hub.get(symbol) === undefined) throw new AppError(ErrorCodes.INVALID_REQUEST, 'Unknown symbol', 400);
+        const pairs = liquidity === undefined || !liquidity.enabled ? [] : symbol === null ? liquidity.views() : [liquidity.view(symbol)].filter((v) => v !== null);
+        return ok({ enabled: liquidity?.enabled ?? false, pairs, disclosure: LIQUIDITY_DISCLOSURE, serverTime: now() });
+      },
+    },
     { method: 'GET', pattern: /^\/v1\/market\/status$/, auth: false, handler: ({ url }) => ok(toStatusView(pairParam(url).market.getState(), config.market.staleAfterMs, now())) },
     {
       method: 'GET',
@@ -356,6 +560,8 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
       auth: false,
       handler: async ({ req, ip, body }) => {
         throttleAuth(ip);
+        notInMaintenance();
+        if (options.flags?.isOn('registration') === false) throw new AppError(ErrorCodes.FEATURE_DISABLED, 'Регистрация новых аккаунтов временно закрыта', 403);
         const reader = await body();
         const email = reader.string('email', EMAIL_FIELD);
         const password = reader.string('password', PASSWORD_FIELD);
@@ -375,6 +581,20 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
         const password = reader.string('password', PASSWORD_FIELD);
         reader.finish();
         return sessionResult(req, await accounts.login({ email, password }, client(req), ip));
+      },
+    },
+    {
+      // Final release: the second step of a sign-in with two-factor protection.
+      method: 'POST',
+      pattern: /^\/v1\/auth\/mfa$/,
+      auth: false,
+      handler: async ({ req, ip, body }) => {
+        throttleAuth(ip);
+        const reader = await body();
+        const challenge = reader.string('challenge', { max: 80, pattern: /^vxm_[A-Za-z0-9_-]{20,60}$/, hint: 'challenge from the MFA_REQUIRED answer' });
+        const code = reader.string('code', MFA_CODE_FIELD);
+        reader.finish();
+        return sessionResult(req, accounts.completeMfaLogin(challenge, code, ip));
       },
     },
     {
@@ -409,7 +629,7 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
         return ok(await accounts.resendVerification(auth.userId, ip));
       },
     },
-    { method: 'GET', pattern: /^\/v1\/me$/, auth: true, handler: ({ auth }) => ok({ user: accounts.getUser(auth.userId), settings: accounts.getSettings(auth.userId) }) },
+    { method: 'GET', pattern: /^\/v1\/me$/, auth: true, handler: ({ auth }) => ok({ user: accounts.getUser(auth.userId), settings: accounts.getSettings(auth.userId), roles: options.admin?.rolesOf(auth.userId) ?? [] }) },
     {
       method: 'PATCH',
       pattern: /^\/v1\/me$/,
@@ -437,6 +657,62 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
         return ok({ settings: accounts.updateSettings(auth.userId, patch) });
       },
     },
+    { method: 'GET', pattern: /^\/v1\/me\/mfa$/, auth: true, handler: ({ auth }) => ok(requireMfa().status(auth.userId)) },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/me\/mfa\/setup$/,
+      auth: true,
+      handler: async ({ auth, ip, body }) => {
+        const reader = await body();
+        const password = reader.string('password', PASSWORD_FIELD);
+        reader.finish();
+        const mfa = requireMfa();
+        const { email } = await accounts.confirmPassword(auth.userId, password, ip);
+        return ok(mfa.setup(auth.userId, email));
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/me\/mfa\/enable$/,
+      auth: true,
+      handler: async ({ auth, ip, body }) => {
+        const reader = await body();
+        const code = reader.string('code', MFA_CODE_FIELD);
+        reader.finish();
+        const enabled = requireMfa().enable(auth.userId, code, ip);
+        // A session stolen before the second factor was switched on must not outlive the change.
+        accounts.revokeOtherSessions(auth, ip);
+        return ok(enabled);
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/me\/mfa\/disable$/,
+      auth: true,
+      handler: async ({ auth, ip, body }) => {
+        const reader = await body();
+        const password = reader.string('password', PASSWORD_FIELD);
+        const code = reader.string('code', MFA_CODE_FIELD);
+        reader.finish();
+        const mfa = requireMfa();
+        await accounts.confirmPassword(auth.userId, password, ip);
+        mfa.disable(auth.userId, code, ip);
+        accounts.revokeOtherSessions(auth, ip);
+        return ok(mfa.status(auth.userId));
+      },
+    },
+    { method: 'GET', pattern: /^\/v1\/me\/sessions$/, auth: true, handler: ({ auth }) => ok({ sessions: accounts.listSessions(auth) }) },
+    {
+      method: 'DELETE',
+      pattern: /^\/v1\/me\/sessions\/([^/]+)$/,
+      auth: true,
+      handler: ({ req, auth, ip, params }) => {
+        const id = idParam(params, 'ses');
+        accounts.revokeSession(auth, id, ip);
+        // Ending the session this request runs on is a sign-out: the website's cookie is cleared too.
+        return id === auth.sessionId ? signedOut(req, { revoked: true, current: true }) : ok({ revoked: true, current: false });
+      },
+    },
     {
       method: 'POST',
       pattern: /^\/v1\/me\/password$/,
@@ -447,7 +723,7 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
         const currentPassword = reader.string('currentPassword', PASSWORD_FIELD);
         const newPassword = reader.string('newPassword', PASSWORD_FIELD);
         reader.finish();
-        await accounts.changePassword(auth, currentPassword, newPassword);
+        await accounts.changePassword(auth, currentPassword, newPassword, ip);
         return ok({ changed: true, otherSessionsRevoked: true });
       },
     },
@@ -460,23 +736,57 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
         const reader = await body();
         const password = reader.string('password', PASSWORD_FIELD);
         reader.finish();
-        await accounts.deleteAccount(auth.userId, password);
+        await accounts.deleteAccount(auth.userId, password, ip);
         return signedOut(req, { deleted: true });
       },
     },
 
     // ---------------------------------------------------------------- DEMO trading and portfolio
     { method: 'GET', pattern: /^\/v1\/demo\/account$/, auth: true, handler: ({ auth }) => demoOk(ledger.getAccount(auth.userId)) },
-    { method: 'POST', pattern: /^\/v1\/demo\/account\/reset$/, auth: true, handler: ({ auth }) => demoOk(ledger.resetAccount(auth.userId)) },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/demo\/account\/reset$/,
+      auth: true,
+      handler: ({ auth, ip }) => {
+        notInMaintenance();
+        const account = ledger.resetAccount(auth.userId);
+        audit?.record('demo.account_reset', { userId: auth.userId, ip });
+        return demoOk(account);
+      },
+    },
     {
       method: 'POST',
       pattern: /^\/v1\/demo\/orders$/,
       auth: true,
+      handler: async ({ auth, req, ip }) => {
+        const decision = orderLimiter.take(`user:${auth.userId}`);
+        if (!decision.allowed) throw new AppError(ErrorCodes.RATE_LIMITED, 'Too many orders, slow down', 429, { retryAfterMs: decision.retryAfterMs });
+        notInMaintenance();
+        const input = parsePlaceOrder(await readJson(req, config.api.bodyLimitBytes));
+        priceCheck(input.symbol, auth.userId);
+        const outcome = ledger.placeOrder(auth.userId, input);
+        // A replay (same clientOrderId) is not a new action. Quantities are plain decimal strings: safe for the trail.
+        if (!outcome.replayed) {
+          audit?.record('trade.order_placed', {
+            userId: auth.userId,
+            ip,
+            details: { orderId: outcome.order.orderId, symbol: outcome.order.symbol, side: outcome.order.side, type: outcome.order.type, status: outcome.order.status, quantity: outcome.order.requestedQuantity },
+          });
+        }
+        return demoOk(outcome, outcome.replayed ? 200 : 201);
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/demo\/orders\/oco$/,
+      auth: true,
       handler: async ({ auth, req }) => {
         const decision = orderLimiter.take(`user:${auth.userId}`);
         if (!decision.allowed) throw new AppError(ErrorCodes.RATE_LIMITED, 'Too many orders, slow down', 429, { retryAfterMs: decision.retryAfterMs });
-        const input = parsePlaceOrder(await readJson(req, config.api.bodyLimitBytes));
-        const outcome = ledger.placeOrder(auth.userId, input);
+        notInMaintenance();
+        const oco = parsePlaceOco(await readJson(req, config.api.bodyLimitBytes));
+        priceCheck(oco.symbol, auth.userId);
+        const outcome = ledger.placeOcoOrder(auth.userId, oco);
         return demoOk(outcome, outcome.replayed ? 200 : 201);
       },
     },
@@ -496,12 +806,14 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
       method: 'POST',
       pattern: /^\/v1\/demo\/orders\/([^/]+)\/cancel$/,
       auth: true,
-      handler: ({ auth, params }) => {
+      handler: ({ auth, params, ip }) => {
         const decision = orderLimiter.take(`user:${auth.userId}`);
         if (!decision.allowed) throw new AppError(ErrorCodes.RATE_LIMITED, 'Too many orders, slow down', 429, { retryAfterMs: decision.retryAfterMs });
         const orderId = params[0] ?? '';
         if (!ORDER_ID_RE.test(orderId)) throw new AppError(ErrorCodes.NOT_FOUND, 'Order not found', 404);
-        return demoOk(ledger.cancelOrder(auth.userId, orderId));
+        const outcome = ledger.cancelOrder(auth.userId, orderId);
+        audit?.record('trade.order_cancelled', { userId: auth.userId, ip, details: { orderId, symbol: outcome.order.symbol } });
+        return demoOk(outcome);
       },
     },
     {
@@ -545,6 +857,151 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
         const days = intParam(url, 'days', 30, 2, 90);
         if (![7, 30, 90].includes(days)) throw badRequest('days must be 7, 30 or 90');
         return demoOk(portfolio.history(auth.userId, days));
+      },
+    },
+
+    // ---------------------------------------------------------------- futures simulator (DEMO, virtual funds)
+    {
+      method: 'GET',
+      pattern: /^\/v1\/futures\/limits$/,
+      auth: true,
+      handler: () => demoOk(requireFutures(true).limits()),
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/futures\/preview$/,
+      auth: true,
+      handler: ({ auth, url }) => {
+        const futures = requireFutures();
+        return demoOk(futures.preview(auth.userId, parseFuturesPreview(url)));
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/futures\/positions$/,
+      auth: true,
+      handler: ({ auth }) => demoOk({ items: requireFutures(true).openPositions(auth.userId) }),
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/futures\/history$/,
+      auth: true,
+      handler: ({ auth, url }) => demoOk(requireFutures(true).history(auth.userId, { limit: intParam(url, 'limit', 50, 1, 200), before: cursorParam(url) })),
+    },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/futures\/positions$/,
+      auth: true,
+      handler: async ({ auth, req, ip }) => {
+        const futures = requireFutures();
+        const decision = orderLimiter.take(`user:${auth.userId}`);
+        if (!decision.allowed) throw new AppError(ErrorCodes.RATE_LIMITED, 'Too many orders, slow down', 429, { retryAfterMs: decision.retryAfterMs });
+        notInMaintenance();
+        const input = parseFuturesOpen(await readJson(req, config.api.bodyLimitBytes));
+        priceCheck(input.symbol, auth.userId);
+        const outcome = futures.open(auth.userId, input);
+        if (!outcome.replayed) audit?.record('futures.opened', { userId: auth.userId, ip, details: { positionId: outcome.position.positionId, symbol: outcome.position.symbol, side: outcome.position.side, leverage: outcome.position.leverage, stopLoss: outcome.position.stopLoss, takeProfit: outcome.position.takeProfit } });
+        return demoOk(outcome, outcome.replayed ? 200 : 201);
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/futures\/positions\/([^/]+)\/close$/,
+      auth: true,
+      handler: async ({ auth, req, params, ip }) => {
+        const futures = requireFutures(true);
+        const decision = orderLimiter.take(`user:${auth.userId}`);
+        if (!decision.allowed) throw new AppError(ErrorCodes.RATE_LIMITED, 'Too many orders, slow down', 429, { retryAfterMs: decision.retryAfterMs });
+        const positionId = params[0] ?? '';
+        if (!FUTURES_ID_RE.test(positionId)) throw new AppError(ErrorCodes.NOT_FOUND, 'Позиция не найдена', 404);
+        const input = parseFuturesClose(await readJson(req, config.api.bodyLimitBytes), positionId);
+        const outcome = futures.close(auth.userId, input);
+        if (!outcome.replayed) audit?.record('futures.closed', { userId: auth.userId, ip, details: { positionId, liquidated: outcome.liquidated, closedQuantity: outcome.closedQuantity } });
+        return demoOk(outcome, outcome.replayed ? 200 : 201);
+      },
+    },
+    {
+      // Risk-reducing, so it stays allowed while the `futures` flag is off (like closing).
+      method: 'POST',
+      pattern: /^\/v1\/futures\/positions\/([^/]+)\/protection$/,
+      auth: true,
+      handler: async ({ auth, req, params, ip }) => {
+        const futures = requireFutures(true);
+        const decision = orderLimiter.take(`user:${auth.userId}`);
+        if (!decision.allowed) throw new AppError(ErrorCodes.RATE_LIMITED, 'Too many orders, slow down', 429, { retryAfterMs: decision.retryAfterMs });
+        const positionId = params[0] ?? '';
+        if (!FUTURES_ID_RE.test(positionId)) throw new AppError(ErrorCodes.NOT_FOUND, 'Позиция не найдена', 404);
+        const input = parseFuturesProtect(await readJson(req, config.api.bodyLimitBytes), positionId);
+        const outcome = futures.protect(auth.userId, input);
+        if (!outcome.replayed) audit?.record('futures.protection_changed', { userId: auth.userId, ip, details: { positionId, stopLoss: outcome.position.stopLoss, takeProfit: outcome.position.takeProfit } });
+        return demoOk(outcome, outcome.replayed ? 200 : 201);
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/futures\/positions\/([^/]+)$/,
+      auth: true,
+      handler: ({ auth, params }) => {
+        const futures = requireFutures(true);
+        const id = params[0] ?? '';
+        const position = FUTURES_ID_RE.test(id) ? futures.get(auth.userId, id) : null;
+        if (position === null) throw new AppError(ErrorCodes.NOT_FOUND, 'Позиция не найдена', 404);
+        return demoOk({ position });
+      },
+    },
+
+    // ---------------------------------------------------------------- Phase 11: performance and journal
+    {
+      method: 'GET',
+      pattern: /^\/v1\/portfolio\/performance$/,
+      auth: true,
+      handler: ({ auth, url }) => demoOk(portfolio.performance(auth.userId, intParam(url, 'days', 30, 1, 365))),
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/journal$/,
+      auth: true,
+      handler: ({ auth, url }) => {
+        const tag = url.searchParams.get('tag');
+        if (tag !== null && (tag.length === 0 || tag.length > 24)) throw badRequest('tag must be 1–24 characters');
+        return demoOk(requireJournal().list(auth.userId, { limit: intParam(url, 'limit', 50, 1, 200), offset: intParam(url, 'cursor', 0, 0, 100_000), symbol: symbolFilter(url), tag: tag?.toLowerCase() ?? null }));
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/journal\/stats$/,
+      auth: true,
+      handler: ({ auth }) => demoOk(requireJournal().stats(auth.userId, portfolio.performance(auth.userId, 30).pairs)),
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/journal\/export$/,
+      auth: true,
+      handler: ({ auth }) => ({
+        status: 200,
+        body: null,
+        raw: requireJournal().exportCsv(auth.userId),
+        headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': 'attachment; filename="veltrix-demo-journal.csv"' },
+      }),
+    },
+    {
+      method: 'PATCH',
+      pattern: /^\/v1\/journal\/([^/]+)$/,
+      auth: true,
+      handler: async ({ auth, req, params }) => {
+        const orderId = params[0] ?? '';
+        if (!ORDER_ID_RE.test(orderId)) throw new AppError(ErrorCodes.NOT_FOUND, 'Journal entry not found', 404);
+        return demoOk({ entry: requireJournal().update(auth.userId, orderId, parseJournalUpdate(await readJson(req, config.api.bodyLimitBytes))) });
+      },
+    },
+    {
+      method: 'DELETE',
+      pattern: /^\/v1\/journal\/([^/]+)$/,
+      auth: true,
+      handler: ({ auth, params }) => {
+        const orderId = params[0] ?? '';
+        if (!ORDER_ID_RE.test(orderId)) throw new AppError(ErrorCodes.NOT_FOUND, 'Journal entry not found', 404);
+        return demoOk({ entry: requireJournal().remove(auth.userId, orderId) });
       },
     },
 
@@ -617,8 +1074,10 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
       auth: true,
       handler: async ({ auth, body }) => {
         const reader = await body();
-        const input = alertInput(reader);
+        const parsed = alertInput(reader);
+        if (reader.has('changePercent') && reader.has('targetPrice')) throw badRequest('give targetPrice or changePercent, not both');
         reader.finish();
+        const input = await withPercentTarget(parsed, gateway);
         return ok({ alert: alerts.create(auth.userId, input) }, 201);
       },
     },
@@ -722,8 +1181,13 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
         const clientMessageId = reader.optionalString('clientMessageId', { max: 64, pattern: /^[A-Za-z0-9_-]{8,64}$/, hint: '8-64 letters, digits, "-" or "_"' });
         // Phase 6: RU/EN switch in the app; omitted = the language of the question.
         const language = (reader.optionalString('language', { max: 4, pattern: /^(ru|en|auto)$/, hint: 'language must be ru, en or auto' }) ?? 'auto') as 'ru' | 'en' | 'auto';
+        // Phase 9: what the user is looking at, for AI Assistant (the server reads the numbers itself).
+        const symbol = reader.optionalOneOf('symbol', hub.pairs.map((p) => p.symbol));
+        const interval = reader.optionalOneOf('interval', ['1m', '5m', '15m', '1h', '4h', '1d', '1w'] as const);
         reader.finish();
-        return ok(await ai.sendMessage(auth.userId, id, text, clientMessageId, language), 201);
+        // The «ai» flag stops the provider calls on the server, not just the button in the app.
+        if (options.flags?.isOn('ai') === false) throw new AppError(ErrorCodes.FEATURE_DISABLED, 'AI временно отключён администратором', 403);
+        return ok(await ai.sendMessage(auth.userId, id, text, clientMessageId, language, { symbol, interval }), 201);
       },
     },
     {
@@ -738,7 +1202,162 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
         return ok(ai.rateMessage(auth.userId, id, rating === 'none' ? null : (rating as 'up' | 'down')));
       },
     },
+    ...(options.community === undefined ? [] : communityRoutes({ community: options.community, ...(options.flags !== undefined ? { flags: options.flags } : {}), staff })),
+    ...(options.compliance === undefined || audit === undefined ? [] : complianceRoutes({ compliance: options.compliance, bodyLimitBytes: config.api.bodyLimitBytes, audit: (event, context) => audit.record(event, context), staff, confirmPassword: confirmStaff })),
     // ---------------------------------------------------------------- operator monitoring
+    // ------------------------------------------------------------ Final release: admin panel
+    {
+      method: 'GET',
+      pattern: /^\/v1\/admin\/me$/,
+      auth: true,
+      handler: ({ auth, ip }) => {
+        const admin = staff(auth.userId, 'overview.read', ip);
+        return ok({ roles: admin.rolesOf(auth.userId), permissions: admin.permissionsOf(auth.userId) });
+      },
+    },
+    { method: 'GET', pattern: /^\/v1\/admin\/overview$/, auth: true, handler: ({ auth, ip }) => ok(staff(auth.userId, 'overview.read', ip).overview(options.adminStatus?.() ?? {})) },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/admin\/users$/,
+      auth: true,
+      handler: ({ auth, ip, url }) => {
+        const admin = staff(auth.userId, 'users.read', ip);
+        const q = url.searchParams.get('q') ?? '';
+        if (q.length > 254) throw badRequest('q is too long');
+        return ok({ items: admin.searchUsers(q, intParam(url, 'limit', 50, 1, 200), admin.permissionsOf(auth.userId).includes('users.email')) });
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/admin\/users\/([^/]+)$/,
+      auth: true,
+      handler: ({ auth, ip, params }) => {
+        const admin = staff(auth.userId, 'users.read', ip);
+        return ok(admin.user(userParam(params), admin.permissionsOf(auth.userId).includes('users.email')));
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/admin\/users\/([^/]+)\/suspend$/,
+      auth: true,
+      handler: async ({ auth, ip, params, body }) => {
+        const admin = staff(auth.userId, 'users.suspend', ip);
+        const reader = await body();
+        const password = reader.string('password', PASSWORD_FIELD);
+        const reason = reader.string('reason', { max: 200, hint: 'reason: up to 200 characters' });
+        reader.finish();
+        await confirmStaff(auth.userId, password, ip);
+        admin.suspend(auth.userId, userParam(params), reason, ip);
+        return ok(admin.user(userParam(params), true));
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/admin\/users\/([^/]+)\/restore$/,
+      auth: true,
+      handler: async ({ auth, ip, params, body }) => {
+        const admin = staff(auth.userId, 'users.suspend', ip);
+        const reader = await body();
+        const password = reader.string('password', PASSWORD_FIELD);
+        reader.finish();
+        await confirmStaff(auth.userId, password, ip);
+        admin.restore(auth.userId, userParam(params), ip);
+        return ok(admin.user(userParam(params), true));
+      },
+    },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/admin\/users\/([^/]+)\/sessions\/revoke$/,
+      auth: true,
+      handler: async ({ auth, ip, params, body }) => {
+        const admin = staff(auth.userId, 'users.sessions', ip);
+        const reader = await body();
+        const password = reader.string('password', PASSWORD_FIELD);
+        reader.finish();
+        await confirmStaff(auth.userId, password, ip);
+        return ok({ ended: admin.endSessions(auth.userId, userParam(params), ip) });
+      },
+    },
+    {
+      method: 'PATCH',
+      pattern: /^\/v1\/admin\/users\/([^/]+)\/roles$/,
+      auth: true,
+      handler: async ({ auth, ip, params, body }) => {
+        const admin = staff(auth.userId, 'roles.manage', ip);
+        const reader = await body();
+        const roles = reader.optionalStringArray('roles', { max: 20, maxItems: 3, pattern: /^(support|moderator|admin)$/, hint: 'roles: support, moderator, admin' }) ?? [];
+        const password = reader.string('password', PASSWORD_FIELD);
+        reader.finish();
+        await confirmStaff(auth.userId, password, ip);
+        return ok({ roles: admin.setRoles(auth.userId, userParam(params), roles.filter((r): r is Role => (ROLES as readonly string[]).includes(r)), ip) });
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/admin\/flags$/,
+      auth: true,
+      handler: ({ auth, ip }) => {
+        staff(auth.userId, 'overview.read', ip);
+        return ok({ items: options.flags?.list() ?? [] });
+      },
+    },
+    {
+      method: 'PATCH',
+      pattern: /^\/v1\/admin\/flags\/([^/]+)$/,
+      auth: true,
+      handler: async ({ auth, ip, params, body }) => {
+        staff(auth.userId, 'flags.manage', ip);
+        const key = params[0] ?? '';
+        if (!(FLAGS as readonly string[]).includes(key) || options.flags === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
+        const reader = await body();
+        const enabled = reader.optionalBoolean('enabled');
+        const password = reader.string('password', PASSWORD_FIELD);
+        reader.finish();
+        if (enabled === undefined) throw badRequest('enabled must be true or false');
+        await confirmStaff(auth.userId, password, ip);
+        options.flags.set(key as FlagKey, enabled, auth.userId);
+        audit?.record('admin.flag_changed', { userId: auth.userId, ip, details: { flag: key, enabled } });
+        return ok({ items: options.flags.list() });
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/admin\/tickets$/,
+      auth: true,
+      handler: ({ auth, ip, url }) => {
+        const admin = staff(auth.userId, 'tickets.read', ip);
+        const progress = url.searchParams.get('progress');
+        if (progress !== null && !(TICKET_PROGRESS as readonly string[]).includes(progress)) throw badRequest('progress: open, in_progress or resolved');
+        return ok({ items: admin.tickets(progress as (typeof TICKET_PROGRESS)[number] | null, intParam(url, 'limit', 50, 1, 200), admin.permissionsOf(auth.userId).includes('users.email')) });
+      },
+    },
+    {
+      method: 'PATCH',
+      pattern: /^\/v1\/admin\/tickets\/([^/]+)$/,
+      auth: true,
+      handler: async ({ auth, ip, params, body }) => {
+        const admin = staff(auth.userId, 'tickets.update', ip);
+        const id = idParam(params, 'tkt');
+        const reader = await body();
+        const progress = reader.optionalString('progress', { max: 20, pattern: /^(open|in_progress|resolved)$/, hint: 'progress: open, in_progress or resolved' });
+        const priority = reader.optionalString('priority', { max: 20, pattern: /^(low|normal|high|urgent)$/, hint: 'priority: low, normal, high or urgent' });
+        reader.finish();
+        if (progress === undefined && priority === undefined) throw badRequest('nothing to change');
+        admin.updateTicket(auth.userId, id, { ...(progress !== undefined ? { progress: progress as (typeof TICKET_PROGRESS)[number] } : {}), ...(priority !== undefined ? { priority: priority as (typeof TICKET_PRIORITY)[number] } : {}) }, ip);
+        return ok({ updated: true });
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/admin\/security-events$/,
+      auth: true,
+      handler: ({ auth, ip, url }) => {
+        staff(auth.userId, 'security.read', ip);
+        const event = url.searchParams.get('event') ?? undefined;
+        if (event !== undefined && !/^[a-z_.]{3,40}$/.test(event)) throw badRequest('event must look like auth.login');
+        return ok({ items: audit === undefined ? [] : audit.recent({ limit: intParam(url, 'limit', 100, 1, 500), ...(event !== undefined ? { event } : {}) }) });
+      },
+    },
     {
       method: 'GET',
       pattern: /^\/v1\/ops\/ai$/,
@@ -753,8 +1372,19 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
       pattern: /^\/v1\/ops\/ai\/probe$/,
       auth: false,
       handler: async ({ req, ip }) => {
-        requireOps(req, ip);
+        requireOps(req, ip, 'write');
         return ok(await ai.probe());
+      },
+    },
+    {
+      // Phase 12: a full reconciliation of the DEMO books, on request. Totals only, no personal data.
+      method: 'GET',
+      pattern: /^\/v1\/ops\/reconciliation$/,
+      auth: false,
+      handler: ({ req, ip }) => {
+        requireOps(req, ip);
+        if (options.reconciliation === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
+        return ok(options.reconciliation.run({ users: 'all' }));
       },
     },
     {
@@ -767,6 +1397,26 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
         const event = url.searchParams.get('event') ?? undefined;
         if (event !== undefined && !/^[a-z_.]{3,40}$/.test(event)) throw badRequest('event must look like auth.login');
         return ok({ items: audit.recent({ limit: intParam(url, 'limit', 100, 1, 1_000), ...(event !== undefined ? { event } : {}) }) });
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/ops\/metrics$/,
+      auth: false,
+      handler: ({ req, ip }) => {
+        requireOps(req, ip, 'read', true);
+        if (options.metrics === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
+        return { status: 200, body: null, raw: options.metrics.render(options.gauges?.() ?? []), headers: { 'content-type': 'text/plain; version=0.0.4; charset=utf-8' } };
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/ops\/integrity$/,
+      auth: false,
+      handler: ({ req, ip }) => {
+        requireOps(req, ip, 'read', true);
+        if (options.integrity === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
+        return ok(options.integrity());
       },
     },
     { method: 'GET', pattern: /^\/v1\/support\/status$/, auth: true, handler: () => ok(support.status(ai.status(null).support.available)) },
@@ -789,6 +1439,18 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
         return ok({ article });
       },
     },
+    {
+      method: 'POST',
+      pattern: /^\/v1\/support\/classify$/,
+      auth: true,
+      handler: async ({ body }) => {
+        const reader = await body();
+        const text = reader.string('text', { min: 1, max: 4_000 });
+        reader.finish();
+        const { category } = classifySupportText(text);
+        return ok({ category, label: CATEGORY_LABEL[category] });
+      },
+    },
     { method: 'GET', pattern: /^\/v1\/support\/tickets$/, auth: true, handler: ({ auth }) => ok({ tickets: support.list(auth.userId) }) },
     {
       method: 'POST',
@@ -796,7 +1458,8 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
       auth: true,
       handler: async ({ auth, body }) => {
         const reader = await body();
-        const category = reader.oneOf<TicketCategory>('category', TICKET_CATEGORIES);
+        // Omitted = decided on the server from the text (support-classifier.ts).
+        const category = reader.optionalOneOf<TicketCategory>('category', TICKET_CATEGORIES);
         const subject = reader.string('subject', { min: 3, max: 120 });
         const message = reader.string('message', { min: 10, max: 4_000 });
         reader.finish();
@@ -804,6 +1467,12 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
         return ok({ ticket: await support.create(auth.userId, user.email, { category, subject, message }) }, 201);
       },
     },
+    // Passkeys (WebAuthn): see passkey-routes.ts and docs/security/PASSKEYS.md.
+    // LIVE trading (/v1/live/*, /v1/admin/live/*): see src/live-trading/live-routes.ts and docs/live/.
+    ...(options.live !== undefined && options.flags !== undefined
+      ? liveModeRoutes<Result>({ live: options.live, flags: options.flags, ok, now, confirmPassword: (userId, password, ip) => accounts.confirmPassword(userId, password, ip), staff: (userId, permission, ip) => staff(userId, permission, ip), audit: (event, context) => audit?.record(event, context) })
+      : []),
+    ...(options.passkeys !== undefined ? passkeyRoutes<Result>({ accounts, passkeys: options.passkeys, ok, sessionResult, throttleAuth, client, notFound: () => new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404) }) : []),
   ];
 
   function corsHeaders(req: IncomingMessage): Record<string, string> {
@@ -816,20 +1485,25 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
     };
   }
 
+  /** Phase 10: Strict-Transport-Security (browsers ignore it on plain http, so it is safe behind a TLS proxy). */
+  const hstsHeaders: Record<string, string> = config.api.hstsMaxAgeSeconds > 0 ? { 'strict-transport-security': `max-age=${config.api.hstsMaxAgeSeconds}` } : {};
+
   function send(res: ServerResponse, status: number, text: string, extra: Record<string, string>): void {
     if (res.headersSent) return;
-    res.writeHead(status, { ...BASE_HEADERS, ...extra, 'content-length': String(Buffer.byteLength(text)) });
+    res.writeHead(status, { ...BASE_HEADERS, ...hstsHeaders, ...extra, 'content-length': String(Buffer.byteLength(text)) });
     res.end(text);
   }
 
   function errorBody(error: AppError): ApiErrorBody {
-    return { ok: false, error: { code: error.code, message: error.message, ...(error.details !== undefined ? { details: { ...error.details } } : {}) } };
+    // LIVE error codes (LIVE_TRADING_CLOSED, VENUE_*) are not in the shared DEMO contract (api-types.ts is
+    // copied verbatim into the app); they are documented in docs/API.md and docs/live/.
+    return { ok: false, error: { code: error.code as ApiErrorBody['error']['code'], message: error.message, ...(error.details !== undefined ? { details: { ...error.details } } : {}) } };
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const started = now();
     const requestId = randomUUID();
-    const ip = clientIp(req, config.trustProxy);
+    const ip = clientIp(req, config.trustProxy, config.trustProxyHops ?? 0);
     let url: URL;
     try {
       url = new URL(req.url ?? '/', 'http://localhost');
@@ -906,15 +1580,19 @@ export function createHttpHandler(options: HttpApiOptions): (req: IncomingMessag
         send(res, 500, JSON.stringify({ ok: false, error: { code: ErrorCodes.INTERNAL_ERROR, message: 'Internal error' } } satisfies ApiErrorBody), extra);
       }
     } finally {
+      const elapsed = now() - started;
+      options.metrics?.record(routeGroup(url.pathname), status, elapsed, now());
+      options.securityMonitor?.observe({ ip, status, method: req.method ?? '', target: req.url ?? '' });
       logger.info('HTTP request', { requestId, method: req.method, path: url.pathname, status, ms: now() - started, ip, ...(userId !== undefined ? { userId } : {}) });
     }
   }
 
-  return (req, res) => {
+  const handler = (req: IncomingMessage, res: ServerResponse): void => {
     handle(req, res).catch((error: unknown) => {
       logger.error('HTTP handler crashed', { error });
       if (!res.headersSent) send(res, 500, JSON.stringify({ ok: false, error: { code: ErrorCodes.INTERNAL_ERROR, message: 'Internal error' } }), {});
       else res.destroy();
     });
   };
+  return Object.assign(handler, { routes: routes.map((r): RouteInfo => ({ method: r.method, pattern: r.pattern, auth: r.auth })) });
 }

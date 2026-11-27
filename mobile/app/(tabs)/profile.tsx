@@ -14,7 +14,13 @@ export default function ProfileRoute() {
           openAssistant: () => router.push('/assistant'),
           openSupport: () => router.push('/support'),
           openHistory: () => router.push('/history'),
+          openAnalytics: () => router.push('/analytics'),
+          openJournal: () => router.push('/journal'),
+          openFutures: () => router.push('/futures'),
           openAlerts: () => router.push('/price-alerts'),
+          openAdmin: () => router.push('/admin'),
+          openEducation: () => router.push('/education'),
+          openCommunity: () => router.push('/community'),
         }}
       />
     </Screen>

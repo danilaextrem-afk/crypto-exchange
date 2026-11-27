@@ -4,11 +4,13 @@ import { useEffect } from 'react';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 
 import { AuthProvider, useAuth } from '../src/auth/AuthProvider';
+import { AppLockProvider } from '../src/security/AppLock';
 import { Button } from '../src/components';
 import { NotificationsProvider } from '../src/notifications/NotificationsProvider';
 import { FavoritesProvider } from '../src/providers/FavoritesProvider';
 import { MarketsProvider } from '../src/providers/MarketsProvider';
 import { colors, spacing, typography } from '../src/theme';
+import { DesktopShell } from '../src/ui/AppShell';
 import { DialogHost } from '../src/ui/dialog';
 
 /** Sends signed-out users to the welcome screen and signed-in users away from it. */
@@ -50,18 +52,23 @@ function AuthGate() {
  */
 export default function RootLayout() {
   return (
+    <AppLockProvider>
     <AuthProvider>
       <NotificationsProvider>
         <FavoritesProvider>
           <MarketsProvider>
             <StatusBar style="light" />
             <DialogHost />
+            <DesktopShell>
             <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.background }, animation: 'fade' }}>
               <Stack.Screen name="(auth)" />
               <Stack.Screen name="(tabs)" />
               <Stack.Screen name="coin/[id]" />
               <Stack.Screen name="orderbook/[symbol]" />
               <Stack.Screen name="history" />
+              <Stack.Screen name="analytics" />
+              <Stack.Screen name="journal" />
+              <Stack.Screen name="futures" />
               <Stack.Screen name="favorites" />
               <Stack.Screen name="converter" />
               <Stack.Screen name="price-alerts" />
@@ -70,12 +77,18 @@ export default function RootLayout() {
               <Stack.Screen name="settings" />
               <Stack.Screen name="assistant" />
               <Stack.Screen name="support" />
+              <Stack.Screen name="education" />
+              <Stack.Screen name="about" />
+              <Stack.Screen name="admin" />
+              <Stack.Screen name="community" />
             </Stack>
+            </DesktopShell>
             <AuthGate />
           </MarketsProvider>
         </FavoritesProvider>
       </NotificationsProvider>
     </AuthProvider>
+    </AppLockProvider>
   );
 }
 

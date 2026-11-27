@@ -9,6 +9,10 @@
  * `onSessionExpired`, so the app returns to the sign-in screen instead of failing silently.
  */
 import type {
+  AdminMeView,
+  AdminOverview,
+  AdminTicketView,
+  AdminUserView,
   AiConversation,
   AiConversationDetail,
   AiFeedback,
@@ -18,6 +22,7 @@ import type {
   ApiErrorBody,
   ApiErrorCode,
   AuthResult,
+  CandleInterval,
   CreateAlertRequest,
   DemoAccount,
   DemoBalance,
@@ -25,32 +30,60 @@ import type {
   DemoOrder,
   DemoPortfolio,
   DemoTrade,
+  DeviceSessionView,
   EmailVerificationView,
+  FeatureFlagKey,
+  FuturesCloseRequest,
+  FuturesCloseResponse,
+  FuturesLimits,
+  FuturesOpenRequest,
+  FuturesOpenResponse,
+  FuturesPosition,
+  FuturesPreview,
+  FuturesProtectRequest,
+  FuturesProtectResponse,
+  FuturesSide,
+  FeatureFlagView,
   HelpArticle,
   HelpArticleSummary,
-  MeView,
-  NotificationList,
-  OrderBookView,
-  CandleInterval,
+  JournalEntry,
+  JournalStats,
+  JournalUpdateRequest,
+  LiquidityOverview,
   MarketCandles,
+  MarketIntelligence,
   MarketTicker24h,
   MarketTrades,
+  MeView,
+  MfaEnabledView,
+  MfaSetupView,
+  MfaStatusView,
+  NotificationList,
+  OrderBookView,
   Page,
+  PlaceOcoRequest,
+  PlaceOcoResponse,
   PlaceOrderRequest,
   PlaceOrderResponse,
   PortfolioHistory,
   PriceAlertView,
   PublicConfig,
+  SecurityEventView,
+  StaffRole,
+  SupportClassification,
   SupportStatus,
   SupportTicket,
   TicketCategory,
+  TradingPerformance,
   UpdateAlertRequest,
   UserSettings,
-  WatchlistImportResult,
-  WatchlistView,
   UserView,
   VeltrixQuote,
+  WatchlistImportResult,
+  WatchlistView,
 } from './contracts';
+
+import type { PasskeyAssertionJson, PasskeyCreationOptionsJson, PasskeyListView, PasskeyRegistrationJson, PasskeyRequestOptionsJson, PasskeyView } from './passkeyTypes';
 
 export type ClientErrorCode = ApiErrorCode | 'NETWORK' | 'TIMEOUT' | 'BAD_RESPONSE' | 'NOT_CONFIGURED';
 
@@ -118,6 +151,8 @@ const MESSAGES: Partial<Record<ClientErrorCode, string>> = {
   NOT_CONFIGURED: 'Адрес сервера VeltriX не задан (EXPO_PUBLIC_VELTRIX_API_URL).',
   RATE_LIMITED: 'Слишком много запросов. Подождите немного.',
   MARKET_DATA_UNAVAILABLE: 'Рыночные данные сейчас недоступны — заявка не принята.',
+  MFA_SETUP_REQUIRED: 'Для работы в панели администратора включите двухфакторный вход: Настройки → Безопасность входа.',
+  PRICE_CHECK_FAILED: 'Цена пары расходится с другими биржами больше допустимого — заявки по паре приостановлены до восстановления.',
   QUOTE_UNAVAILABLE: 'Котировка сейчас недоступна.',
   UPSTREAM_UNAVAILABLE: 'Источник рыночных данных временно недоступен.',
   UNAUTHORIZED: 'Сеанс завершён. Войдите снова.',
@@ -148,6 +183,8 @@ interface CallOptions {
   readonly signal?: AbortSignal;
   /** Overrides the client timeout for one call (AI answers may take longer). */
   readonly timeoutMs?: number;
+  /** Phase 11: return the response text as is (CSV export). */
+  readonly raw?: boolean;
 }
 
 export interface ListQuery {
@@ -199,6 +236,94 @@ export class VeltrixApi {
     const result = await this.call<AuthResult>('POST', '/v1/auth/login', { auth: false, body: { email, password } });
     await this.storeToken(result.session.token);
     return result;
+  }
+
+  /** Final release: the second step of a sign-in with two-factor protection. */
+  async loginMfa(challenge: string, code: string): Promise<AuthResult> {
+    const result = await this.call<AuthResult>('POST', '/v1/auth/mfa', { auth: false, body: { challenge, code } });
+    await this.storeToken(result.session.token);
+    return result;
+  }
+
+  mfaStatus(): Promise<MfaStatusView> {
+    return this.call<MfaStatusView>('GET', '/v1/me/mfa');
+  }
+
+  mfaSetup(password: string): Promise<MfaSetupView> {
+    return this.call<MfaSetupView>('POST', '/v1/me/mfa/setup', { body: { password } });
+  }
+
+  mfaEnable(code: string): Promise<MfaEnabledView> {
+    return this.call<MfaEnabledView>('POST', '/v1/me/mfa/enable', { body: { code } });
+  }
+
+  mfaDisable(password: string, code: string): Promise<MfaStatusView> {
+    return this.call<MfaStatusView>('POST', '/v1/me/mfa/disable', { body: { password, code } });
+  }
+
+  async sessions(): Promise<DeviceSessionView[]> {
+    return (await this.call<{ sessions: DeviceSessionView[] }>('GET', '/v1/me/sessions')).sessions;
+  }
+
+  /** Ends a session; ending the current one signs this device out. */
+  async revokeSession(id: string): Promise<{ current: boolean }> {
+    const result = await this.call<{ revoked: boolean; current: boolean }>('DELETE', `/v1/me/sessions/${encodeURIComponent(id)}`);
+    if (result.current) await this.storeToken(null);
+    return { current: result.current };
+  }
+
+  // ---------------------------------------------------------------- Final release: admin panel
+
+  adminMe(): Promise<AdminMeView> {
+    return this.call<AdminMeView>('GET', '/v1/admin/me');
+  }
+
+  adminOverview(): Promise<AdminOverview> {
+    return this.call<AdminOverview>('GET', '/v1/admin/overview');
+  }
+
+  async adminUsers(q: string): Promise<AdminUserView[]> {
+    return (await this.call<{ items: AdminUserView[] }>('GET', `/v1/admin/users?q=${encodeURIComponent(q)}&limit=50`)).items;
+  }
+
+  adminUser(id: string): Promise<AdminUserView> {
+    return this.call<AdminUserView>('GET', `/v1/admin/users/${encodeURIComponent(id)}`);
+  }
+
+  adminSuspend(id: string, password: string, reason: string): Promise<AdminUserView> {
+    return this.call<AdminUserView>('POST', `/v1/admin/users/${encodeURIComponent(id)}/suspend`, { body: { password, reason } });
+  }
+
+  adminRestore(id: string, password: string): Promise<AdminUserView> {
+    return this.call<AdminUserView>('POST', `/v1/admin/users/${encodeURIComponent(id)}/restore`, { body: { password } });
+  }
+
+  async adminEndSessions(id: string, password: string): Promise<number> {
+    return (await this.call<{ ended: number }>('POST', `/v1/admin/users/${encodeURIComponent(id)}/sessions/revoke`, { body: { password } })).ended;
+  }
+
+  async adminSetRoles(id: string, roles: readonly StaffRole[], password: string): Promise<StaffRole[]> {
+    return (await this.call<{ roles: StaffRole[] }>('PATCH', `/v1/admin/users/${encodeURIComponent(id)}/roles`, { body: { roles, password } })).roles;
+  }
+
+  async adminFlags(): Promise<FeatureFlagView[]> {
+    return (await this.call<{ items: FeatureFlagView[] }>('GET', '/v1/admin/flags')).items;
+  }
+
+  async adminSetFlag(key: FeatureFlagKey, enabled: boolean, password: string): Promise<FeatureFlagView[]> {
+    return (await this.call<{ items: FeatureFlagView[] }>('PATCH', `/v1/admin/flags/${key}`, { body: { enabled, password } })).items;
+  }
+
+  async adminTickets(progress: AdminTicketView['progress'] | null): Promise<AdminTicketView[]> {
+    return (await this.call<{ items: AdminTicketView[] }>('GET', `/v1/admin/tickets${progress === null ? '' : `?progress=${progress}`}`)).items;
+  }
+
+  async adminUpdateTicket(id: string, change: { progress?: AdminTicketView['progress']; priority?: AdminTicketView['priority'] }): Promise<void> {
+    await this.call('PATCH', `/v1/admin/tickets/${encodeURIComponent(id)}`, { body: change });
+  }
+
+  async adminSecurityEvents(event: string | null): Promise<SecurityEventView[]> {
+    return (await this.call<{ items: SecurityEventView[] }>('GET', `/v1/admin/security-events?limit=100${event === null ? '' : `&event=${encodeURIComponent(event)}`}`)).items;
   }
 
   /** Always forgets the local session, even if the server can not be reached. */
@@ -280,6 +405,77 @@ export class VeltrixApi {
 
   placeOrder(order: PlaceOrderRequest): Promise<PlaceOrderResponse> {
     return this.call<PlaceOrderResponse>('POST', '/v1/demo/orders', { body: { type: 'MARKET', ...order } });
+  }
+
+  /** Phase 11: OCO — a limit leg and a stop leg with one reservation. */
+  placeOco(order: PlaceOcoRequest): Promise<PlaceOcoResponse> {
+    return this.call<PlaceOcoResponse>('POST', '/v1/demo/orders/oco', { body: order });
+  }
+
+  /** Phase 11: results computed from the server ledger. */
+  performance(days = 30): Promise<TradingPerformance> {
+    return this.call<TradingPerformance>('GET', `/v1/portfolio/performance${query({ days })}`);
+  }
+
+  journal(q: { limit?: number; cursor?: string | null; symbol?: string; tag?: string } = {}): Promise<Page<JournalEntry>> {
+    return this.call<Page<JournalEntry>>('GET', `/v1/journal${query({ limit: q.limit, cursor: q.cursor ?? undefined, symbol: q.symbol, tag: q.tag })}`);
+  }
+
+  async updateJournal(orderId: string, patch: JournalUpdateRequest): Promise<JournalEntry> {
+    return (await this.call<{ entry: JournalEntry }>('PATCH', `/v1/journal/${encodeURIComponent(orderId)}`, { body: patch })).entry;
+  }
+
+  async clearJournal(orderId: string): Promise<JournalEntry> {
+    return (await this.call<{ entry: JournalEntry }>('DELETE', `/v1/journal/${encodeURIComponent(orderId)}`)).entry;
+  }
+
+  // ---------------------------------------------------------------- futures simulator (DEMO)
+
+  futuresLimits(): Promise<FuturesLimits> {
+    return this.call<FuturesLimits>('GET', '/v1/futures/limits');
+  }
+
+  futuresPreview(q: { symbol: string; side: FuturesSide; leverage: number; margin: string; stopLoss?: string; takeProfit?: string }): Promise<FuturesPreview> {
+    return this.call<FuturesPreview>('GET', `/v1/futures/preview${query({ symbol: q.symbol, side: q.side, leverage: q.leverage, margin: q.margin, stopLoss: q.stopLoss, takeProfit: q.takeProfit })}`);
+  }
+
+  async futuresPositions(): Promise<FuturesPosition[]> {
+    return (await this.call<{ items: FuturesPosition[] }>('GET', '/v1/futures/positions')).items;
+  }
+
+  futuresHistory(q: { limit?: number; cursor?: string | null } = {}): Promise<Page<FuturesPosition>> {
+    return this.call<Page<FuturesPosition>>('GET', `/v1/futures/history${query({ limit: q.limit, cursor: q.cursor ?? undefined })}`);
+  }
+
+  futuresOpen(request: FuturesOpenRequest): Promise<FuturesOpenResponse> {
+    return this.call<FuturesOpenResponse>('POST', '/v1/futures/positions', { body: request });
+  }
+
+  futuresProtect(positionId: string, request: FuturesProtectRequest): Promise<FuturesProtectResponse> {
+    return this.call<FuturesProtectResponse>('POST', `/v1/futures/positions/${encodeURIComponent(positionId)}/protection`, { body: request });
+  }
+
+  futuresClose(positionId: string, request: FuturesCloseRequest): Promise<FuturesCloseResponse> {
+    return this.call<FuturesCloseResponse>('POST', `/v1/futures/positions/${encodeURIComponent(positionId)}/close`, { body: request });
+  }
+
+  journalStats(): Promise<JournalStats> {
+    return this.call<JournalStats>('GET', '/v1/journal/stats');
+  }
+
+  /** CSV text of the whole journal. */
+  exportJournal(): Promise<string> {
+    return this.call<string>('GET', '/v1/journal/export', { raw: true });
+  }
+
+  /** Phase 11: volatility, ranges and anomalies of the VeltriX pairs. */
+  marketIntelligence(): Promise<MarketIntelligence> {
+    return this.call<MarketIntelligence>('GET', '/v1/market/intelligence', { auth: false });
+  }
+
+  /** Phase 12: the execution feed and the reference venues of one pair. */
+  marketLiquidity(symbol: string): Promise<LiquidityOverview> {
+    return this.call<LiquidityOverview>('GET', `/v1/market/liquidity?symbol=${encodeURIComponent(symbol)}`, { auth: false });
   }
 
   /** Open DEMO limit orders, oldest first (Phase 5). */
@@ -414,9 +610,16 @@ export class VeltrixApi {
    * The server waits for the AI up to AI_TIMEOUT_MS (at most 120 s) and then answers from the help
    * center. Retrying with the same `clientMessageId` never asks the AI twice (`replayed: true`).
    */
-  sendMessage(conversationId: string, text: string, clientMessageId?: string, language: AiLanguage = 'auto'): Promise<AiReply> {
+  sendMessage(conversationId: string, text: string, clientMessageId?: string, language: AiLanguage = 'auto', focus: { symbol?: string | null; interval?: string | null } = {}): Promise<AiReply> {
     return this.call<AiReply>('POST', `/v1/ai/conversations/${encodeURIComponent(conversationId)}/messages`, {
-      body: { text, ...(clientMessageId === undefined ? {} : { clientMessageId }), ...(language === 'auto' ? {} : { language }) },
+      body: {
+        text,
+        ...(clientMessageId === undefined ? {} : { clientMessageId }),
+        ...(language === 'auto' ? {} : { language }),
+        // Phase 9: what the user looks at (names only; the server reads the numbers itself).
+        ...(focus.symbol ? { symbol: focus.symbol } : {}),
+        ...(focus.symbol && focus.interval ? { interval: focus.interval } : {}),
+      },
       timeoutMs: 130_000,
     });
   }
@@ -437,8 +640,61 @@ export class VeltrixApi {
     return (await this.call<{ tickets: SupportTicket[] }>('GET', '/v1/support/tickets')).tickets;
   }
 
+  /** Category the server suggests for a support text (keywords, no AI call). */
+  classifySupport(text: string): Promise<SupportClassification> {
+    return this.call<SupportClassification>('POST', '/v1/support/classify', { body: { text } });
+  }
+
   async createTicket(ticket: { category: TicketCategory; subject: string; message: string }): Promise<SupportTicket> {
     return (await this.call<{ ticket: SupportTicket }>('POST', '/v1/support/tickets', { body: ticket })).ticket;
+  }
+
+  // ------------------------------------------------------------ passkeys (WebAuthn; the website only, see docs/security/PASSKEYS.md)
+
+  async passkeysEnabled(): Promise<boolean> {
+    return (await this.call<{ enabled: boolean }>('GET', '/v1/auth/passkey', { auth: false })).enabled;
+  }
+
+  passkeyLoginOptions(): Promise<PasskeyRequestOptionsJson> {
+    return this.call<PasskeyRequestOptionsJson>('POST', '/v1/auth/passkey/options', { auth: false, body: {} });
+  }
+
+  /** Sign-in without a password (the server requires user verification). */
+  async loginPasskey(assertion: PasskeyAssertionJson): Promise<AuthResult> {
+    const result = await this.call<AuthResult>('POST', '/v1/auth/passkey', { auth: false, body: assertion });
+    await this.storeToken(result.session.token);
+    return result;
+  }
+
+  passkeyMfaOptions(challenge: string): Promise<PasskeyRequestOptionsJson> {
+    return this.call<PasskeyRequestOptionsJson>('POST', '/v1/auth/passkey/mfa/options', { auth: false, body: { challenge } });
+  }
+
+  /** The second step after MFA_REQUIRED, with a passkey instead of the code. */
+  async loginMfaPasskey(challenge: string, assertion: PasskeyAssertionJson): Promise<AuthResult> {
+    const result = await this.call<AuthResult>('POST', '/v1/auth/passkey/mfa', { auth: false, body: { challenge, ...assertion } });
+    await this.storeToken(result.session.token);
+    return result;
+  }
+
+  passkeys(): Promise<PasskeyListView> {
+    return this.call<PasskeyListView>('GET', '/v1/me/passkeys');
+  }
+
+  passkeyCreationOptions(password: string): Promise<PasskeyCreationOptionsJson> {
+    return this.call<PasskeyCreationOptionsJson>('POST', '/v1/me/passkeys/options', { body: { password } });
+  }
+
+  async addPasskey(registration: PasskeyRegistrationJson, name?: string): Promise<PasskeyView> {
+    return (await this.call<{ passkey: PasskeyView }>('POST', '/v1/me/passkeys', { body: { ...registration, ...(name ? { name } : {}) } })).passkey;
+  }
+
+  async renamePasskey(id: string, name: string): Promise<PasskeyView> {
+    return (await this.call<{ passkey: PasskeyView }>('PATCH', `/v1/me/passkeys/${encodeURIComponent(id)}`, { body: { name } })).passkey;
+  }
+
+  async deletePasskey(id: string, password: string): Promise<readonly PasskeyView[]> {
+    return (await this.call<{ passkeys: PasskeyView[] }>('DELETE', `/v1/me/passkeys/${encodeURIComponent(id)}`, { body: { password } })).passkeys;
   }
 
   // ------------------------------------------------------------ transport
@@ -452,6 +708,11 @@ export class VeltrixApi {
     this.token = token;
     if (token === null) await this.options.tokens.clear();
     else await this.options.tokens.save(token);
+  }
+
+  /** Generic signed-in call for feature modules that keep their own typed wrappers (community). */
+  request<T>(method: Method, path: string, body?: unknown): Promise<T> {
+    return this.call<T>(method, path, body === undefined ? {} : { body });
   }
 
   private async call<T>(method: Method, path: string, options: CallOptions = {}): Promise<T> {
@@ -490,6 +751,7 @@ export class VeltrixApi {
     let body: unknown;
     try {
       const text = await response.text();
+      if (options.raw === true && response.ok) return text as T;
       body = text === '' ? null : JSON.parse(text);
     } catch {
       throw new ApiError('BAD_RESPONSE', MESSAGES.BAD_RESPONSE ?? 'Bad response', response.status);

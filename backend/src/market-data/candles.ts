@@ -91,6 +91,12 @@ export class CandleService {
     }
   }
 
+  /** The candles already held for this pair and interval, without any request (null if none). */
+  peek(symbol: string, interval: CandleInterval): { candles: MarketCandle[]; fetchedAt: number } | null {
+    const entry = this.cache.peek(`${symbol}:${interval}`);
+    return entry === null ? null : { candles: entry.value, fetchedAt: entry.fetchedAt };
+  }
+
   private async download(symbol: string, interval: CandleInterval): Promise<MarketCandle[]> {
     const url = `${this.options.restUrl}/v5/market/kline?category=spot&symbol=${encodeURIComponent(symbol)}&interval=${BYBIT_INTERVAL[interval]}&limit=${CANDLE_LIMIT}`;
     const response = await this.options.http.request('GET', url, { headers: { accept: 'application/json' } });
