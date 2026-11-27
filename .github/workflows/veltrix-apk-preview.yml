@@ -76,8 +76,9 @@ jobs:
                 const health = await fetch(url + '/health', { signal: AbortSignal.timeout(45000) });
                 const config = await fetch(url + '/v1/config', { signal: AbortSignal.timeout(45000) });
                 if (health.ok && config.ok) {
-                  const data = await config.json();
-                  if (data && typeof data === 'object' && data.demo && Array.isArray(data.pairs)) return;
+                  const envelope = await config.json();
+                  const data = envelope?.data ?? envelope;
+                  if (data && data.apiVersion === 1 && data.demo && Array.isArray(data.pairs) && data.features?.registration !== false) return;
                 }
               } catch (err) { console.error(String(err)); }
               await new Promise(resolve => setTimeout(resolve, 15000));
