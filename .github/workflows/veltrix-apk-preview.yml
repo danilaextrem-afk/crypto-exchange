@@ -1,0 +1,140 @@
+name: VeltriX fresh Android APK
+on:
+  push:
+    branches: [veltrix-final-release]
+    paths: ['.github/workflows/veltrix-apk-preview.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            mobile/package-lock.json
+      - name: Install
+        run: |
+          npm ci --prefix backend
+          npm ci --prefix mobile
+      - name: Typecheck (server, app with stubs)
+        run: npm run typecheck --prefix backend
+      - name: Typecheck (app with real Expo types)
+        working-directory: mobile
+        run: npx tsc --noEmit
+      - name: Lint
+        working-directory: mobile
+        run: npx expo lint
+      - name: Server tests
+        run: npm test --prefix backend
+      - name: App logic tests
+        run: npm run test:mobile --prefix backend
+      - name: Dependency audit (report only)
+        run: |
+          npm audit --prefix backend --omit=dev || true
+          npm audit --prefix mobile --omit=dev || true
+
+  android:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4   # caches the Gradle distribution and dependencies between runs
+      - name: Install app dependencies
+        run: npm ci --prefix mobile
+      - name: Generate the native Android project
+        working-directory: mobile
+        env:
+          # Optional: a server address compiled in (repository variable). Without it the app asks for
+          # the address on the first screen. Not a secret: never put keys here.
+          EXPO_PUBLIC_VELTRIX_API_URL: ${{ vars.VELTRIX_API_URL }}
+        run: |
+          npx expo prebuild --platform android --no-install --clean
+          # services.gradle.org timed out at the wrapper's 10 s limit on 9 Nov: give it 2 minutes.
+          sed -i 's/^networkTimeout=.*/networkTimeout=120000/' android/gradle/wrapper/gradle-wrapper.properties
+          grep -q '^networkTimeout' android/gradle/wrapper/gradle-wrapper.properties || echo 'networkTimeout=120000' >> android/gradle/wrapper/gradle-wrapper.properties
+      - name: Prepare signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.VELTRIX_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.VELTRIX_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.VELTRIX_KEY_ALIAS }}
+        working-directory: mobile/android
+        run: |
+          # With repository secrets: a permanent key, updates install over the old version.
+          # Without them: Expo's template debug key (fine for testing, NOT for a store release).
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > app/release.jks
+            cat >> gradle.properties <<EOF
+          VELTRIX_UPLOAD_STORE_FILE=release.jks
+          VELTRIX_UPLOAD_STORE_PASSWORD=$KEYSTORE_PASSWORD
+          VELTRIX_UPLOAD_KEY_ALIAS=$KEY_ALIAS
+          VELTRIX_UPLOAD_KEY_PASSWORD=$KEYSTORE_PASSWORD
+          EOF
+            python3 - <<'PY'
+          import re
+          p = 'app/build.gradle'
+          s = open(p).read()
+          s = s.replace("signingConfigs {", """signingConfigs {
+                  release {
+                      storeFile file(VELTRIX_UPLOAD_STORE_FILE)
+                      storePassword VELTRIX_UPLOAD_STORE_PASSWORD
+                      keyAlias VELTRIX_UPLOAD_KEY_ALIAS
+                      keyPassword VELTRIX_UPLOAD_KEY_PASSWORD
+                  }""", 1)
+          s = re.sub(r"(release \{[^{}]*?)signingConfig signingConfigs\.debug", r"\1signingConfig signingConfigs.release", s, count=1, flags=re.S)
+          open(p, 'w').write(s)
+          PY
+            echo "Signed with the permanent key from repository secrets."
+          else
+            echo "::warning::No VELTRIX_KEYSTORE_BASE64 secret: the APK is signed with the Expo template debug key (testing only)."
+          fi
+      - name: Build release APK and AAB
+        working-directory: mobile/android
+        env:
+          # EXPO_PUBLIC_ values are inlined when Gradle bundles the JavaScript.
+          EXPO_PUBLIC_VELTRIX_API_URL: ${{ vars.VELTRIX_API_URL }}
+        # Phones are arm64; x86_64 is only for the emulator test below.
+        # The Gradle download from GitHub returned 504 twice on 9 Nov: retry instead of failing the build.
+        run: |
+          for i in 1 2 3 4; do ./gradlew --no-daemon -PreactNativeArchitectures=arm64-v8a,x86_64 assembleRelease bundleRelease && exit 0; echo "::warning::gradle attempt $i failed, retrying"; sleep $((i * 30)); done
+          exit 1
+      - name: Inspect
+        run: |
+          cp mobile/android/app/build/outputs/apk/release/app-release.apk VeltriX.apk
+          cp mobile/android/app/build/outputs/bundle/release/app-release.aab VeltriX.aab
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+          ls -l VeltriX.apk VeltriX.aab
+          sha256sum VeltriX.apk VeltriX.aab
+          "$BT/aapt2" dump badging VeltriX.apk | grep -E "^(package|sdkVersion|targetSdkVersion|uses-permission|native-code|application-label:)"
+          "$BT/apksigner" verify --verbose --print-certs VeltriX.apk | grep -E "^Verified|Signer #1 certificate (DN|SHA-256)"
+          # No secrets may be compiled into the app.
+          unzip -p VeltriX.apk assets/index.android.bundle > bundle.hbc
+          if grep -aE "sk-ant-|gsk_[A-Za-z0-9]{20}|x-api-key|api\.anthropic\.com|api\.groq\.com|api\.resend\.com|OPS_TOKEN|AI_API_KEY" bundle.hbc; then echo "::error::secret-like string in the bundle"; exit 1; fi
+          echo "bundle: no secret-like strings"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VeltriX-apk
+          path: VeltriX.apk
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VeltriX-aab
+          path: VeltriX.aab
+
+          retention-days: 14
