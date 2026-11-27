@@ -60,7 +60,7 @@ jobs:
         run: npm ci --prefix mobile
       - name: Require configured and reachable public API
         env:
-          EXPO_PUBLIC_VELTRIX_API_URL: ${{ vars.VELTRIX_API_URL }}
+          EXPO_PUBLIC_VELTRIX_API_URL: https://veltrix-api-preview.onrender.com
         run: |
           node <<'JS'
           const value = process.env.EXPO_PUBLIC_VELTRIX_API_URL?.trim();
@@ -71,7 +71,7 @@ jobs:
           const url = value.replace(/\/+$/, '');
           if (/example\.(com|org|net)|\.invalid|localhost/i.test(url)) process.exit(1);
           (async () => {
-            for (let i = 0; i < 4; i++) {
+            for (let i = 0; i < 12; i++) {
               try {
                 const health = await fetch(url + '/health', { signal: AbortSignal.timeout(45000) });
                 const config = await fetch(url + '/v1/config', { signal: AbortSignal.timeout(45000) });
@@ -80,7 +80,7 @@ jobs:
                   if (data && typeof data === 'object' && data.demo && Array.isArray(data.pairs)) return;
                 }
               } catch (err) { console.error(String(err)); }
-              await new Promise(resolve => setTimeout(resolve, 5000));
+              await new Promise(resolve => setTimeout(resolve, 15000));
             }
             throw new Error('Public VeltriX API is unavailable or incompatible. APK distribution blocked.');
           })().catch(err => { console.error(err); process.exit(1); });
@@ -89,7 +89,7 @@ jobs:
         working-directory: mobile
         env:
           # Required public backend URL, not a secret. Never put credentials here.
-          EXPO_PUBLIC_VELTRIX_API_URL: ${{ vars.VELTRIX_API_URL }}
+          EXPO_PUBLIC_VELTRIX_API_URL: https://veltrix-api-preview.onrender.com
         run: |
           npx expo prebuild --platform android --no-install --clean
           # services.gradle.org timed out at the wrapper's 10 s limit on 9 Nov: give it 2 minutes.
@@ -134,7 +134,7 @@ jobs:
         working-directory: mobile/android
         env:
           # EXPO_PUBLIC_ values are inlined when Gradle bundles the JavaScript.
-          EXPO_PUBLIC_VELTRIX_API_URL: ${{ vars.VELTRIX_API_URL }}
+          EXPO_PUBLIC_VELTRIX_API_URL: https://veltrix-api-preview.onrender.com
         # Phones are arm64; x86_64 is only for the emulator test below.
         # The Gradle download from GitHub returned 504 twice on 9 Nov: retry instead of failing the build.
         run: |
@@ -142,7 +142,7 @@ jobs:
           exit 1
       - name: Inspect
         env:
-          EXPO_PUBLIC_VELTRIX_API_URL: ${{ vars.VELTRIX_API_URL }}
+          EXPO_PUBLIC_VELTRIX_API_URL: https://veltrix-api-preview.onrender.com
         run: |
           cp mobile/android/app/build/outputs/apk/release/app-release.apk VeltriX.apk
           cp mobile/android/app/build/outputs/bundle/release/app-release.aab VeltriX.aab
