@@ -58,11 +58,37 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4   # caches the Gradle distribution and dependencies between runs
       - name: Install app dependencies
         run: npm ci --prefix mobile
+      - name: Require configured and reachable public API
+        env:
+          EXPO_PUBLIC_VELTRIX_API_URL: ${{ vars.VELTRIX_API_URL }}
+        run: |
+          node <<'JS'
+          const value = process.env.EXPO_PUBLIC_VELTRIX_API_URL?.trim();
+          if (!value || !/^https:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?(?:\/[A-Za-z0-9._~-]+)*\/?$/.test(value)) {
+            console.error('VELTRIX_API_URL must contain the real HTTPS backend address. Refusing to distribute an unconfigured APK.');
+            process.exit(1);
+          }
+          const url = value.replace(/\/+$/, '');
+          if (/example\.(com|org|net)|\.invalid|localhost/i.test(url)) process.exit(1);
+          (async () => {
+            for (let i = 0; i < 4; i++) {
+              try {
+                const health = await fetch(url + '/health', { signal: AbortSignal.timeout(45000) });
+                const config = await fetch(url + '/v1/config', { signal: AbortSignal.timeout(45000) });
+                if (health.ok && config.ok) {
+                  const data = await config.json();
+                  if (data && typeof data === 'object' && data.demo && Array.isArray(data.pairs)) return;
+                }
+              } catch (err) { console.error(String(err)); }
+              await new Promise(resolve => setTimeout(resolve, 5000));
+            }
+            throw new Error('Public VeltriX API is unavailable or incompatible. APK distribution blocked.');
+          })().catch(err => { console.error(err); process.exit(1); });
+          JS
       - name: Generate the native Android project
         working-directory: mobile
         env:
-          # Optional: a server address compiled in (repository variable). Without it the app asks for
-          # the address on the first screen. Not a secret: never put keys here.
+          # Required public backend URL, not a secret. Never put credentials here.
           EXPO_PUBLIC_VELTRIX_API_URL: ${{ vars.VELTRIX_API_URL }}
         run: |
           npx expo prebuild --platform android --no-install --clean
@@ -115,6 +141,8 @@ jobs:
           for i in 1 2 3 4; do ./gradlew --no-daemon -PreactNativeArchitectures=arm64-v8a,x86_64 assembleRelease bundleRelease && exit 0; echo "::warning::gradle attempt $i failed, retrying"; sleep $((i * 30)); done
           exit 1
       - name: Inspect
+        env:
+          EXPO_PUBLIC_VELTRIX_API_URL: ${{ vars.VELTRIX_API_URL }}
         run: |
           cp mobile/android/app/build/outputs/apk/release/app-release.apk VeltriX.apk
           cp mobile/android/app/build/outputs/bundle/release/app-release.aab VeltriX.aab
@@ -125,6 +153,7 @@ jobs:
           "$BT/apksigner" verify --verbose --print-certs VeltriX.apk | grep -E "^Verified|Signer #1 certificate (DN|SHA-256)"
           # No secrets may be compiled into the app.
           unzip -p VeltriX.apk assets/index.android.bundle > bundle.hbc
+          grep -aFq -- "$EXPO_PUBLIC_VELTRIX_API_URL" bundle.hbc || { echo '::error::Public API URL missing from APK bundle'; exit 1; }
           if grep -aE "sk-ant-|gsk_[A-Za-z0-9]{20}|x-api-key|api\.anthropic\.com|api\.groq\.com|api\.resend\.com|OPS_TOKEN|AI_API_KEY" bundle.hbc; then echo "::error::secret-like string in the bundle"; exit 1; fi
           echo "bundle: no secret-like strings"
       - uses: actions/upload-artifact@v4

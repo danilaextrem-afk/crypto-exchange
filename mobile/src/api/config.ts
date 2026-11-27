@@ -38,7 +38,7 @@ export function serverAddressProblem(raw: string, allowHttp: boolean): string | 
 }
 
 /**
- * The address saved in the app wins over the one compiled in. Read synchronously at start-up
+ * A custom server is a development-only option. Read synchronously at start-up
  * (expo-secure-store getItem); in Node tests the module is absent and only the env value counts.
  */
 function savedAddress(): string | null {
@@ -67,7 +67,7 @@ export const isWebsite = typeof (globalThis as { document?: unknown }).document 
 export const backend: BackendConfig | null =
   parseBackendUrl(process.env.EXPO_PUBLIC_VELTRIX_API_URL && isWebsite ? process.env.EXPO_PUBLIC_VELTRIX_API_URL : null) ??
   (isWebsite ? parseBackendUrl(pageOrigin()) : null) ??
-  parseBackendUrl(savedAddress()) ??
+  ((typeof __DEV__ === 'undefined' || __DEV__) ? parseBackendUrl(savedAddress()) : null) ??
   parseBackendUrl(process.env.EXPO_PUBLIC_VELTRIX_API_URL);
 
 /** Market data base URL for the CoinGecko-shaped clients (stages 4-12). */

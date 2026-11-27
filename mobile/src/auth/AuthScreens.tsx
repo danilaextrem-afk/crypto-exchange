@@ -105,13 +105,13 @@ export function WelcomeScreen({ onRegister, onLogin, notice }: { onRegister: () 
         ))}
       </View>
       {notice ? <Banner tone="warning" title={notice} /> : null}
-      {!configured ? <Banner tone="warning" title="Сервер не указан" message="Приложению нужен сервер VeltriX: он хранит демо-счета и получает цены с биржи. Введите его адрес." /> : null}
-      {!configured || editServer ? <ServerAddressForm onClose={configured ? () => setEditServer(false) : undefined} /> : null}
+      {!configured ? <Banner tone="warning" title="Сервис временно недоступен" message="Не удалось настроить подключение к VeltriX. Обновите приложение или обратитесь в поддержку." /> : null}
+      {__DEV__ && (!configured || editServer) ? <ServerAddressForm onClose={configured ? () => setEditServer(false) : undefined} /> : null}
       <View style={styles.actions}>
         <Button label="Создать аккаунт" onPress={onRegister} disabled={!configured} />
         <Button label="У меня есть аккаунт" variant="secondary" onPress={onLogin} disabled={!configured} />
       </View>
-      {configured && !editServer && !isWebsite ? (
+      {__DEV__ && configured && !editServer && !isWebsite ? (
         <Pressable accessibilityRole="button" onPress={() => setEditServer(true)} hitSlop={10} style={styles.serverLink}>
           <Text style={[typography.caption, styles.muted]}>Сервер: {backend?.apiUrl} · изменить</Text>
         </Pressable>
