@@ -1,12 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import * as SecureStore from 'expo-secure-store';
-
 import { ApiError, describeError } from '../api/client';
 import { Landing } from '../web/Landing';
 import { BrandMark } from '../ui/Brand';
-import { backend, isWebsite, SERVER_ADDRESS_KEY, serverAddressProblem } from '../api/config';
+import { isWebsite } from '../api/config';
 import { Button } from '../components';
 import { colors, elevation, radius, spacing, typography } from '../theme';
 import { formatDecimal } from '../trading/format';
@@ -31,52 +29,9 @@ function Wordmark() {
   return <BrandMark size={34} />;
 }
 
-/**
- * Server address typed in the app, so the same APK works with any VeltriX server (no rebuild).
- * Saved in secure storage and read at start-up, so it takes effect after the app is reopened.
- */
-function ServerAddressForm({ onClose }: { onClose?: () => void }) {
-  const [value, setValue] = useState(backend?.apiUrl ?? '');
-  const [error, setError] = useState<string | null>(null);
-  const [saved, setSaved] = useState(false);
-  const save = () => {
-    const problem = serverAddressProblem(value, __DEV__);
-    setError(problem);
-    if (problem !== null) return;
-    try {
-      SecureStore.setItem(SERVER_ADDRESS_KEY, value.trim().replace(/\/+$/, ''));
-      setSaved(true);
-    } catch {
-      setError('Не удалось сохранить адрес на устройстве');
-    }
-  };
-  return (
-    <View style={styles.server}>
-      <TextField
-        label="Адрес сервера VeltriX"
-        value={value}
-        onChangeText={(text) => {
-          setValue(text);
-          setSaved(false);
-        }}
-        autoCapitalize="none"
-        autoCorrect={false}
-        keyboardType="url"
-        placeholder="https://api.example.com"
-        error={error}
-        hint="Адрес выдаёт тот, кто запустил сервер VeltriX. Ключей и паролей здесь нет."
-      />
-      {saved ? <Banner tone="info" title="Адрес сохранён" message="Закройте приложение полностью и откройте снова — оно подключится к этому серверу." /> : null}
-      <Button label="Сохранить адрес" variant="secondary" onPress={save} />
-      {onClose !== undefined ? <Button label="Отмена" variant="secondary" onPress={onClose} /> : null}
-    </View>
-  );
-}
-
 /** First launch. */
 export function WelcomeScreen({ onRegister, onLogin, notice }: { onRegister: () => void; onLogin: () => void; notice?: string | null }) {
-  const { configured, config } = useAuth();
-  const [editServer, setEditServer] = useState(false);
+  const { configured, config, configError } = useAuth();
   const initial = config === null ? 'Виртуальные' : `${formatDecimal(config.demo.initialQuoteBalance, 2)} виртуальных ${config.quoteAsset}`;
   if (isWebsite && configured && config !== null) {
     return <Landing pairs={config.pairs} initialBalance={`${formatDecimal(config.demo.initialQuoteBalance, 2)} ${config.quoteAsset}`} onRegister={onRegister} onLogin={onLogin} notice={notice} />;
@@ -105,17 +60,13 @@ export function WelcomeScreen({ onRegister, onLogin, notice }: { onRegister: () 
         ))}
       </View>
       {notice ? <Banner tone="warning" title={notice} /> : null}
-      {!configured ? <Banner tone="warning" title="Сервис временно недоступен" message="Не удалось настроить подключение к VeltriX. Обновите приложение или обратитесь в поддержку." /> : null}
-      {__DEV__ && (!configured || editServer) ? <ServerAddressForm onClose={configured ? () => setEditServer(false) : undefined} /> : null}
+      {!configured || (config === null && configError !== null) ? (
+        <Banner tone="warning" title="VeltriX временно недоступен" message={configured ? 'Проверьте подключение к интернету. Приложение попробует подключиться снова.' : 'Обновите приложение или обратитесь в поддержку.'} />
+      ) : null}
       <View style={styles.actions}>
         <Button label="Создать аккаунт" onPress={onRegister} disabled={!configured} />
         <Button label="У меня есть аккаунт" variant="secondary" onPress={onLogin} disabled={!configured} />
       </View>
-      {__DEV__ && configured && !editServer && !isWebsite ? (
-        <Pressable accessibilityRole="button" onPress={() => setEditServer(true)} hitSlop={10} style={styles.serverLink}>
-          <Text style={[typography.caption, styles.muted]}>Сервер: {backend?.apiUrl} · изменить</Text>
-        </Pressable>
-      ) : null}
       <Text style={[typography.caption, styles.legal]}>VeltriX — демонстрационная платформа. Это не инвестиционная рекомендация; сделки виртуальные.</Text>
     </ScrollView>
   );
@@ -333,8 +284,6 @@ export function RegisterScreen({ onBack, onLogin }: { onBack: () => void; onLogi
 }
 
 const styles = StyleSheet.create({
-  server: { gap: spacing.sm, marginTop: spacing.md },
-  serverLink: { minHeight: 44, justifyContent: 'center', alignItems: 'center' },
   flex: { flex: 1 },
   text: { color: colors.textPrimary },
   muted: { color: colors.textSecondary },

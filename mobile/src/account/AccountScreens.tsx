@@ -3,7 +3,6 @@ import { useState } from 'react';
 import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { describeError } from '../api/client';
-import { backend } from '../api/config';
 import { useFuturesEntry } from '../futures/useFuturesEntry';
 import { useAuth } from '../auth/AuthProvider';
 import { passwordHint } from '../auth/AuthScreens';
@@ -288,8 +287,6 @@ export function SettingsScreen({ onOpenAbout }: { onOpenAbout?: () => void } = {
             </>
           ) : null}
           <ListRow title="Версия" right={<Text style={styles.muted}>{Constants.expoConfig?.version ?? '1.0.0'}</Text>} />
-          <Divider />
-          <ListRow title="Сервер" subtitle={backend?.apiUrl ?? 'не настроен'} />
           <Divider />
           <ListRow title="Рыночные данные" right={<Text style={{ color: config?.dataMode === 'simulated' ? colors.warning : colors.accent }}>{config === null ? '—' : config.dataMode === 'simulated' ? 'Симуляция' : 'Bybit + CoinGecko'}</Text>} />
         </Card>

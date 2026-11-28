@@ -3,7 +3,7 @@
 // desktop (1440×900), tablet (820×1180) and phone (390×844) sizes.
 // Market data: the local Bybit/CoinGecko imitation (the page shows "Имитация Bybit").
 // Run: node tools/web-site/e2e.mjs   (SKIP_BUILD=1 reuses tools/web-site/dist)
-// Screenshots: tools/web-site/screens/. Exit code 1 if a step fails or the page logs an error.
+// Screenshots: artifacts/browser/site/. Exit code 1 if a step fails or the page logs an error.
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -16,9 +16,10 @@ const root = join(here, '..', '..');
 const mobileDir = join(root, 'mobile');
 const backendDir = join(root, 'backend');
 const dist = join(here, 'dist');
-const screens = join(here, 'screens');
+const screens = join(root, 'artifacts/browser/site');
 const PORT = 8090;
 const BASE = `http://127.0.0.1:${PORT}`;
+rmSync(screens, { recursive: true, force: true });
 mkdirSync(screens, { recursive: true });
 
 if (!process.env.SKIP_BUILD) {
@@ -83,7 +84,7 @@ function watch(page, label) {
     if (m.type() !== 'error') return;
     const t = m.text();
     // Expected: the browser logs failed requests that the app handles (401 before sign-in, aborted polls).
-    if (/status of 40[14]|net::ERR_ABORTED/.test(t)) return;
+    if (/status of (?:40[14]|503)|net::ERR_ABORTED/.test(t)) return;
     pageErrors.push(`${label}: ${t}`);
   });
 }
@@ -123,6 +124,20 @@ await step('registration on the site → signed in; the session is an HttpOnly c
   if (stored.includes(session.value)) throw new Error('the session token is readable by page scripts');
   const readable = await page.evaluate(() => document.cookie);
   if (readable.includes('vx_session')) throw new Error('document.cookie exposes the session');
+});
+
+await step('session recovers automatically when the connection returns during startup', async () => {
+  const me = `${BASE}/v1/me`;
+  await page.route(me, (route) => route.fulfill({ status: 503, body: 'Service unavailable' }));
+  try {
+    await page.reload();
+    await page.getByText('Нет связи с VeltriX', { exact: true }).waitFor({ timeout: 15_000 });
+    await shot('session-offline-desktop');
+  } finally {
+    await page.unroute(me);
+  }
+  await page.getByText('Нет связи с VeltriX', { exact: true }).waitFor({ state: 'hidden', timeout: 15_000 });
+  await page.getByRole('link', { name: 'Портфель', exact: true }).waitFor({ timeout: 15_000 });
 });
 
 await step('desktop layout: sidebar with every section (market, AI, account) and the live status line; two-column dashboard', async () => {
@@ -312,4 +327,4 @@ if (pageErrors.length > 0) {
 }
 const passed = results.filter((r) => r.includes('✔')).length;
 console.log(`${passed}/${results.length} website steps passed`);
-process.exit(failed ? 1 : 0);
+process.exit(failed || passed === 0 ? 1 : 0);

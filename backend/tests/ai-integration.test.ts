@@ -172,14 +172,15 @@ describe('AI with a MOCKED provider: successful answers', () => {
 });
 
 describe('AI with a MOCKED provider: provider failures', () => {
-  it('timeout: the user gets a marked help-center answer; nothing counts against the limits', async () => {
+  it('timeout: the user gets a marked help-center answer; nothing counts against the limits', { timeout: 15_000 }, async () => {
     const s = await aiStack(() => ({ AI_TIMEOUT_MS: '1000' }));
     const user = await register(s.stack);
     const id = await conversation(s, user, 'assistant');
-    s.mock.queue({ delayMs: 2_500 });
-    const started = Date.now();
-    const res = await send(s, user, id, 'Что такое комиссия?');
-    assert.ok(Date.now() - started < 2_400, 'the answer does not wait for the slow provider');
+    // Keep the provider response pending until the client has received its fallback.
+    let releaseProvider = () => {};
+    const provider = new Promise<void>((resolve) => { releaseProvider = resolve; });
+    s.mock.queue({ waitFor: provider });
+    const res = await send(s, user, id, 'Что такое комиссия?').finally(releaseProvider);
     assert.equal(res.status, 201);
     assert.equal(res.body.data.fallbackReason, 'TIMEOUT');
     assert.equal(res.body.data.reply.source, 'fallback');

@@ -37,8 +37,8 @@ function AuthGate() {
   if (state.status === 'offline') {
     return (
       <View style={styles.overlay}>
-        <Text style={[typography.heading, styles.text]}>Нет связи с сервером VeltriX</Text>
-        <Text style={[typography.body, styles.muted]}>Вы вошли в аккаунт, но сервер сейчас недоступен. Проверьте интернет.</Text>
+        <Text style={[typography.heading, styles.text]}>Нет связи с VeltriX</Text>
+        <Text style={[typography.body, styles.muted]}>Проверьте интернет. Приложение автоматически попробует восстановить сеанс.</Text>
         <Button label="Повторить" onPress={() => void retry()} />
       </View>
     );

@@ -2,7 +2,7 @@
 // ./shims) against a REAL VeltriX backend (npm run dev:fake: local imitations of Bybit and
 // CoinGecko, real SQLite database, real HTTP/WebSocket API).
 //   node tools/web-preview/build.mjs && node tools/web-preview/e2e.mjs
-// Screenshots go to tools/web-preview/screens/. Exit code 1 if any step fails or the page logs an error.
+// Screenshots go to artifacts/browser/app/. Exit code 1 if any step fails or the page logs an error.
 import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -16,7 +16,9 @@ const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
 const here = dirname(fileURLToPath(import.meta.url));
 const backendDir = join(here, '../../backend');
-const shots = join(here, 'screens');
+const shots = join(here, '../../artifacts/browser/app');
+// Never upload screenshots left over from a previous run.
+rmSync(shots, { recursive: true, force: true });
 mkdirSync(shots, { recursive: true });
 const PAGE_PORT = 8099;
 const API = 'http://127.0.0.1:8080';
@@ -127,6 +129,7 @@ try {
     await page.goto(`http://127.0.0.1:${PAGE_PORT}/`);
     await text('Финансы').waitFor({ timeout: 15_000 });
     await text('СИМУЛЯЦИЯ').waitFor();
+    if (await page.getByLabel('Адрес сервера VeltriX').count()) throw new Error('Welcome requires server configuration');
     await shot('01-welcome');
   });
   await step('registration creates an account with a demo balance', async () => {
@@ -833,8 +836,13 @@ try {
     await text('Изменён флаг').waitFor({ timeout: 10_000 });
     await shot('53-admin-security');
   });
-} catch {
-  // reported below
+} catch (error) {
+  // Named steps record their own failures. Also fail closed if setup between steps throws.
+  if (!results.some((r) => !r.ok)) {
+    const message = String(error?.message ?? error);
+    results.push({ name: 'unexpected scenario failure', ok: false, ms: 0, error: message });
+    console.error(`Unexpected scenario failure: ${message}`);
+  }
 } finally {
   await browser.close();
   backend.kill('SIGTERM');
@@ -845,4 +853,4 @@ try {
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} steps passed${errors.length > 0 ? `, ${errors.length} page error(s)` : ''}`);
 for (const e of errors) console.log(`  page: ${e}`);
-process.exit(failed.length === 0 && errors.length === 0 ? 0 : 1);
+process.exit(results.length > 0 && failed.length === 0 && errors.length === 0 ? 0 : 1);
