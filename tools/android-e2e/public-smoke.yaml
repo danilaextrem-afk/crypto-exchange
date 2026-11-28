@@ -6,7 +6,7 @@ appId: com.veltrix.app.staging
     visible: "Создать аккаунт"
     timeout: 90000
 - assertNotVisible: "Адрес сервера"
-- takeScreenshot: android-smoke/01-welcome
+- takeScreenshot: 01-welcome
 - tapOn: "Создать аккаунт"
 - tapOn: "Почта"
 - inputText: ${EMAIL}
@@ -19,15 +19,28 @@ appId: com.veltrix.app.staging
 - extendedWaitUntil:
     visible: "Демо-счёт \\(USDT\\)"
     timeout: 120000
-- takeScreenshot: android-smoke/02-demo-home
+- takeScreenshot: 02-demo-home
 - tapOn: "Портфель"
 - extendedWaitUntil:
     visible: "Стоимость демо-счёта.*"
     timeout: 60000
-- takeScreenshot: android-smoke/03-portfolio
+- takeScreenshot: 03-portfolio
+- tapOn: "Рынок"
+- waitForAnimationToEnd
+- takeScreenshot: 04-market
+- tapOn: "Торговля"
+- extendedWaitUntil:
+    visible: "По рынку"
+    timeout: 30000
+- takeScreenshot: 05-terminal
+- tapOn: "Профиль"
+- extendedWaitUntil:
+    visible: "История операций"
+    timeout: 20000
+- takeScreenshot: 06-profile
 - stopApp
 - launchApp
 - extendedWaitUntil:
     visible: "Демо-счёт \\(USDT\\)"
     timeout: 90000
-- takeScreenshot: android-smoke/04-session-restored
+- takeScreenshot: 07-session-restored

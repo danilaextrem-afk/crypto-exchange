@@ -1,0 +1,74 @@
+name: VeltriX public Android screenshots
+on:
+  push:
+    branches: [dev2/android-preview-evidence]
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+jobs:
+  screenshots:
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    env:
+      ARTIFACT_RUN: "46136950398"
+      APP_COMMIT: "59bc25233b639b98b30c4953cb08b66950c51c10"
+      EXPO_PUBLIC_VELTRIX_API_URL: https://veltrix-release-staging.onrender.com
+      SMOKE_EMAIL: android-smoke-${{ github.run_id }}-${{ github.run_attempt }}@example.com
+      MAESTRO_CLI_NO_ANALYTICS: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install the UI test runner and enable KVM
+        run: |
+          curl -fsSL --retry 3 --retry-all-errors -o "$RUNNER_TEMP/maestro.zip" https://github.com/mobile-dev-inc/maestro/releases/latest/download/maestro.zip
+          unzip -q "$RUNNER_TEMP/maestro.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/maestro/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/maestro/bin/maestro" --version
+          printf '%s\n' 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          password="$(openssl rand -hex 21)a7"
+          echo "::add-mask::$password"
+          echo "SMOKE_PASSWORD=$password" >> "$GITHUB_ENV"
+      - name: Fetch the exact candidate installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh run view "$ARTIFACT_RUN" --json headSha --jq .headSha)" = "$APP_COMMIT"
+          for attempt in $(seq 1 40); do
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ARTIFACT_RUN/artifacts" --jq '.artifacts[] | select(.name == "VeltriX-preview-apk" and .expired == false) | .id' | grep -q '[0-9]'; then break; fi
+            sleep 10
+          done
+          gh run download "$ARTIFACT_RUN" --name VeltriX-preview-apk
+          test -s VeltriX.apk
+      - name: Capture main screens of the distributed Android app
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          cores: 4
+          ram-size: 4096M
+          disable-animations: true
+          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: |
+            adb install VeltriX.apk
+            mkdir -p android-evidence
+            maestro test tools/android-e2e/public-smoke.yaml -e EMAIL="$SMOKE_EMAIL" -e PASSWORD="$SMOKE_PASSWORD" --format junit --output "$GITHUB_WORKSPACE/android-evidence/report.xml" --test-output-dir "$GITHUB_WORKSPACE/android-evidence"
+            test "$(find android-evidence -name '*.png' | wc -l)" -ge 7
+      - name: Remove the temporary screenshot account
+        if: always() && env.SMOKE_PASSWORD != ''
+        run: node tools/deploy-check/remove-smoke-account.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: VeltriX-native-Android-59bc252
+          path: android-evidence/
+          if-no-files-found: error
+          retention-days: 14
