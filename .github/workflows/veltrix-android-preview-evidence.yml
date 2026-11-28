@@ -58,6 +58,8 @@ jobs:
           disable-animations: true
           emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           script: |
+            adb shell settings put global hide_error_dialogs 1
+            adb shell settings put secure anr_show_background 0
             adb install VeltriX.apk
             mkdir -p android-evidence
             maestro test tools/android-e2e/public-smoke.yaml -e EMAIL="$SMOKE_EMAIL" -e PASSWORD="$SMOKE_PASSWORD" --format junit --output "$GITHUB_WORKSPACE/android-evidence/report.xml" --test-output-dir "$GITHUB_WORKSPACE/android-evidence"

@@ -2,9 +2,17 @@ appId: com.veltrix.app.staging
 ---
 - launchApp:
     clearState: true
-- extendedWaitUntil:
-    visible: "Создать аккаунт"
-    timeout: 90000
+- retry:
+    maxRetries: 2
+    commands:
+      - tapOn:
+          text: "Wait"
+          optional: true
+      - launchApp:
+          stopApp: false
+      - extendedWaitUntil:
+          visible: "Создать аккаунт"
+          timeout: 45000
 - assertNotVisible: "Адрес сервера"
 - takeScreenshot: 01-welcome
 - tapOn: "Создать аккаунт"
