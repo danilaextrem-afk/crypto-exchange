@@ -66,6 +66,7 @@ const browser = await chromium.launch(process.env.E2E_BROWSER_PATH ? { executabl
 const results = [];
 const pageErrors = [];
 let failed = false;
+let simulatingOutage = false;
 
 async function step(name, fn) {
   try {
@@ -84,7 +85,7 @@ function watch(page, label) {
     if (m.type() !== 'error') return;
     const t = m.text();
     // Expected: the browser logs failed requests that the app handles (401 before sign-in, aborted polls).
-    if (/status of (?:40[14]|503)|net::ERR_ABORTED/.test(t)) return;
+    if (/status of 40[14]|net::ERR_ABORTED/.test(t) || (simulatingOutage && t.includes('status of 503'))) return;
     pageErrors.push(`${label}: ${t}`);
   });
 }
@@ -128,6 +129,7 @@ await step('registration on the site → signed in; the session is an HttpOnly c
 
 await step('session recovers automatically when the connection returns during startup', async () => {
   const me = `${BASE}/v1/me`;
+  simulatingOutage = true;
   await page.route(me, (route) => route.fulfill({ status: 503, body: 'Service unavailable' }));
   try {
     await page.reload();
@@ -135,6 +137,7 @@ await step('session recovers automatically when the connection returns during st
     await shot('session-offline-desktop');
   } finally {
     await page.unroute(me);
+    simulatingOutage = false;
   }
   await page.getByText('Нет связи с VeltriX', { exact: true }).waitFor({ state: 'hidden', timeout: 15_000 });
   await page.getByRole('link', { name: 'Портфель', exact: true }).waitFor({ timeout: 15_000 });

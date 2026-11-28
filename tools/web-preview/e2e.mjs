@@ -325,7 +325,10 @@ try {
     await button('Пульс рынка: развернуть').waitFor({ timeout: 20_000 });
     await text('Bitcoin').waitFor({ timeout: 10_000 });
     const firstCoin = await text('Bitcoin').boundingBox();
-    if (firstCoin === null || firstCoin.y > 700) throw new Error(`the coin list is pushed below the first screen: Bitcoin at y=${firstCoin?.y}`);
+    const marketTab = await page.locator('.tab', { hasText: 'Рынок' }).boundingBox();
+    if (firstCoin === null || marketTab === null || firstCoin.y + firstCoin.height > marketTab.y) {
+      throw new Error('The first market result is below the visible area.');
+    }
     await button('Пульс рынка: развернуть').click();
     await page.getByText(/Пульс рынка · CoinGecko/i).first().waitFor({ timeout: 20_000 });
     await page.getByText(/Волатильность, сутки/i).first().waitFor({ timeout: 20_000 });
