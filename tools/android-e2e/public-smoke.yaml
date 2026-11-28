@@ -1,0 +1,33 @@
+appId: com.veltrix.app.staging
+---
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible: "Создать аккаунт"
+    timeout: 90000
+- assertNotVisible: "Адрес сервера"
+- takeScreenshot: android-smoke/01-welcome
+- tapOn: "Создать аккаунт"
+- tapOn: "Почта"
+- inputText: ${EMAIL}
+- tapOn: "Пароль"
+- inputText: ${PASSWORD}
+- hideKeyboard
+- tapOn:
+    text: "Создать аккаунт"
+    index: 0
+- extendedWaitUntil:
+    visible: "Демо-счёт \\(USDT\\)"
+    timeout: 120000
+- takeScreenshot: android-smoke/02-demo-home
+- tapOn: "Портфель"
+- extendedWaitUntil:
+    visible: "Стоимость демо-счёта.*"
+    timeout: 60000
+- takeScreenshot: android-smoke/03-portfolio
+- stopApp
+- launchApp
+- extendedWaitUntil:
+    visible: "Демо-счёт \\(USDT\\)"
+    timeout: 90000
+- takeScreenshot: android-smoke/04-session-restored

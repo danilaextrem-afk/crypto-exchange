@@ -9,6 +9,8 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+env:
+  EXPO_PUBLIC_VELTRIX_API_URL: https://veltrix-release-staging.onrender.com
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -64,14 +66,9 @@ jobs:
       - name: Install app dependencies
         run: npm ci --prefix mobile
       - name: Require configured and reachable public API
-        env:
-          EXPO_PUBLIC_VELTRIX_API_URL: https://veltrix-api-preview.onrender.com
         run: node tools/deploy-check/public-api.mjs
       - name: Generate the native Android project
         working-directory: mobile
-        env:
-          # Required public backend URL, not a secret. Never put credentials here.
-          EXPO_PUBLIC_VELTRIX_API_URL: https://veltrix-api-preview.onrender.com
         run: |
           npx expo prebuild --platform android --no-install --clean
           # services.gradle.org timed out at the wrapper's 10 s limit on 9 Nov: give it 2 minutes.
@@ -79,17 +76,12 @@ jobs:
           grep -q '^networkTimeout' android/gradle/wrapper/gradle-wrapper.properties || echo 'networkTimeout=120000' >> android/gradle/wrapper/gradle-wrapper.properties
       - name: Build internal preview APK and AAB
         working-directory: mobile/android
-        env:
-          # EXPO_PUBLIC_ values are inlined when Gradle bundles the JavaScript.
-          EXPO_PUBLIC_VELTRIX_API_URL: https://veltrix-api-preview.onrender.com
         # Phones are arm64; x86_64 is only for the emulator test below.
         # The Gradle download from GitHub returned 504 twice on 9 Nov: retry instead of failing the build.
         run: |
           for i in 1 2 3 4; do ./gradlew --no-daemon -PreactNativeArchitectures=arm64-v8a,x86_64 assembleRelease bundleRelease && exit 0; echo "::warning::gradle attempt $i failed, retrying"; sleep $((i * 30)); done
           exit 1
       - name: Inspect
-        env:
-          EXPO_PUBLIC_VELTRIX_API_URL: https://veltrix-api-preview.onrender.com
         run: |
           cp mobile/android/app/build/outputs/apk/release/app-release.apk VeltriX.apk
           cp mobile/android/app/build/outputs/bundle/release/app-release.aab VeltriX.aab
@@ -112,5 +104,56 @@ jobs:
         with:
           name: VeltriX-preview-aab
           path: VeltriX.aab
+          retention-days: 14
 
+  android-public-smoke:
+    needs: android
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      SMOKE_EMAIL: android-smoke-${{ github.run_id }}-${{ github.run_attempt }}@example.com
+      MAESTRO_CLI_NO_ANALYTICS: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: VeltriX-preview-apk
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install UI test runner and enable KVM
+        run: |
+          curl -fsSL --retry 3 --retry-all-errors -o "$RUNNER_TEMP/maestro.zip" https://github.com/mobile-dev-inc/maestro/releases/latest/download/maestro.zip
+          unzip -q "$RUNNER_TEMP/maestro.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/maestro/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/maestro/bin/maestro" --version
+          printf '%s\n' 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          echo "SMOKE_PASSWORD=$(openssl rand -hex 21)a7" >> "$GITHUB_ENV"
+      - name: Clean installation, HTTPS onboarding and persisted session
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          cores: 4
+          ram-size: 4096M
+          disable-animations: true
+          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: |
+            adb install VeltriX.apk
+            mkdir -p android-smoke
+            maestro test tools/android-e2e/public-smoke.yaml -e EMAIL="$SMOKE_EMAIL" -e PASSWORD="$SMOKE_PASSWORD" --format junit --output android-smoke/report.xml --debug-output android-smoke/debug
+      - name: Remove the temporary smoke-test account
+        if: always() && env.SMOKE_PASSWORD != ''
+        run: node tools/deploy-check/remove-smoke-account.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: VeltriX-android-public-smoke
+          path: android-smoke/
+          if-no-files-found: warn
           retention-days: 14
