@@ -107,7 +107,7 @@ function SupportDesk({
     ? stripFor(ai, chat)
     : needsEmail
       ? { tone: 'idle' as const, cells: ['Подтвердите почту', 'AI Support'] }
-      : { tone: 'idle' as const, cells: ['Справка и обращения', 'AI Support не подключён'] };
+      : { tone: 'idle' as const, cells: ['Справка и обращения'] };
   const options: { value: SupportTab; label: string }[] = [{ value: 'help', label: 'Справка' }, ...(aiTab ? [{ value: 'ai' as const, label: 'AI Support' }] : []), { value: 'tickets', label: 'Обращения' }];
 
   const openArticle = (id: string) => {
@@ -155,7 +155,7 @@ function SupportDesk({
           onTicket={toTicket}
         />
       ) : (
-        <Tickets status={support} draft={draft} />
+        <Tickets status={support} draft={draft} onOpenHelp={() => setTab('help')} />
       )}
     </ScrollView>
   );
@@ -170,7 +170,7 @@ function SupportDesk({
     ];
     return (
       <KeyboardAvoidingView style={styles.flex} behavior="padding">
-        <AiHeader title="AI Support" subtitle="Помощь по аккаунту, заявкам и техническим вопросам" onBack={onBack} />
+        <AiHeader title="Поддержка" subtitle="Помощь по аккаунту, заявкам и техническим вопросам" onBack={onBack} />
         <TerminalStrip tone={strip.tone} cells={strip.cells} />
         <View style={styles.desk}>
           <View style={styles.deskNav} accessibilityRole="tablist" accessibilityLabel="Раздел поддержки">
@@ -445,12 +445,12 @@ function Diagnostics({ onOpen }: { onOpen: (id: string) => void }) {
 }
 
 const STATUS_VIEW: Readonly<Record<SupportTicket['status'], { label: string; tone: 'accent' | 'warning' | 'negative'; text: string }>> = {
-  forwarded: { label: 'Передано', tone: 'accent', text: 'Получено поддержкой. Ответ придёт на почту аккаунта.' },
+  forwarded: { label: 'Передано', tone: 'accent', text: 'Передано в службу поддержки.' },
   pending: { label: 'Ожидает обработки', tone: 'warning', text: 'Сохранено на сервере. Канал поддержки сейчас не отвечает — отправим автоматически.' },
-  failed: { label: 'Не доставлено', tone: 'negative', text: 'Передать не удалось. Напишите нам на почту — так вопрос точно не потеряется.' },
+  failed: { label: 'Не доставлено', tone: 'negative', text: 'Передать обращение не удалось.' },
 };
 
-function Tickets({ status, draft }: { status: SupportStatus; draft: TicketDraft | null }) {
+function Tickets({ status, draft, onOpenHelp }: { status: SupportStatus; draft: TicketDraft | null; onOpenHelp: () => void }) {
   const tickets = useRemote<SupportTicket[]>(() => api.tickets(), []);
   const [category, setCategory] = useState<TicketCategory>(draft?.category ?? (draft !== null ? 'other' : 'trading'));
   const [subject, setSubject] = useState(draft?.subject ?? '');
@@ -487,7 +487,7 @@ function Tickets({ status, draft }: { status: SupportStatus; draft: TicketDraft 
   // Honest about who reads it: without a connected helpdesk a ticket waits, nobody answers yet.
   const pendingText = status.operatorConnected
     ? STATUS_VIEW.pending.text
-    : 'Сохранено на сервере и ожидает обработки. Оператор поддержки к этому серверу пока не подключён — обращение передадут, когда он появится. Ответы на частые вопросы — в справке.';
+    : 'Обращение сохранено. Ответ появится здесь.';
 
   if (!status.ticketsEnabled) {
     return (
@@ -507,8 +507,8 @@ function Tickets({ status, draft }: { status: SupportStatus; draft: TicketDraft 
           <View style={styles.gapBottom}>
             <Banner
               tone="info"
-              title={sent.status === 'forwarded' ? 'Обращение передано в поддержку' : status.operatorConnected ? 'Обращение сохранено, отправим при восстановлении связи' : 'Обращение сохранено и ожидает обработки'}
-              message={sent.status === 'forwarded' || status.operatorConnected ? 'Ответ придёт на почту аккаунта.' : 'Оператор пока не подключён: живой ответ не придёт сразу. Статус — в списке ниже.'}
+              title={sent.status === 'forwarded' ? 'Обращение передано в поддержку' : status.operatorConnected ? 'Обращение сохранено, отправим при восстановлении связи' : 'Обращение сохранено'}
+              message={'Статус обращения доступен в списке ниже.'}
             />
           </View>
         ) : draft !== null && message === draft.message ? (
@@ -518,7 +518,9 @@ function Tickets({ status, draft }: { status: SupportStatus; draft: TicketDraft 
         ) : null}
         {!status.operatorConnected ? (
           <View style={styles.gapBottom}>
-            <Banner tone="warning" title="Оператор поддержки пока не подключён" message="Обращение сохранится со статусом «ожидает обработки». Быстрые ответы — в справке и в чате AI Support." />
+            <Banner tone="info" title="Ответы на частые вопросы" message="Обращение и ответ поддержки будут видны в журнале." />
+            <Button label="Открыть справку" variant="secondary" compact onPress={onOpenHelp} />
+            {status.email !== null ? <Button label="Написать в поддержку" variant="secondary" compact onPress={() => void Linking.openURL(`mailto:${status.email}`)} /> : null}
           </View>
         ) : null}
         <Text style={[typography.label, styles.secondary, styles.gapBottom]}>Тема обращения</Text>
@@ -565,9 +567,13 @@ function Tickets({ status, draft }: { status: SupportStatus; draft: TicketDraft 
       </Card>
       {tickets.data !== null && tickets.data.length > 0 ? (
         <>
-          <SectionLabel>Мои обращения</SectionLabel>
+          <View style={styles.between}>
+            <SectionLabel>Мои обращения</SectionLabel>
+            <Button label="Обновить" variant="ghost" compact loading={tickets.refreshing} onPress={() => void tickets.reload()} />
+          </View>
+          {tickets.error !== null ? <Banner tone="error" title="Не удалось обновить обращения" /> : null}
           {tickets.data.map((t) => {
-            const view = STATUS_VIEW[t.status] ?? STATUS_VIEW.pending;
+            const view = t.staffReply !== undefined ? { label: 'Есть ответ', tone: 'accent', text: 'Поддержка ответила на обращение.' } : STATUS_VIEW[t.status] ?? STATUS_VIEW.pending;
             const expanded = open === t.id;
             return (
               <Pressable key={t.id} accessibilityRole="button" accessibilityState={{ expanded }} accessibilityLabel={`${t.subject}, ${view.label}`} onPress={() => setOpen(expanded ? null : t.id)}>
@@ -578,12 +584,18 @@ function Tickets({ status, draft }: { status: SupportStatus; draft: TicketDraft 
                     </Text>
                     <StatusPill label={view.label} tone={view.tone === 'accent' ? 'live' : view.tone === 'warning' ? 'warn' : 'off'} dot onGraphite />
                   </View>
-                  <Text style={[typography.caption, styles.secondary]}>{t.status === 'pending' ? pendingText : view.text}</Text>
+                  <Text style={[typography.caption, styles.secondary]}>{t.staffReply === undefined && t.status === 'pending' ? pendingText : view.text}</Text>
                   <Mono>{`${formatDateTime(t.createdAt)} · ${t.id.slice(0, 12)}`}</Mono>
                   {expanded ? (
                     <Text selectable style={[typography.body, styles.secondary, styles.ticketText]}>
                       {t.message}
                     </Text>
+                  ) : null}
+                  {expanded && t.staffReply !== undefined ? (
+                    <View style={styles.gapBottom}>
+                      <Text style={[typography.bodyStrong, styles.primary]}>Ответ поддержки</Text>
+                      <Text selectable style={[typography.body, styles.secondary]}>{t.staffReply}</Text>
+                    </View>
                   ) : null}
                   {t.status === 'failed' && status.email !== null ? <Button label={`Написать на ${status.email}`} variant="secondary" compact onPress={() => void Linking.openURL(`mailto:${status.email}?subject=${encodeURIComponent(`VeltriX: ${t.subject}`)}`)} /> : null}
                 </Card>

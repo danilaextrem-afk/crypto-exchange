@@ -122,9 +122,9 @@ export function ProfileScreen({ nav }: { nav: ProfileNavigation }) {
           <Divider />
           <ListRow icon="notifications-active" title="Ценовые оповещения" subtitle="Проверяются на сервере" onPress={nav.openAlerts} />
           <Divider />
-          <ListRow icon="lightbulb-outline" title="AI Assistant" subtitle="Вопросы о рынке и портфеле" onPress={nav.openAssistant} />
+          {config?.features.aiAssistant === true ? <ListRow icon="lightbulb-outline" title="AI Assistant" subtitle="Вопросы о рынке и портфеле" onPress={nav.openAssistant} /> : null}
           <Divider />
-          <ListRow icon="headset-mic" title="Поддержка" subtitle="Справка, AI Support, обращения" onPress={nav.openSupport} />
+          <ListRow icon="headset-mic" title="Поддержка" subtitle={config?.features.aiSupport ? "Справка, AI Support и обращения" : "Справка и обращения"} onPress={nav.openSupport} />
           {nav.openEducation !== undefined ? (
             <>
               <Divider />

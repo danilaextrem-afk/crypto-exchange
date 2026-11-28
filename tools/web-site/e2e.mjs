@@ -143,25 +143,30 @@ await step('session recovers automatically when the connection returns during st
   await page.getByRole('link', { name: 'Портфель', exact: true }).waitFor({ timeout: 15_000 });
 });
 
-await step('CoinGecko outage leaves the desktop demo balance and shortcuts available', async () => {
+await step('CoinGecko outage preserves the balance, shortcuts and trading pairs', async () => {
   const market = '**/v1/cg/**';
   simulatingOutage = true;
   await page.route(market, (route) => route.fulfill({ status: 503, json: { ok: false, error: { code: 'COINGECKO_UNAVAILABLE' } } }));
   try {
     await page.reload();
-    await text('Данные временно недоступны').waitFor({ timeout: 15_000 });
+    await text('Торговые пары').waitFor({ timeout: 15_000 });
+    await page.getByRole('button', { name: /BTC\/USDT.*Симуляция/ }).waitFor({ timeout: 15_000 });
     await text('Демо-счёт').waitFor({ timeout: 15_000 });
     await page.getByRole('button', { name: 'Конвертер', exact: true }).waitFor({ timeout: 15_000 });
     await shot('market-offline-desktop');
+    await page.getByRole('link', { name: 'Рынок', exact: true }).click();
+    await page.getByPlaceholder('Поиск торговой пары').fill('ETH');
+    await page.getByRole('button', { name: /ETH\/USDT/ }).click();
+    await page.waitForURL('**/trade?symbol=ETHUSDT');
   } finally {
     await page.unroute(market);
     simulatingOutage = false;
   }
-  await page.reload();
+  await page.goto(BASE);
 });
 
 await step('desktop layout: sidebar with every section (market, AI, account) and the live status line; two-column dashboard', async () => {
-  for (const name of ['Главная', 'Рынок', 'Терминал', 'Портфель', 'История', 'AI Assistant', 'AI Support', 'Настройки', 'О платформе']) await page.getByRole('link', { name, exact: true }).waitFor();
+  for (const name of ['Главная', 'Рынок', 'Терминал', 'Портфель', 'История', 'Поддержка', 'Настройки', 'О платформе']) await page.getByRole('link', { name, exact: true }).waitFor();
   await text('Поток котировок: подключён').waitFor({ timeout: 20_000 });
   await text('КАПИТАЛИЗАЦИЯ РЫНКА').waitFor({ timeout: 15_000 });
   await page.waitForTimeout(800);

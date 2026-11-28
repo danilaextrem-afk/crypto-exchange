@@ -14,6 +14,7 @@ interface Row {
   subject: string;
   message: string;
   status: string;
+  staff_reply: string | null;
   attempts?: number;
   created_at: number;
   updated_at: number;
@@ -25,7 +26,7 @@ const MAX_ATTEMPTS = 8;
 
 /** Ticket text as forwarded to the helpdesk: no control, bidi or other invisible characters. */
 // eslint-disable-next-line no-control-regex -- removing control characters is the purpose of this pattern
-const sanitize = (text: string) => text.normalize('NFC').replace(/\p{Cf}/gu, '').replace(/[\u0000-\u0008\u000B-\u001F\u007F]/g, '');
+export const sanitizeSupportText = (text: string) => text.normalize('NFC').replace(/\p{Cf}/gu, '').replace(/[\u0000-\u0008\u000B-\u001F\u007F]/g, '');
 
 function toView(row: Row): SupportTicket {
   return {
@@ -33,6 +34,7 @@ function toView(row: Row): SupportTicket {
     category: row.category as TicketCategory,
     subject: row.subject,
     message: row.message,
+    ...(row.staff_reply === null ? {} : { staffReply: row.staff_reply }),
     status: row.status === 'forwarded' || row.status === 'failed' ? row.status : 'pending',
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
@@ -41,9 +43,8 @@ function toView(row: Row): SupportTicket {
 
 /**
  * Support tickets. A ticket is stored in the database and forwarded to the support team's system
- * (SUPPORT_WEBHOOK_URL: a helpdesk or chat webhook that accepts JSON). Without a webhook nobody
- * would read the ticket, so ticket creation is disabled and the app shows the help center and the
- * public support e-mail instead. Tickets that could not be delivered stay `pending` and are retried.
+ * (SUPPORT_WEBHOOK_URL: a helpdesk or chat webhook that accepts JSON). Staff can also reply
+ * from the admin panel. Tickets that could not be delivered stay `pending` and are retried.
  */
 export class SupportService {
   private readonly db: Database;
@@ -88,8 +89,8 @@ export class SupportService {
       id,
       userId,
       category,
-      sanitize(input.subject),
-      sanitize(input.message),
+      sanitizeSupportText(input.subject),
+      sanitizeSupportText(input.message),
       now,
       now,
     );

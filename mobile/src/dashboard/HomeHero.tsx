@@ -19,23 +19,17 @@ export interface HeroAction {
   readonly onPress?: () => void;
 }
 
-/**
- * Phone home (design v3, the owner's reference): the whole top of the screen is a soft lime sheet.
- * Avatar and chat on top; the DEMO balance in huge black figures with its change in a black pill;
- * the result as a bent black «PnL» badge; the shortcuts as outlined circles along an arc on the
- * right; two hatched ovals as the only decoration. The coin list follows on a black sheet.
- */
 export function HomeHero({
   onOpenPortfolio,
   onOpenProfile,
-  onOpenAssistant,
+  onOpenSupport,
   onOpenNotifications,
   unread,
   actions,
 }: {
   onOpenPortfolio: () => void;
   onOpenProfile: () => void;
-  onOpenAssistant: () => void;
+  onOpenSupport: () => void;
   onOpenNotifications: () => void;
   unread: number;
   actions: readonly HeroAction[];
@@ -62,16 +56,13 @@ export function HomeHero({
 
   return (
     <View style={styles.hero}>
-      <Hatch style={styles.hatchTop} />
-      <Hatch style={styles.hatchBottom} />
-
       <View style={styles.topRow}>
         <Pressable accessibilityRole="button" accessibilityLabel={`Профиль${name ? `: ${name}` : ''}`} onPress={onOpenProfile} style={({ pressed }) => [styles.avatar, pressed && styles.pressed]}>
           <Text style={styles.avatarText}>{initial}</Text>
         </Pressable>
         <View style={styles.topRight}>
           <Circle icon="notifications-none" label={unread > 0 ? `Уведомления, непрочитанных: ${unread}` : 'Уведомления'} onPress={onOpenNotifications} badge={unread} />
-          <Circle icon="chat-bubble-outline" label="AI Assistant" onPress={onOpenAssistant} />
+          <Circle icon="headset-mic" label="Поддержка" onPress={onOpenSupport} />
         </View>
       </View>
 
@@ -95,36 +86,30 @@ export function HomeHero({
           </Pressable>
         </View>
 
-        {/* The bent PnL badge: a black capsule laid along the arc of the shortcuts. */}
-        {p !== null && pnl !== null ? (
-          <View style={styles.pnl} accessible accessibilityLabel={`Результат демо-счёта ${formatSigned(pnl)} ${p.quoteAsset}`}>
-            <View style={styles.pnlIcon}>
-              <MaterialIcons name="rocket-launch" size={16} color={colors.sheet} />
-            </View>
-            <Text style={[styles.pnlText, numeric]} numberOfLines={1}>
-              {hidden ? 'PnL ••••' : `PnL ${formatSigned(pnl)}`}
-            </Text>
-          </View>
+        {p !== null && pnl !== null && !hidden ? (
+          <Text style={[typography.caption, numeric, styles.inkMuted]}>
+            {formatSigned(pnl)} {p.quoteAsset} за всё время
+          </Text>
         ) : null}
-
-        {actions.map((a, i) => (
-          <View key={a.key} style={[styles.arcItem, ARC[i] ?? ARC[ARC.length - 1]]}>
-            <Circle icon={a.icon} label={a.label} onPress={a.onPress} size={50} />
-          </View>
+      </View>
+      <View style={styles.actions}>
+        {actions.filter((action) => action.onPress !== undefined).map((action) => (
+          <Pressable
+            key={action.key}
+            accessibilityRole="button"
+            accessibilityLabel={action.label}
+            onPressIn={() => tapHaptic('light')}
+            onPress={action.onPress}
+            style={({ pressed }) => [styles.action, action.key === 'trade' && styles.actionTrade, pressed && styles.pressed]}
+          >
+            <MaterialIcons name={action.icon} size={21} color={action.key === 'trade' ? colors.sheet : colors.onSheet} />
+            <Text style={[typography.caption, styles.actionText, action.key === 'trade' && styles.actionTradeText]}>{action.label}</Text>
+          </Pressable>
         ))}
       </View>
     </View>
   );
 }
-
-/** Positions of the shortcuts along the arc (top right → bottom centre), in px from the body box. */
-const ARC = [
-  { right: 2, top: 78 },
-  { right: 14, top: 138 },
-  { right: 46, top: 194 },
-  { right: 100, top: 234 },
-  { right: 160, top: 252 },
-] as const;
 
 function Circle({ icon, label, onPress, badge = 0, size = 46 }: { icon: IconName; label: string; onPress?: () => void; badge?: number; size?: number }) {
   return (
@@ -147,56 +132,28 @@ function Circle({ icon, label, onPress, badge = 0, size = 46 }: { icon: IconName
   );
 }
 
-/** Hatched oval: thin diagonal strokes clipped by an ellipse. Decoration only, hidden from readers. */
-function Hatch({ style }: { style: object }) {
-  return (
-    <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={[styles.hatch, style]}>
-      {Array.from({ length: 22 }, (_, i) => (
-        <View key={i} style={[styles.hatchLine, { left: i * 7 - 30 }]} />
-      ))}
-    </View>
-  );
-}
-
 const styles = StyleSheet.create({
-  hero: { backgroundColor: colors.sheet, paddingHorizontal: spacing.lg, paddingTop: spacing.md, paddingBottom: spacing.xxl + spacing.lg, overflow: 'hidden' },
+  hero: { backgroundColor: colors.sheet, paddingHorizontal: spacing.lg, paddingTop: spacing.md, paddingBottom: spacing.lg, overflow: 'hidden' },
   pressed: { opacity: 0.75 },
   topRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   topRight: { flexDirection: 'row', gap: spacing.sm },
   avatar: { width: 54, height: 54, borderRadius: 27, backgroundColor: colors.onSheet, alignItems: 'center', justifyContent: 'center', borderWidth: 3, borderColor: 'rgba(10, 13, 10, 0.12)' },
   avatarText: { color: colors.sheet, fontSize: 22, fontWeight: '800' },
-  body: { height: 300 },
-  balanceCol: { position: 'absolute', left: 0, top: 96, right: 120 },
+  body: { gap: spacing.sm, marginVertical: spacing.lg },
+  balanceCol: { alignSelf: 'stretch' },
   balanceBlock: { gap: spacing.xs },
   ink: { color: colors.onSheet },
   inkMuted: { color: colors.onSheetMuted },
   balance: { color: colors.onSheet, fontSize: 46, lineHeight: 52, fontWeight: '600', letterSpacing: -1.4 },
   changePill: { alignSelf: 'flex-start', backgroundColor: colors.onSheet, borderRadius: radius.pill, paddingHorizontal: spacing.md, paddingVertical: 5, marginTop: spacing.xs },
   changeText: { color: colors.sheet, fontWeight: '700' },
-  pnl: {
-    position: 'absolute',
-    right: -4,
-    top: 6,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
-    backgroundColor: colors.onSheet,
-    borderRadius: radius.pill,
-    paddingLeft: 6,
-    paddingRight: spacing.lg,
-    paddingVertical: 6,
-    transform: [{ rotate: '18deg' }],
-    maxWidth: 220,
-  },
-  pnlIcon: { width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: '#1D221B' },
-  pnlText: { color: colors.sheet, fontSize: 16, fontWeight: '700', letterSpacing: -0.2 },
-  arcItem: { position: 'absolute' },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs },
+  action: { flexGrow: 1, flexBasis: '28%', minWidth: 90, minHeight: 60, alignItems: 'center', justifyContent: 'center', padding: spacing.xs, gap: 4, borderRadius: radius.md, borderWidth: 1, borderColor: colors.onSheetLine },
+  actionTrade: { backgroundColor: colors.onSheet, borderColor: colors.onSheet },
+  actionText: { color: colors.onSheet, fontWeight: '700', textAlign: 'center' },
+  actionTradeText: { color: colors.sheet },
   circle: { alignItems: 'center', justifyContent: 'center', borderWidth: 1.5, borderColor: colors.onSheetLine, backgroundColor: 'rgba(255, 255, 255, 0.08)' },
   circlePressed: { backgroundColor: colors.sheetPressed, transform: [{ scale: 0.95 }] },
   badge: { position: 'absolute', top: -3, right: -3, minWidth: 18, height: 18, borderRadius: 9, paddingHorizontal: 4, backgroundColor: colors.onSheet, alignItems: 'center', justifyContent: 'center' },
   badgeText: { color: colors.sheet, fontSize: 10, fontWeight: '800' },
-  hatch: { position: 'absolute', width: 120, height: 66, borderRadius: 60, overflow: 'hidden', transform: [{ rotate: '-24deg' }] },
-  hatchTop: { left: 70, top: 64 },
-  hatchBottom: { left: 20, top: 296 },
-  hatchLine: { position: 'absolute', top: -20, width: 1.4, height: 110, backgroundColor: 'rgba(10, 13, 10, 0.55)', transform: [{ rotate: '35deg' }] },
 });

@@ -454,12 +454,10 @@ try {
     await text('••••').waitFor({ timeout: 10_000 });
     await shot('18-portfolio-hidden');
   });
-  await step('AI Assistant says honestly that it is not connected', async () => {
+  await step('profile omits AI Assistant while the provider is disconnected', async () => {
     await page.locator('.tab', { hasText: 'Профиль' }).click();
-    await button('AI Assistant').click();
-    await text('AI Assistant пока не подключён').waitFor({ timeout: 10_000 });
-    await shot('19-assistant');
-    await page.getByRole('button', { name: 'Назад' }).click();
+    await button('Поддержка').waitFor({ timeout: 10_000 });
+    if (await button('AI Assistant').count()) throw new Error('Unavailable assistant is visible');
   });
   await step('support: help center search and a ticket delivered to the support inbox', async () => {
     await button('Поддержка').click();

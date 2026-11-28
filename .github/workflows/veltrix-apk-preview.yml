@@ -131,7 +131,9 @@ jobs:
           printf '%s\n' 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-          echo "SMOKE_PASSWORD=$(openssl rand -hex 21)a7" >> "$GITHUB_ENV"
+          password="$(openssl rand -hex 21)a7"
+          echo "::add-mask::$password"
+          echo "SMOKE_PASSWORD=$password" >> "$GITHUB_ENV"
       - name: Clean installation, HTTPS onboarding and persisted session
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -144,9 +146,12 @@ jobs:
           disable-animations: true
           emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           script: |
+            adb shell settings put global hide_error_dialogs 1
+            adb shell settings put secure anr_show_background 0
             adb install VeltriX.apk
             mkdir -p android-smoke
-            maestro test tools/android-e2e/public-smoke.yaml -e EMAIL="$SMOKE_EMAIL" -e PASSWORD="$SMOKE_PASSWORD" --format junit --output android-smoke/report.xml --debug-output android-smoke/debug
+            maestro test tools/android-e2e/public-smoke.yaml -e EMAIL="$SMOKE_EMAIL" -e PASSWORD="$SMOKE_PASSWORD" --format junit --output android-smoke/report.xml --test-output-dir "$GITHUB_WORKSPACE/android-smoke"
+            test "$(find android-smoke -name '*.png' | wc -l)" -ge 4
       - name: Remove the temporary smoke-test account
         if: always() && env.SMOKE_PASSWORD != ''
         run: node tools/deploy-check/remove-smoke-account.mjs
