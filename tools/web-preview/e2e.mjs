@@ -532,6 +532,7 @@ try {
   };
   await step('e-mail verification: AI stays closed until the code from the e-mail is entered (wrong code first)', async () => {
     await restartWith({ FAKE_AI: '1', FAKE_AI_DELAY_MS: '1800' });
+    await page.reload();
     await page.locator('.tab', { hasText: 'Профиль' }).click();
     await text('Подтвердите почту').waitFor({ timeout: 10_000 });
     await shot('23a-profile-verify');
@@ -664,7 +665,7 @@ try {
     await shot('34-ticket-draft');
     await page.getByRole('button', { name: 'Отправить' }).click();
     await text('Обращение передано в поддержку').waitFor({ timeout: 10_000 });
-    await text('Получено поддержкой').waitFor();
+    await text('Передано в службу поддержки.').waitFor();
     // Diagnostics of common problems: real checks on the server, the AI line tells the model is down.
     await page.getByRole('tab', { name: 'Справка' }).click();
     await page.getByRole('button', { name: 'Проверить приложение' }).click();

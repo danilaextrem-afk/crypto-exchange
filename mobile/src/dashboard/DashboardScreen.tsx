@@ -412,8 +412,7 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: dashboardColors.background },
   screenSheet: { backgroundColor: '#000000' },
   contentSheet: { paddingBottom: dashboardSpacing.xxl, backgroundColor: '#000000' },
-  // The black sheet rides over the bottom of the lime hero with a big radius (owner's reference).
-  blackSheet: { maxWidth: undefined, marginTop: -36, backgroundColor: '#000000', borderTopLeftRadius: 36, borderTopRightRadius: 36, paddingHorizontal: H_PADDING, paddingTop: dashboardSpacing.lg },
+  blackSheet: { maxWidth: undefined, marginTop: -14, backgroundColor: '#000000', borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: H_PADDING, paddingTop: dashboardSpacing.lg },
   content: { paddingHorizontal: H_PADDING, paddingBottom: dashboardSpacing.xxl, alignItems: 'center' },
   column: { width: '100%', maxWidth: MAX_CONTENT_WIDTH },
   columnDesk: { maxWidth: DESKTOP_MAX_WIDTH },

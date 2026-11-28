@@ -133,7 +133,7 @@ function Circle({ icon, label, onPress, badge = 0, size = 46 }: { icon: IconName
 }
 
 const styles = StyleSheet.create({
-  hero: { backgroundColor: colors.sheet, paddingHorizontal: spacing.lg, paddingTop: spacing.md, paddingBottom: spacing.lg, overflow: 'hidden' },
+  hero: { backgroundColor: colors.sheet, paddingHorizontal: spacing.lg, paddingTop: spacing.md, paddingBottom: spacing.xl, overflow: 'hidden' },
   pressed: { opacity: 0.75 },
   topRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   topRight: { flexDirection: 'row', gap: spacing.sm },

@@ -331,6 +331,43 @@ for (const [label, viewport] of [
     await p.getByLabel('Пароль', { exact: true }).fill(password);
     await p.getByRole('button', { name: 'Войти', exact: true }).last().click();
     await p.getByText('Демо-счёт').first().waitFor({ timeout: 20_000 });
+    if (label === 'phone') {
+      const market = '**/v1/cg/**';
+      simulatingOutage = true;
+      await p.route(market, (route) => route.fulfill({ status: 503, json: { ok: false, error: { code: 'COINGECKO_UNAVAILABLE' } } }));
+      try {
+        await p.reload();
+        await p.getByRole('button', { name: 'Торговля', exact: true }).waitFor({ timeout: 15_000 });
+        await p.getByRole('button', { name: 'Конвертер', exact: true }).waitFor({ timeout: 15_000 });
+        const shortcut = p.getByRole('button', { name: 'Оповещения', exact: true });
+        const pairHeading = p.getByRole('heading', { name: 'Торговые пары', exact: true });
+        await pairHeading.waitFor({ timeout: 15_000 });
+        const unblocked = await shortcut.evaluate((button) => {
+          const box = button.getBoundingClientRect();
+          return button.contains(document.elementFromPoint(box.x + box.width / 2, box.bottom - 4));
+        });
+        if (!unblocked) throw new Error('The market panel covers a home shortcut');
+        await p.getByRole('button', { name: /BTC\/USDT.*Симуляция/ }).waitFor({ timeout: 15_000 });
+        await p.screenshot({ path: join(screens, 'VeltriX-Home-Mobile.png') });
+        await p.getByRole('tab', { name: 'Рынок' }).click();
+        await p.getByRole('button', { name: /SOL\/USDT.*Симуляция/ }).waitFor({ timeout: 15_000 });
+        await p.screenshot({ path: join(screens, 'VeltriX-Market-Mobile.png') });
+      } finally {
+        await p.unroute(market);
+        simulatingOutage = false;
+      }
+      await p.getByRole('tab', { name: 'Главная' }).click();
+      await p.getByRole('button', { name: 'Поддержка', exact: true }).click();
+      await p.getByRole('tab', { name: 'Справка' }).waitFor({ timeout: 15_000 });
+      if (await p.getByRole('tab', { name: 'AI Support' }).count()) throw new Error('Disconnected AI tab is visible');
+      await p.getByRole('tab', { name: 'Обращения' }).click();
+      await p.getByLabel('Кратко').fill('Проверка поддержки');
+      await p.getByLabel('Что случилось').fill('Не удаётся открыть историю операций.');
+      await p.getByRole('button', { name: 'Отправить', exact: true }).click();
+      await p.getByText('Обращение передано в поддержку', { exact: true }).waitFor({ timeout: 15_000 });
+      await p.screenshot({ path: join(screens, 'VeltriX-Support-Mobile.png') });
+      await p.getByRole('button', { name: 'Назад', exact: true }).click();
+    }
     await p.getByRole('tab', { name: 'Торговля' }).click();
     await p.getByText('LIVE', { exact: true }).first().waitFor({ timeout: 20_000 });
     await p.waitForTimeout(800);

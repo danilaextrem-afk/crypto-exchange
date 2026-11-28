@@ -161,7 +161,7 @@ export default function MarketsExplorerScreen({ onCoinPress, onOpenTrade }: Mark
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={[styles.header, readable]}
           ListHeaderComponent={
-            <View style={[styles.header, styles.padded]}>
+            <View style={[styles.header, styles.padded, styles.fallback]}>
               <ScreenHeader title="Рынок" />
               <SearchInput value={query} onChangeText={setQuery} placeholder="Поиск торговой пары" />
               <TradingPairsFallback onTrade={onOpenTrade} onRetry={() => { source.reload(); categories.reload(); }} query={query} />
@@ -319,6 +319,7 @@ function Separator() {
 const styles = StyleSheet.create({
   listContent: { paddingBottom: spacing.xxxl },
   header: { paddingBottom: spacing.md },
+  fallback: { gap: spacing.md },
   padded: { paddingHorizontal: sizes.screenPadding },
   note: { marginHorizontal: sizes.screenPadding, marginTop: spacing.sm },
   link: { marginTop: spacing.xs },

@@ -1,5 +1,6 @@
 import Constants from 'expo-constants';
-import { useState } from 'react';
+import { useFocusEffect } from 'expo-router';
+import { useCallback, useState } from 'react';
 import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { describeError } from '../api/client';
@@ -38,7 +39,10 @@ export interface ProfileNavigation {
 
 /** Profile tab: who you are, where things are, and how to leave. */
 export function ProfileScreen({ nav }: { nav: ProfileNavigation }) {
-  const { state, config, updateProfile, signOut, signOutEverywhere, deleteAccount } = useAuth();
+  const { state, config, reloadConfig, updateProfile, signOut, signOutEverywhere, deleteAccount } = useAuth();
+  useFocusEffect(useCallback(() => {
+    void reloadConfig();
+  }, [reloadConfig]));
   const futuresEntry = useFuturesEntry();
   const { unreadCount } = useNotificationsBadge();
   const [editing, setEditing] = useState(false);
