@@ -205,13 +205,33 @@ function Tickets({ me }: { me: AdminMeView }) {
   const [progress, setProgress] = useState<AdminTicketView['progress'] | null>('open');
   const { data, error, reload } = useLoad(() => api.adminTickets(progress), String(progress));
   const canUpdate = me.permissions.includes('tickets.update');
-  const update = (id: string, change: Parameters<typeof api.adminUpdateTicket>[1]) => void api.adminUpdateTicket(id, change).then(reload);
+  const [replyTo, setReplyTo] = useState<string | null>(null);
+  const [reply, setReply] = useState('');
+  const [sending, setSending] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const update = async (id: string, change: Parameters<typeof api.adminUpdateTicket>[1]) => {
+    setActionError(null);
+    setSending(true);
+    try {
+      await api.adminUpdateTicket(id, change);
+      if (change.reply !== undefined) {
+        setReply('');
+        setReplyTo(null);
+      }
+      await reload();
+    } catch {
+      setActionError('Сохранить изменения не удалось. Обновите список и попробуйте снова.');
+    } finally {
+      setSending(false);
+    }
+  };
   return (
     <View style={styles.gap}>
       <View style={styles.wrap}>
         {([null, 'open', 'in_progress', 'resolved'] as const).map((p) => <Chip key={String(p)} label={p === null ? 'Все' : PROGRESS_LABEL[p]} selected={progress === p} onPress={() => setProgress(p)} />)}
       </View>
       {error !== null ? <Banner tone="error" title={error} /> : null}
+      {actionError !== null ? <Banner tone="error" title={actionError} /> : null}
       {(data ?? []).map((t) => (
         <Card key={t.id} style={styles.gap}>
           <View style={styles.line}>
@@ -220,8 +240,16 @@ function Tickets({ me }: { me: AdminMeView }) {
           </View>
           <Text style={[typography.caption, styles.muted]}>{t.email} · {t.category} · {formatTime(new Date(t.createdAt))} · {PROGRESS_LABEL[t.progress]}</Text>
           <Text style={[typography.body, styles.text]} numberOfLines={6}>{t.message}</Text>
+          {t.staffReply !== undefined ? <Text selectable style={[typography.body, styles.text]}>{t.staffReply}</Text> : null}
+          {canUpdate && t.staffReply === undefined && replyTo === t.id ? (
+            <View style={styles.gap}>
+              <TextField label="Ответ пользователю" value={reply} onChangeText={setReply} maxLength={4000} multiline />
+              <Button label="Отправить ответ" loading={sending} disabled={reply.trim() === ''} onPress={() => void update(t.id, { reply: reply.trim() })} />
+            </View>
+          ) : null}
           {canUpdate ? (
             <View style={styles.wrap}>
+              {t.staffReply === undefined && replyTo !== t.id ? <Chip label="Ответить" onPress={() => { setReply(''); setReplyTo(t.id); }} /> : null}
               {t.progress !== 'in_progress' ? <Chip label="В работу" onPress={() => update(t.id, { progress: 'in_progress' })} /> : null}
               {t.progress !== 'resolved' ? <Chip label="Решено" onPress={() => update(t.id, { progress: 'resolved' })} /> : null}
               {t.priority !== 'urgent' ? <Chip label="Срочно" onPress={() => update(t.id, { priority: 'urgent' })} /> : null}

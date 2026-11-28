@@ -3,7 +3,7 @@
 // desktop (1440×900), tablet (820×1180) and phone (390×844) sizes.
 // Market data: the local Bybit/CoinGecko imitation (the page shows "Имитация Bybit").
 // Run: node tools/web-site/e2e.mjs   (SKIP_BUILD=1 reuses tools/web-site/dist)
-// Screenshots: tools/web-site/screens/. Exit code 1 if a step fails or the page logs an error.
+// Screenshots: artifacts/browser/site/. Exit code 1 if a step fails or the page logs an error.
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -16,9 +16,10 @@ const root = join(here, '..', '..');
 const mobileDir = join(root, 'mobile');
 const backendDir = join(root, 'backend');
 const dist = join(here, 'dist');
-const screens = join(here, 'screens');
+const screens = join(root, 'artifacts/browser/site');
 const PORT = 8090;
 const BASE = `http://127.0.0.1:${PORT}`;
+rmSync(screens, { recursive: true, force: true });
 mkdirSync(screens, { recursive: true });
 
 if (!process.env.SKIP_BUILD) {
@@ -65,6 +66,7 @@ const browser = await chromium.launch(process.env.E2E_BROWSER_PATH ? { executabl
 const results = [];
 const pageErrors = [];
 let failed = false;
+let simulatingOutage = false;
 
 async function step(name, fn) {
   try {
@@ -83,7 +85,7 @@ function watch(page, label) {
     if (m.type() !== 'error') return;
     const t = m.text();
     // Expected: the browser logs failed requests that the app handles (401 before sign-in, aborted polls).
-    if (/status of 40[14]|net::ERR_ABORTED/.test(t)) return;
+    if (/status of 40[14]|net::ERR_ABORTED/.test(t) || (simulatingOutage && t.includes('status of 503'))) return;
     pageErrors.push(`${label}: ${t}`);
   });
 }
@@ -125,8 +127,46 @@ await step('registration on the site → signed in; the session is an HttpOnly c
   if (readable.includes('vx_session')) throw new Error('document.cookie exposes the session');
 });
 
+await step('session recovers automatically when the connection returns during startup', async () => {
+  const me = `${BASE}/v1/me`;
+  simulatingOutage = true;
+  await page.route(me, (route) => route.fulfill({ status: 503, body: 'Service unavailable' }));
+  try {
+    await page.reload();
+    await page.getByText('Нет связи с VeltriX', { exact: true }).waitFor({ timeout: 15_000 });
+    await shot('session-offline-desktop');
+  } finally {
+    await page.unroute(me);
+    simulatingOutage = false;
+  }
+  await page.getByText('Нет связи с VeltriX', { exact: true }).waitFor({ state: 'hidden', timeout: 15_000 });
+  await page.getByRole('link', { name: 'Портфель', exact: true }).waitFor({ timeout: 15_000 });
+});
+
+await step('CoinGecko outage preserves the balance, shortcuts and trading pairs', async () => {
+  const market = '**/v1/cg/**';
+  simulatingOutage = true;
+  await page.route(market, (route) => route.fulfill({ status: 503, json: { ok: false, error: { code: 'COINGECKO_UNAVAILABLE' } } }));
+  try {
+    await page.reload();
+    await text('Торговые пары').waitFor({ timeout: 15_000 });
+    await page.getByRole('button', { name: /BTC\/USDT.*Симуляция/ }).waitFor({ timeout: 15_000 });
+    await text('Демо-счёт').waitFor({ timeout: 15_000 });
+    await page.getByRole('button', { name: 'Конвертер', exact: true }).waitFor({ timeout: 15_000 });
+    await shot('market-offline-desktop');
+    await page.getByRole('link', { name: 'Рынок', exact: true }).click();
+    await page.getByPlaceholder('Поиск торговой пары').fill('ETH');
+    await page.getByRole('button', { name: /ETH\/USDT/ }).click();
+    await page.waitForURL('**/trade?symbol=ETHUSDT');
+  } finally {
+    await page.unroute(market);
+    simulatingOutage = false;
+  }
+  await page.goto(BASE);
+});
+
 await step('desktop layout: sidebar with every section (market, AI, account) and the live status line; two-column dashboard', async () => {
-  for (const name of ['Главная', 'Рынок', 'Терминал', 'Портфель', 'История', 'AI Assistant', 'AI Support', 'Настройки', 'О платформе']) await page.getByRole('link', { name, exact: true }).waitFor();
+  for (const name of ['Главная', 'Рынок', 'Терминал', 'Портфель', 'История', 'Поддержка', 'Настройки', 'О платформе']) await page.getByRole('link', { name, exact: true }).waitFor();
   await text('Поток котировок: подключён').waitFor({ timeout: 20_000 });
   await text('КАПИТАЛИЗАЦИЯ РЫНКА').waitFor({ timeout: 15_000 });
   await page.waitForTimeout(800);
@@ -291,6 +331,43 @@ for (const [label, viewport] of [
     await p.getByLabel('Пароль', { exact: true }).fill(password);
     await p.getByRole('button', { name: 'Войти', exact: true }).last().click();
     await p.getByText('Демо-счёт').first().waitFor({ timeout: 20_000 });
+    if (label === 'phone') {
+      const market = '**/v1/cg/**';
+      simulatingOutage = true;
+      await p.route(market, (route) => route.fulfill({ status: 503, json: { ok: false, error: { code: 'COINGECKO_UNAVAILABLE' } } }));
+      try {
+        await p.reload();
+        await p.getByRole('button', { name: 'Торговля', exact: true }).waitFor({ timeout: 15_000 });
+        await p.getByRole('button', { name: 'Конвертер', exact: true }).waitFor({ timeout: 15_000 });
+        const shortcut = p.getByRole('button', { name: 'Оповещения', exact: true });
+        const pairHeading = p.getByRole('heading', { name: 'Торговые пары', exact: true });
+        await pairHeading.waitFor({ timeout: 15_000 });
+        const unblocked = await shortcut.evaluate((button) => {
+          const box = button.getBoundingClientRect();
+          return button.contains(document.elementFromPoint(box.x + box.width / 2, box.bottom - 4));
+        });
+        if (!unblocked) throw new Error('The market panel covers a home shortcut');
+        await p.getByRole('button', { name: /BTC\/USDT.*Симуляция/ }).waitFor({ timeout: 15_000 });
+        await p.screenshot({ path: join(screens, 'VeltriX-Home-Mobile.png') });
+        await p.getByRole('tab', { name: 'Рынок' }).click();
+        await p.getByRole('button', { name: /SOL\/USDT.*Симуляция/ }).waitFor({ timeout: 15_000 });
+        await p.screenshot({ path: join(screens, 'VeltriX-Market-Mobile.png') });
+      } finally {
+        await p.unroute(market);
+        simulatingOutage = false;
+      }
+      await p.getByRole('tab', { name: 'Главная' }).click();
+      await p.getByRole('button', { name: 'Поддержка', exact: true }).click();
+      await p.getByRole('tab', { name: 'Справка' }).waitFor({ timeout: 15_000 });
+      if (await p.getByRole('tab', { name: 'AI Support' }).count()) throw new Error('Disconnected AI tab is visible');
+      await p.getByRole('tab', { name: 'Обращения' }).click();
+      await p.getByLabel('Кратко').fill('Проверка поддержки');
+      await p.getByLabel('Что случилось').fill('Не удаётся открыть историю операций.');
+      await p.getByRole('button', { name: 'Отправить', exact: true }).click();
+      await p.getByText('Обращение передано в поддержку', { exact: true }).waitFor({ timeout: 15_000 });
+      await p.screenshot({ path: join(screens, 'VeltriX-Support-Mobile.png') });
+      await p.getByRole('button', { name: 'Назад', exact: true }).click();
+    }
     await p.getByRole('tab', { name: 'Торговля' }).click();
     await p.getByText('LIVE', { exact: true }).first().waitFor({ timeout: 20_000 });
     await p.waitForTimeout(800);
@@ -312,4 +389,4 @@ if (pageErrors.length > 0) {
 }
 const passed = results.filter((r) => r.includes('✔')).length;
 console.log(`${passed}/${results.length} website steps passed`);
-process.exit(failed ? 1 : 0);
+process.exit(failed || passed === 0 ? 1 : 0);

@@ -779,6 +779,7 @@ export interface SupportStatus {
 
 export interface SupportTicket {
   id: string;
+  staffReply?: string;
   category: TicketCategory;
   subject: string;
   message: string;
@@ -1170,6 +1171,7 @@ export interface FeatureFlagView {
 
 export interface AdminTicketView {
   readonly id: string;
+  readonly staffReply?: string;
   readonly userId: string;
   readonly email: string;
   readonly category: string;

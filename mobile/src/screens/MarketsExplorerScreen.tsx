@@ -27,12 +27,14 @@ import { InkPill, LimeSheet, sheetInk } from '../ui/kit';
 import { formatPercent } from '../utils/format';
 import { CoinTableHeader, CoinTableRow } from '../components/CoinTableRow';
 import { MarketPulse } from './MarketPulse';
+import { TradingPairsFallback } from '../components/TradingPairsFallback';
 
 const ALL_KEY = 'all';
 
 interface MarketsExplorerScreenProps {
   /** Открытие страницы монеты. */
   onCoinPress?: (coin: Coin) => void;
+  onOpenTrade?: (symbol: string) => void;
 }
 
 /** Откуда сейчас берутся монеты: общий список рынка или выбранная категория. */
@@ -45,7 +47,7 @@ interface DataSource {
   readonly reload: () => void;
 }
 
-export default function MarketsExplorerScreen({ onCoinPress }: MarketsExplorerScreenProps) {
+export default function MarketsExplorerScreen({ onCoinPress, onOpenTrade }: MarketsExplorerScreenProps) {
   const market = useMarketData();
   const { desktop } = useLayout();
   const categories = useCategories();
@@ -149,6 +151,26 @@ export default function MarketsExplorerScreen({ onCoinPress }: MarketsExplorerSc
     return { best: sorted[0]!, worst: sorted[sorted.length - 1]! };
   }, [source.coins]);
   const ink = sheetInk(desktop);
+
+  if (onOpenTrade !== undefined && source.status === 'error' && loadedCount === 0) {
+    return (
+      <Screen>
+        <FlatList
+          data={[]}
+          renderItem={() => null}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={[styles.header, readable]}
+          ListHeaderComponent={
+            <View style={[styles.header, styles.padded, styles.fallback]}>
+              <ScreenHeader title="Рынок" />
+              <SearchInput value={query} onChangeText={setQuery} placeholder="Поиск торговой пары" />
+              <TradingPairsFallback onTrade={onOpenTrade} onRetry={() => { source.reload(); categories.reload(); }} query={query} />
+            </View>
+          }
+        />
+      </Screen>
+    );
+  }
 
   const header = (
     <View style={styles.header}>
@@ -297,6 +319,7 @@ function Separator() {
 const styles = StyleSheet.create({
   listContent: { paddingBottom: spacing.xxxl },
   header: { paddingBottom: spacing.md },
+  fallback: { gap: spacing.md },
   padded: { paddingHorizontal: sizes.screenPadding },
   note: { marginHorizontal: sizes.screenPadding, marginTop: spacing.sm },
   link: { marginTop: spacing.xs },

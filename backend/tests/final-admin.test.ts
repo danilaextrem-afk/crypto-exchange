@@ -106,6 +106,15 @@ describe('Admin panel: roles and least privilege', () => {
     assert.match(ticket.email, /^us…@example\.com$/, 'support sees a masked e-mail');
     assert.equal((await req('PATCH', `/v1/admin/tickets/${ticket.id}`, agent, { progress: 'in_progress', priority: 'urgent' })).status, 200);
     assert.deepEqual({ ...stack.app.db.get<{ progress: string; priority: string }>('SELECT progress, priority FROM support_tickets WHERE id = ?', ticket.id) }, { progress: 'in_progress', priority: 'urgent' });
+    const reply = 'Проверьте папку со спамом и запросите новый код.';
+    const ticketRoute = `/v1/admin/tickets/${ticket.id}`;
+    assert.equal((await req('PATCH', ticketRoute, customer, { reply })).status, 404);
+    assert.equal((await req('PATCH', ticketRoute, agent, { reply })).status, 200);
+    assert.equal((await req('PATCH', ticketRoute, agent, { reply: 'Заменённый ответ' })).status, 409);
+    const ownerTickets = await req('GET', '/v1/support/tickets', customer);
+    assert.equal(ownerTickets.body.data.tickets.find((t: { id: string }) => t.id === ticket.id).staffReply, reply);
+    const otherTickets = await req('GET', '/v1/support/tickets', agent);
+    assert.ok(otherTickets.body.data.tickets.every((t: { id: string }) => t.id !== ticket.id));
     const users = (await req('GET', `/v1/admin/users?q=${encodeURIComponent(customer.email.slice(0, 6))}`, agent)).body.data.items;
     assert.ok(users.every((u: { email: string }) => u.email.includes('…')));
 

@@ -12,6 +12,7 @@
  * (roles, suspend/restore, end sessions, flags) also need the password again. Every action is written
  * to the audit trail. Nothing here deletes user data: suspension is reversible.
  */
+import { sanitizeSupportText } from '../ai/support-service.ts';
 import type { Clock } from '../common/clock.ts';
 import { AppError, ErrorCodes } from '../common/errors.ts';
 import type { Database } from '../db/database.ts';
@@ -189,24 +190,33 @@ export class AdminService {
   }
 
   tickets(progress: TicketProgress | null, limit: number, withEmail: boolean): Array<Record<string, unknown>> {
-    const rows = this.options.db.all<{ id: string; user_id: string; email: string; category: string; subject: string; message: string; status: string; progress: string; priority: string; created_at: number; updated_at: number }>(
-      'SELECT t.id, t.user_id, u.email, t.category, t.subject, t.message, t.status, t.progress, t.priority, t.created_at, t.updated_at FROM support_tickets t JOIN users u ON u.id = t.user_id WHERE (? IS NULL OR t.progress = ?) ORDER BY CASE t.priority WHEN \'urgent\' THEN 0 WHEN \'high\' THEN 1 WHEN \'normal\' THEN 2 ELSE 3 END, t.seq DESC LIMIT ?',
+    const rows = this.options.db.all<{ id: string; user_id: string; email: string; category: string; subject: string; message: string; status: string; staff_reply: string | null; progress: string; priority: string; created_at: number; updated_at: number }>(
+      'SELECT t.id, t.user_id, u.email, t.category, t.subject, t.message, t.status, t.staff_reply, t.progress, t.priority, t.created_at, t.updated_at FROM support_tickets t JOIN users u ON u.id = t.user_id WHERE (? IS NULL OR t.progress = ?) ORDER BY CASE t.priority WHEN \'urgent\' THEN 0 WHEN \'high\' THEN 1 WHEN \'normal\' THEN 2 ELSE 3 END, t.seq DESC LIMIT ?',
       progress,
       progress,
       limit,
     );
-    return rows.map((r) => ({ id: r.id, userId: r.user_id, email: withEmail ? r.email : maskEmail(r.email), category: r.category, subject: r.subject, message: r.message, delivery: r.status, progress: r.progress, priority: r.priority, createdAt: r.created_at, updatedAt: r.updated_at }));
+    return rows.map((r) => ({ id: r.id, userId: r.user_id, email: withEmail ? r.email : maskEmail(r.email), category: r.category, subject: r.subject, message: r.message, ...(r.staff_reply === null ? {} : { staffReply: r.staff_reply }), delivery: r.status, progress: r.progress, priority: r.priority, createdAt: r.created_at, updatedAt: r.updated_at }));
   }
 
-  updateTicket(actorId: string, id: string, change: { progress?: TicketProgress; priority?: TicketPriority }, ip: string | null): void {
+  updateTicket(actorId: string, id: string, change: { progress?: TicketProgress; priority?: TicketPriority; reply?: string }, ip: string | null): void {
+    const reply = change.reply === undefined ? null : sanitizeSupportText(change.reply).trim();
+    if (reply === '') throw new AppError(ErrorCodes.INVALID_REQUEST, 'Reply is empty', 400);
     const done = this.options.db.run(
-      'UPDATE support_tickets SET progress = COALESCE(?, progress), priority = COALESCE(?, priority), updated_at = ? WHERE id = ?',
+      'UPDATE support_tickets SET progress = COALESCE(?, progress), priority = COALESCE(?, priority), staff_reply = COALESCE(?, staff_reply), updated_at = ? WHERE id = ? AND (? IS NULL OR staff_reply IS NULL)',
       change.progress ?? null,
       change.priority ?? null,
+      reply,
       this.options.clock.now(),
       id,
+      reply,
     ).changes;
-    if (done === 0) throw new AppError(ErrorCodes.NOT_FOUND, 'Ticket not found', 404);
-    this.options.audit('admin.ticket_updated', { userId: actorId, ip, details: { ticket: id, progress: change.progress ?? null, priority: change.priority ?? null } });
+    if (done === 0) {
+      if (reply !== null && this.options.db.get('SELECT id FROM support_tickets WHERE id = ?', id) !== undefined) {
+        throw new AppError(ErrorCodes.TICKET_ALREADY_ANSWERED, 'Ticket already has a reply', 409);
+      }
+      throw new AppError(ErrorCodes.NOT_FOUND, 'Ticket not found', 404);
+    }
+    this.options.audit('admin.ticket_updated', { userId: actorId, ip, details: { ticket: id, progress: change.progress ?? null, priority: change.priority ?? null, replied: reply !== null } });
   }
 }

@@ -1,9 +1,9 @@
 import Constants from 'expo-constants';
-import { useState } from 'react';
+import { useFocusEffect } from 'expo-router';
+import { useCallback, useState } from 'react';
 import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { describeError } from '../api/client';
-import { backend } from '../api/config';
 import { useFuturesEntry } from '../futures/useFuturesEntry';
 import { useAuth } from '../auth/AuthProvider';
 import { passwordHint } from '../auth/AuthScreens';
@@ -39,7 +39,10 @@ export interface ProfileNavigation {
 
 /** Profile tab: who you are, where things are, and how to leave. */
 export function ProfileScreen({ nav }: { nav: ProfileNavigation }) {
-  const { state, config, updateProfile, signOut, signOutEverywhere, deleteAccount } = useAuth();
+  const { state, config, reloadConfig, updateProfile, signOut, signOutEverywhere, deleteAccount } = useAuth();
+  useFocusEffect(useCallback(() => {
+    void reloadConfig();
+  }, [reloadConfig]));
   const futuresEntry = useFuturesEntry();
   const { unreadCount } = useNotificationsBadge();
   const [editing, setEditing] = useState(false);
@@ -123,9 +126,9 @@ export function ProfileScreen({ nav }: { nav: ProfileNavigation }) {
           <Divider />
           <ListRow icon="notifications-active" title="Ценовые оповещения" subtitle="Проверяются на сервере" onPress={nav.openAlerts} />
           <Divider />
-          <ListRow icon="lightbulb-outline" title="AI Assistant" subtitle="Вопросы о рынке и портфеле" onPress={nav.openAssistant} />
+          {config?.features.aiAssistant === true ? <ListRow icon="lightbulb-outline" title="AI Assistant" subtitle="Вопросы о рынке и портфеле" onPress={nav.openAssistant} /> : null}
           <Divider />
-          <ListRow icon="headset-mic" title="Поддержка" subtitle="Справка, AI Support, обращения" onPress={nav.openSupport} />
+          <ListRow icon="headset-mic" title="Поддержка" subtitle={config?.features.aiSupport ? "Справка, AI Support и обращения" : "Справка и обращения"} onPress={nav.openSupport} />
           {nav.openEducation !== undefined ? (
             <>
               <Divider />
@@ -288,8 +291,6 @@ export function SettingsScreen({ onOpenAbout }: { onOpenAbout?: () => void } = {
             </>
           ) : null}
           <ListRow title="Версия" right={<Text style={styles.muted}>{Constants.expoConfig?.version ?? '1.0.0'}</Text>} />
-          <Divider />
-          <ListRow title="Сервер" subtitle={backend?.apiUrl ?? 'не настроен'} />
           <Divider />
           <ListRow title="Рыночные данные" right={<Text style={{ color: config?.dataMode === 'simulated' ? colors.warning : colors.accent }}>{config === null ? '—' : config.dataMode === 'simulated' ? 'Симуляция' : 'Bybit + CoinGecko'}</Text>} />
         </Card>

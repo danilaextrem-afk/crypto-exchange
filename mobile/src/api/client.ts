@@ -318,7 +318,7 @@ export class VeltrixApi {
     return (await this.call<{ items: AdminTicketView[] }>('GET', `/v1/admin/tickets${progress === null ? '' : `?progress=${progress}`}`)).items;
   }
 
-  async adminUpdateTicket(id: string, change: { progress?: AdminTicketView['progress']; priority?: AdminTicketView['priority'] }): Promise<void> {
+  async adminUpdateTicket(id: string, change: { progress?: AdminTicketView['progress']; priority?: AdminTicketView['priority']; reply?: string }): Promise<void> {
     await this.call('PATCH', `/v1/admin/tickets/${encodeURIComponent(id)}`, { body: change });
   }
 

@@ -41,10 +41,10 @@ const GROUPS: readonly { title: string; items: readonly NavItem[] }[] = [
     ],
   },
   {
-    title: 'Интеллект',
+    title: 'Помощь',
     items: [
       { href: '/assistant', label: 'AI Assistant', icon: 'auto-awesome' },
-      { href: '/support', label: 'AI Support', icon: 'support-agent' },
+      { href: '/support', label: 'Поддержка', icon: 'support-agent' },
       { href: '/community', label: 'Сообщество', icon: 'forum' },
     ],
   },
@@ -84,7 +84,7 @@ export function AppSidebar() {
       {GROUPS.map((group) => (
         <View key={group.title} style={styles.group}>
           {rail ? <View style={styles.groupRule} /> : <Text style={[typography.micro, styles.groupTitle]}>{group.title}</Text>}
-          {group.items.filter((item) => (item.futures !== true || futuresEntry) && (item.href !== '/community' || config?.features.community !== false)).map((item) => {
+          {group.items.filter((item) => (item.futures !== true || futuresEntry) && (item.href !== '/community' || config?.features.community !== false) && (item.href !== '/assistant' || config?.features.aiAssistant === true)).map((item) => {
             const active = isActive(item, path);
             const badge = item.href === '/profile' && unreadCount > 0 ? unreadCount : undefined;
             return (
