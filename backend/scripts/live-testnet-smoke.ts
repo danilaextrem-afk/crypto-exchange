@@ -1,5 +1,6 @@
 /**
- * Opt-in smoke test against Bybit testnet. Read-only unless --place is supplied.
+ * Opt-in smoke test against Bybit testnet. --public-only sends no credentials.
+ * Authenticated checks are read-only unless --place is supplied.
  * Test credentials belong in the runner's environment. This script never uses mainnet.
  */
 import { randomBytes } from 'node:crypto';
@@ -104,21 +105,35 @@ async function placeAndCancel(venue: BybitV5Venue, creds: VenueCredentials): Pro
 
 async function main(): Promise<void> {
   if (process.env.BYBIT_TESTNET_SMOKE !== 'yes') throw new Error('Set BYBIT_TESTNET_SMOKE=yes to run the Bybit testnet smoke explicitly');
-  const apiKey = process.env.LIVE_SMOKE_API_KEY ?? '';
-  const apiSecret = process.env.LIVE_SMOKE_API_SECRET ?? '';
-  if (apiKey === '' || apiSecret === '') throw new Error('LIVE_SMOKE_API_KEY and LIVE_SMOKE_API_SECRET are required');
-  registerSecretValue(apiKey);
-  registerSecretValue(apiSecret);
+  const flags = new Set(process.argv.slice(2));
+  for (const flag of flags) {
+    if (flag !== '--public-only' && flag !== '--place') throw new Error('Unknown testnet smoke option');
+  }
+  const publicOnly = flags.has('--public-only');
+  const place = flags.has('--place');
+  if (publicOnly && place) throw new Error('--public-only and --place cannot be combined');
 
   const hosts = BYBIT_HOSTS.testnet;
   const venue = new BybitV5Venue({
     env: 'testnet', restUrl: hosts.rest, wsUrl: hosts.ws,
     transport: outboundTransport(bybitLiveRules(hosts.rest)), clock: systemClock, logger: createLogger({ level: 'info' }),
   });
+  if (publicOnly) {
+    const instrument = await venue.getInstrument('spot', 'BTCUSDT');
+    console.log('Bybit testnet public instrument endpoint responded:', {
+      symbol: 'BTCUSDT', tickSize: instrument.tickSize, qtyStep: instrument.qtyStep,
+    });
+    return;
+  }
+
+  const apiKey = process.env.LIVE_SMOKE_API_KEY ?? '';
+  const apiSecret = process.env.LIVE_SMOKE_API_SECRET ?? '';
+  if (apiKey === '' || apiSecret === '') throw new Error('LIVE_SMOKE_API_KEY and LIVE_SMOKE_API_SECRET are required');
+  registerSecretValue(apiKey);
+  registerSecretValue(apiSecret);
   const creds = { apiKey, apiSecret };
   const check = validateKeyInfo(await venue.getKeyInfo(creds), apiKey);
   if (check.problems.length !== 0) throw new Error(`Testnet API key failed linking requirements: ${check.problems.join(', ')}`);
-  const place = process.argv.includes('--place');
   if (place && !check.canTrade) throw new Error('--place requires SpotTrade permission and a write-enabled testnet key');
 
   console.log('Clock offset (ms):', venue.health().clockOffsetMs);
