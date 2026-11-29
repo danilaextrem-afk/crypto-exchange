@@ -115,7 +115,11 @@ export function readReleaseGates(config: LiveConfig, now: number, read: (path: s
   const views: ReleaseGateView[] = [];
   const reasons: GateReason[] = [];
   for (const gate of RELEASE_GATES) {
-    const entry = (gates as Record<string, unknown>)[gate] as Record<string, unknown> | undefined;
+    const value = (gates as Record<string, unknown>)[gate];
+    // A correctly signed document can still contain malformed entries. Reject them as a closed gate.
+    const entry = typeof value === 'object' && value !== null && !Array.isArray(value)
+      ? value as Record<string, unknown>
+      : undefined;
     const evidence = entry?.evidence;
     const signedAt = typeof entry?.signedAt === 'string' && ISO.test(entry.signedAt) ? entry.signedAt : null;
     const expiresAt = typeof entry?.expiresAt === 'string' && ISO.test(entry.expiresAt) ? Date.parse(entry.expiresAt) : null;

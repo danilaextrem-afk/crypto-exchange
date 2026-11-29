@@ -1341,9 +1341,10 @@ function symbolFilter(url: URL): string | null {
         const reader = await body();
         const progress = reader.optionalString('progress', { max: 20, pattern: /^(open|in_progress|resolved)$/, hint: 'progress: open, in_progress or resolved' });
         const priority = reader.optionalString('priority', { max: 20, pattern: /^(low|normal|high|urgent)$/, hint: 'priority: low, normal, high or urgent' });
+        const reply = reader.optionalString('reply', { min: 1, max: 4000 });
         reader.finish();
-        if (progress === undefined && priority === undefined) throw badRequest('nothing to change');
-        admin.updateTicket(auth.userId, id, { ...(progress !== undefined ? { progress: progress as (typeof TICKET_PROGRESS)[number] } : {}), ...(priority !== undefined ? { priority: priority as (typeof TICKET_PRIORITY)[number] } : {}) }, ip);
+        if (progress === undefined && priority === undefined && reply === undefined) throw badRequest('nothing to change');
+        admin.updateTicket(auth.userId, id, { ...(progress !== undefined ? { progress: progress as (typeof TICKET_PROGRESS)[number] } : {}), ...(priority !== undefined ? { priority: priority as (typeof TICKET_PRIORITY)[number] } : {}), ...(reply !== undefined ? { reply } : {}) }, ip);
         return ok({ updated: true });
       },
     },

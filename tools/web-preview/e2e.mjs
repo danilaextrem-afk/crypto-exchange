@@ -2,7 +2,7 @@
 // ./shims) against a REAL VeltriX backend (npm run dev:fake: local imitations of Bybit and
 // CoinGecko, real SQLite database, real HTTP/WebSocket API).
 //   node tools/web-preview/build.mjs && node tools/web-preview/e2e.mjs
-// Screenshots go to tools/web-preview/screens/. Exit code 1 if any step fails or the page logs an error.
+// Screenshots go to artifacts/browser/app/. Exit code 1 if any step fails or the page logs an error.
 import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -16,7 +16,9 @@ const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
 const here = dirname(fileURLToPath(import.meta.url));
 const backendDir = join(here, '../../backend');
-const shots = join(here, 'screens');
+const shots = join(here, '../../artifacts/browser/app');
+// Never upload screenshots left over from a previous run.
+rmSync(shots, { recursive: true, force: true });
 mkdirSync(shots, { recursive: true });
 const PAGE_PORT = 8099;
 const API = 'http://127.0.0.1:8080';
@@ -127,6 +129,7 @@ try {
     await page.goto(`http://127.0.0.1:${PAGE_PORT}/`);
     await text('Финансы').waitFor({ timeout: 15_000 });
     await text('СИМУЛЯЦИЯ').waitFor();
+    if (await page.getByLabel('Адрес сервера VeltriX').count()) throw new Error('Welcome requires server configuration');
     await shot('01-welcome');
   });
   await step('registration creates an account with a demo balance', async () => {
@@ -322,7 +325,10 @@ try {
     await button('Пульс рынка: развернуть').waitFor({ timeout: 20_000 });
     await text('Bitcoin').waitFor({ timeout: 10_000 });
     const firstCoin = await text('Bitcoin').boundingBox();
-    if (firstCoin === null || firstCoin.y > 700) throw new Error(`the coin list is pushed below the first screen: Bitcoin at y=${firstCoin?.y}`);
+    const marketTab = await page.locator('.tab', { hasText: 'Рынок' }).boundingBox();
+    if (firstCoin === null || marketTab === null || firstCoin.y + firstCoin.height > marketTab.y) {
+      throw new Error('The first market result is below the visible area.');
+    }
     await button('Пульс рынка: развернуть').click();
     await page.getByText(/Пульс рынка · CoinGecko/i).first().waitFor({ timeout: 20_000 });
     await page.getByText(/Волатильность, сутки/i).first().waitFor({ timeout: 20_000 });
@@ -332,6 +338,7 @@ try {
     await button('Пульс рынка: свернуть').click();
     await page.getByText(/Волатильность, сутки/i).first().waitFor({ state: 'detached', timeout: 10_000 });
     await page.locator('.tab', { hasText: 'Торговля' }).click();
+    await page.getByRole('button', { name: 'Открыть спот DEMO', exact: true }).click();
     await button('Показать RSI 14 и полосы Боллинджера').click();
     await page.getByLabel(/^RSI 14: \d/).first().waitFor({ timeout: 15_000 });
     await button('График на весь экран').click();
@@ -448,12 +455,10 @@ try {
     await text('••••').waitFor({ timeout: 10_000 });
     await shot('18-portfolio-hidden');
   });
-  await step('AI Assistant says honestly that it is not connected', async () => {
+  await step('profile omits AI Assistant while the provider is disconnected', async () => {
     await page.locator('.tab', { hasText: 'Профиль' }).click();
-    await button('AI Assistant').click();
-    await text('AI Assistant пока не подключён').waitFor({ timeout: 10_000 });
-    await shot('19-assistant');
-    await page.getByRole('button', { name: 'Назад' }).click();
+    await button('Поддержка').waitFor({ timeout: 10_000 });
+    if (await button('AI Assistant').count()) throw new Error('Unavailable assistant is visible');
   });
   await step('support: help center search and a ticket delivered to the support inbox', async () => {
     await button('Поддержка').click();
@@ -470,6 +475,7 @@ try {
   });
   await step('server restart: the app shows the outage and recovers, data persists', async () => {
     await page.locator('.tab', { hasText: 'Торговля' }).click();
+    await page.getByRole('button', { name: 'Открыть спот DEMO', exact: true }).click();
     await liveBadge().waitFor({ timeout: 10_000 });
     await page.getByLabel('Количество, BTC').fill('0.01');
     await waitEnabled(buyButton(), 5_000);
@@ -528,6 +534,7 @@ try {
   };
   await step('e-mail verification: AI stays closed until the code from the e-mail is entered (wrong code first)', async () => {
     await restartWith({ FAKE_AI: '1', FAKE_AI_DELAY_MS: '1800' });
+    await page.reload();
     await page.locator('.tab', { hasText: 'Профиль' }).click();
     await text('Подтвердите почту').waitFor({ timeout: 10_000 });
     await shot('23a-profile-verify');
@@ -660,7 +667,7 @@ try {
     await shot('34-ticket-draft');
     await page.getByRole('button', { name: 'Отправить' }).click();
     await text('Обращение передано в поддержку').waitFor({ timeout: 10_000 });
-    await text('Получено поддержкой').waitFor();
+    await text('Передано в службу поддержки.').waitFor();
     // Diagnostics of common problems: real checks on the server, the AI line tells the model is down.
     await page.getByRole('tab', { name: 'Справка' }).click();
     await page.getByRole('button', { name: 'Проверить приложение' }).click();
@@ -833,8 +840,13 @@ try {
     await text('Изменён флаг').waitFor({ timeout: 10_000 });
     await shot('53-admin-security');
   });
-} catch {
-  // reported below
+} catch (error) {
+  // Named steps record their own failures. Also fail closed if setup between steps throws.
+  if (!results.some((r) => !r.ok)) {
+    const message = String(error?.message ?? error);
+    results.push({ name: 'unexpected scenario failure', ok: false, ms: 0, error: message });
+    console.error(`Unexpected scenario failure: ${message}`);
+  }
 } finally {
   await browser.close();
   backend.kill('SIGTERM');
@@ -845,4 +857,4 @@ try {
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} steps passed${errors.length > 0 ? `, ${errors.length} page error(s)` : ''}`);
 for (const e of errors) console.log(`  page: ${e}`);
-process.exit(failed.length === 0 && errors.length === 0 ? 0 : 1);
+process.exit(results.length > 0 && failed.length === 0 && errors.length === 0 ? 0 : 1);

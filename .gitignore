@@ -25,6 +25,7 @@ backend/data/
 *.mobileprovision
 
 # Test outputs
+/artifacts/browser/
 backend/tests-live/last-run.md
 tools/web-preview/screens/failed-*.png
 

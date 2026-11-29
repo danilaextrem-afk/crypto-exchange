@@ -1,3 +1,6 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useEffect, useState } from 'react';
+import { Chip } from '../ui/kit';
 import { ActivityIndicator, Platform, Pressable, RefreshControl, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { cloneElement, isValidElement, ReactNode, useMemo } from 'react';
 
@@ -13,6 +16,7 @@ import { dashboardColors, dashboardRadius, dashboardSpacing } from './theme';
 import type { DashboardDataSource } from './types';
 import { useDashboardData } from './useDashboardData';
 import { readable, useLayout } from '../ui/layout';
+import { TradingPairsFallback } from '../components/TradingPairsFallback';
 
 export interface DashboardScreenProps {
   /** Свой источник данных (обёртка над существующим API-клиентом). По умолчанию — публичный CoinGecko API. */
@@ -29,8 +33,7 @@ export interface DashboardScreenProps {
   onOpenPortfolio?: () => void;
   onOpenConverter?: () => void;
   onOpenAlerts?: () => void;
-  /** Not used on the dashboard any more (Trade is a tab); kept so existing callers compile. */
-  onOpenTrade?: () => void;
+  onOpenTrade?: (symbol: string) => void;
   onOpenCompare?: () => void;
   /** Rendered between the title and the market overview (VeltriX 1.0: demo account summary). */
   header?: ReactNode;
@@ -65,6 +68,7 @@ export default function DashboardScreen({
   onOpenFavorites,
   onOpenConverter,
   onOpenAlerts,
+  onOpenTrade,
   popularCount = 8,
   moversCount = 5,
   topInset,
@@ -78,6 +82,20 @@ export default function DashboardScreen({
   const { width } = useWindowDimensions();
   const { desktop } = useLayout();
   const sheet = phoneHero !== undefined && !desktop;
+  const [showMovers, setShowMovers] = useState(true);
+  const [preferencesLoaded, setPreferencesLoaded] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void AsyncStorage.getItem('veltrix.dashboard.movers').then((value) => {
+      if (active) setShowMovers(value !== 'hidden');
+    }).catch(() => undefined).finally(() => {
+      if (active) setPreferencesLoaded(true);
+    });
+    return () => { active = false; };
+  }, []);
+  useEffect(() => {
+    if (preferencesLoaded) void AsyncStorage.setItem('veltrix.dashboard.movers', showMovers ? 'visible' : 'hidden').catch(() => undefined);
+  }, [preferencesLoaded, showMovers]);
   // Website on a computer: a two-column board up to 1320 px next to the 236 px sidebar (rail below 1200 px).
   const boardWidth = Math.min(width - (width < 1200 ? 76 : 236) - H_PADDING * 2, DESKTOP_MAX_WIDTH);
   const statsWidth = Math.floor((boardWidth - dashboardSpacing.lg) * 0.58);
@@ -119,6 +137,9 @@ export default function DashboardScreen({
   }
 
   const coinsLoadedEmpty = data.coinsAt !== null && data.coins.length === 0;
+  const partialFallback = data.coinsError !== null && data.coinsAt === null && onOpenTrade !== undefined
+    ? <TradingPairsFallback onTrade={onOpenTrade} onRetry={data.refresh} />
+    : null;
   const movers = (
     <View style={[styles.moversRow, wide && styles.moversRowWide]}>
       <View style={wide ? styles.moversColWide : undefined}>
@@ -140,6 +161,29 @@ export default function DashboardScreen({
         />
       </View>
     </View>
+  );
+
+  const marketStatus = (
+    <>
+      {data.status === 'loading' ? (
+        <View style={styles.centerBox}>
+          <ActivityIndicator color={dashboardColors.accent} />
+          <Text style={styles.centerText}>Загружаем данные рынка…</Text>
+        </View>
+      ) : null}
+
+      {data.status === 'error' && onOpenTrade !== undefined ? (
+        <TradingPairsFallback onTrade={onOpenTrade} onRetry={data.refresh} />
+      ) : data.status === 'error' ? (
+        <View style={styles.centerBox}>
+          <Text style={styles.errorTitle}>Данные временно недоступны</Text>
+          <Text style={styles.centerText}>{describeError(data.coinsError ?? data.globalError ?? 'unknown')}</Text>
+          <Pressable accessibilityRole="button" onPress={data.refresh} style={styles.retry}>
+            <Text style={styles.retryText}>Повторить</Text>
+          </Pressable>
+        </View>
+      ) : null}
+    </>
   );
 
   return (
@@ -176,23 +220,39 @@ export default function DashboardScreen({
         </View>
         )}
         {desktop || sheet ? null : hero ?? null}
-
-        {data.status === 'loading' ? (
-          <View style={styles.centerBox}>
-            <ActivityIndicator color={dashboardColors.accent} />
-            <Text style={styles.centerText}>Загружаем данные рынка…</Text>
+        {desktop ? (
+          <View style={styles.deskRow}>
+            <View style={styles.deskHeader}>{hero ?? null}</View>
+            <View style={{ width: statsWidth, gap: dashboardSpacing.sm }}>
+              {data.status === 'ready' ? (
+                <View style={styles.statsGrid}>
+                  <StatCard
+                    label="КАПИТАЛИЗАЦИЯ РЫНКА"
+                    value={formatCompactUsd(data.global?.totalMarketCapUsd)}
+                    changePercent={data.global === null ? undefined : data.global.marketCapChange24hPercent}
+                    hint={data.global === null ? 'Нет данных' : undefined}
+                    width={statWidth}
+                  />
+                  <StatCard
+                    label="ОБЪЁМ ЗА 24 Ч"
+                    value={formatCompactUsd(data.global?.totalVolume24hUsd)}
+                    hint={data.global === null ? 'Нет данных' : 'Все торговые пары'}
+                    width={statWidth}
+                  />
+                  <StatCard
+                    label="ДОМИНИРОВАНИЕ BTC"
+                    value={formatPlainPercent(data.global?.btcDominancePercent)}
+                    hint={data.global === null ? 'Нет данных' : 'Доля в общей капитализации'}
+                    // Third tile of a two-column grid takes the whole row instead of leaving a hole.
+                    width={statColumns === 2 ? contentWidth : statWidth}
+                  />
+                </View>
+              ) : marketStatus}
+              <QuickActions actions={actions} columns={4} containerWidth={statsWidth} />
+            </View>
           </View>
-        ) : null}
+        ) : marketStatus}
 
-        {data.status === 'error' ? (
-          <View style={styles.centerBox}>
-            <Text style={styles.errorTitle}>Данные временно недоступны</Text>
-            <Text style={styles.centerText}>{describeError(data.coinsError ?? data.globalError ?? 'unknown')}</Text>
-            <Pressable accessibilityRole="button" onPress={data.refresh} style={styles.retry}>
-              <Text style={styles.retryText}>Повторить</Text>
-            </Pressable>
-          </View>
-        ) : null}
 
         {data.status === 'ready' ? (
           <View style={styles.sections}>
@@ -206,37 +266,14 @@ export default function DashboardScreen({
               />
             ) : null}
 
+            {preferencesLoaded ? (
+              <View style={{ alignSelf: 'flex-start' }}>
+                <Chip label="Лидеры роста и падения" selected={showMovers} onPress={() => setShowMovers((value) => !value)} />
+              </View>
+            ) : null}
+            {partialFallback}
             {desktop ? (
               <>
-                <View style={styles.deskRow}>
-                  <View style={styles.deskHeader}>{hero ?? null}</View>
-                  <View style={{ width: statsWidth, gap: dashboardSpacing.sm }}>
-            <View style={styles.statsGrid}>
-              <StatCard
-                label="КАПИТАЛИЗАЦИЯ РЫНКА"
-                value={formatCompactUsd(data.global?.totalMarketCapUsd)}
-                changePercent={data.global === null ? undefined : data.global.marketCapChange24hPercent}
-                hint={data.global === null ? 'Нет данных' : undefined}
-                width={statWidth}
-              />
-              <StatCard
-                label="ОБЪЁМ ЗА 24 Ч"
-                value={formatCompactUsd(data.global?.totalVolume24hUsd)}
-                hint={data.global === null ? 'Нет данных' : 'Все торговые пары'}
-                width={statWidth}
-              />
-              <StatCard
-                label="ДОМИНИРОВАНИЕ BTC"
-                value={formatPlainPercent(data.global?.btcDominancePercent)}
-                hint={data.global === null ? 'Нет данных' : 'Доля в общей капитализации'}
-                // Third tile of a two-column grid takes the whole row instead of leaving a hole.
-                width={statColumns === 2 ? contentWidth : statWidth}
-              />
-            </View>
-
-                    {hero === header ? <QuickActions actions={actions} columns={4} containerWidth={statsWidth} /> : null}
-                  </View>
-                </View>
                 <View style={styles.deskRow}>
                   <View style={styles.deskMain}>
             <CoinSection
@@ -276,10 +313,10 @@ export default function DashboardScreen({
             ) : null}
 
                   </View>
-                  <View style={styles.deskSide}>
+                  {showMovers ? <View style={styles.deskSide}>
                     <CoinSection title="Лидеры роста" subtitle="Среди топ-100 по капитализации, 24 ч" coins={gainers} onOpenCoin={onOpenCoin} emptyText={data.coinsAt === null ? NO_DATA : 'Среди загруженных монет нет растущих.'} />
                     <CoinSection title="Лидеры падения" subtitle="Среди топ-100 по капитализации, 24 ч" coins={losers} onOpenCoin={onOpenCoin} emptyText={data.coinsAt === null ? NO_DATA : 'Среди загруженных монет нет падающих.'} />
-                  </View>
+                  </View> : null}
                 </View>
               </>
             ) : sheet ? (
@@ -305,8 +342,10 @@ export default function DashboardScreen({
                     flat
                   />
                 ) : null}
+                {showMovers ? <>
                 <CoinSection title="Лидеры роста" subtitle="Среди топ-100 по капитализации, 24 ч" coins={gainers} onOpenCoin={onOpenCoin} emptyText={data.coinsAt === null ? NO_DATA : 'Среди загруженных монет нет растущих.'} flat />
                 <CoinSection title="Лидеры падения" subtitle="Среди топ-100 по капитализации, 24 ч" coins={losers} onOpenCoin={onOpenCoin} emptyText={data.coinsAt === null ? NO_DATA : 'Среди загруженных монет нет падающих.'} flat />
+                </> : null}
                 <View style={styles.statsGrid}>
                   <StatCard label="КАПИТАЛИЗАЦИЯ РЫНКА" value={formatCompactUsd(data.global?.totalMarketCapUsd)} changePercent={data.global === null ? undefined : data.global.marketCapChange24hPercent} hint={data.global === null ? 'Нет данных' : undefined} width={statWidth} />
                   <StatCard label="ОБЪЁМ ЗА 24 Ч" value={formatCompactUsd(data.global?.totalVolume24hUsd)} hint={data.global === null ? 'Нет данных' : 'Все торговые пары'} width={statWidth} />
@@ -379,7 +418,7 @@ export default function DashboardScreen({
               emptyText={coinsLoadedEmpty ? 'Сервис не вернул список монет.' : 'Нет данных. Потяните вниз, чтобы обновить.'}
             />
 
-            {movers}
+            {showMovers ? movers : null}
 
               </>
             )}
@@ -397,8 +436,7 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: dashboardColors.background },
   screenSheet: { backgroundColor: '#000000' },
   contentSheet: { paddingBottom: dashboardSpacing.xxl, backgroundColor: '#000000' },
-  // The black sheet rides over the bottom of the lime hero with a big radius (owner's reference).
-  blackSheet: { maxWidth: undefined, marginTop: -36, backgroundColor: '#000000', borderTopLeftRadius: 36, borderTopRightRadius: 36, paddingHorizontal: H_PADDING, paddingTop: dashboardSpacing.lg },
+  blackSheet: { maxWidth: undefined, marginTop: -14, backgroundColor: '#000000', borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: H_PADDING, paddingTop: dashboardSpacing.lg },
   content: { paddingHorizontal: H_PADDING, paddingBottom: dashboardSpacing.xxl, alignItems: 'center' },
   column: { width: '100%', maxWidth: MAX_CONTENT_WIDTH },
   columnDesk: { maxWidth: DESKTOP_MAX_WIDTH },

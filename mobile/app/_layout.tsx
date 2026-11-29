@@ -37,8 +37,8 @@ function AuthGate() {
   if (state.status === 'offline') {
     return (
       <View style={styles.overlay}>
-        <Text style={[typography.heading, styles.text]}>Нет связи с сервером VeltriX</Text>
-        <Text style={[typography.body, styles.muted]}>Вы вошли в аккаунт, но сервер сейчас недоступен. Проверьте интернет.</Text>
+        <Text style={[typography.heading, styles.text]}>Нет связи с VeltriX</Text>
+        <Text style={[typography.body, styles.muted]}>Проверьте интернет. Приложение автоматически попробует восстановить сеанс.</Text>
         <Button label="Повторить" onPress={() => void retry()} />
       </View>
     );
@@ -67,6 +67,7 @@ export default function RootLayout() {
               <Stack.Screen name="orderbook/[symbol]" />
               <Stack.Screen name="history" />
               <Stack.Screen name="analytics" />
+              <Stack.Screen name="assets" />
               <Stack.Screen name="journal" />
               <Stack.Screen name="futures" />
               <Stack.Screen name="favorites" />

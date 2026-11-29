@@ -16,6 +16,7 @@ export interface MockStep {
   readonly stopReason?: string;
   readonly headers?: Record<string, string>;
   readonly delayMs?: number;
+  readonly waitFor?: Promise<void>;
 }
 
 export interface RecordedRequest {
@@ -66,7 +67,8 @@ export class MockAiServer {
           res.writeHead(status, { 'content-type': 'application/json', 'request-id': `req_mock_${this.requests.length}`, 'x-request-id': `req_mock_${this.requests.length}`, ...step.headers });
           res.end(text);
         };
-        if (step.delayMs !== undefined) setTimeout(send, step.delayMs);
+        if (step.waitFor !== undefined) void step.waitFor.then(send);
+        else if (step.delayMs !== undefined) setTimeout(send, step.delayMs);
         else send();
       });
     });

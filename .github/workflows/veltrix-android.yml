@@ -87,8 +87,8 @@ jobs:
         with:
           name: screens-website
           path: |
-            tools/web-site/screens
-            tools/web-preview/screens
+            artifacts/browser/site
+            artifacts/browser/app
           retention-days: 14
       - name: Package the production website
         run: |
@@ -291,30 +291,7 @@ jobs:
       - name: Require configured and reachable public API
         env:
           EXPO_PUBLIC_VELTRIX_API_URL: ${{ vars.VELTRIX_API_URL }}
-        run: |
-          node <<'JS'
-          const value = process.env.EXPO_PUBLIC_VELTRIX_API_URL?.trim();
-          if (!value || !/^https:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?(?:\/[A-Za-z0-9._~-]+)*\/?$/.test(value)) {
-            console.error('VELTRIX_API_URL must contain the real HTTPS backend address. Refusing to distribute an unconfigured APK.');
-            process.exit(1);
-          }
-          const url = value.replace(/\/+$/, '');
-          if (/example\.(com|org|net)|\.invalid|localhost/i.test(url)) process.exit(1);
-          (async () => {
-            for (let i = 0; i < 4; i++) {
-              try {
-                const health = await fetch(url + '/health', { signal: AbortSignal.timeout(45000) });
-                const config = await fetch(url + '/v1/config', { signal: AbortSignal.timeout(45000) });
-                if (health.ok && config.ok) {
-                  const data = await config.json();
-                  if (data && typeof data === 'object' && data.demo && Array.isArray(data.pairs)) return;
-                }
-              } catch (err) { console.error(String(err)); }
-              await new Promise(resolve => setTimeout(resolve, 5000));
-            }
-            throw new Error('Public VeltriX API is unavailable or incompatible. APK distribution blocked.');
-          })().catch(err => { console.error(err); process.exit(1); });
-          JS
+        run: node tools/deploy-check/public-api.mjs
       - name: Generate the native Android project
         working-directory: mobile
         env:
@@ -332,11 +309,12 @@ jobs:
           KEY_ALIAS: ${{ secrets.VELTRIX_KEY_ALIAS }}
         working-directory: mobile/android
         run: |
-          # With repository secrets: a permanent key, updates install over the old version.
-          # Without them: Expo's template debug key (fine for testing, NOT for a store release).
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > app/release.jks
-            cat >> gradle.properties <<EOF
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ]; then
+            echo "::error::Release signing credentials are required."
+            exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | base64 -d > app/release.jks
+          cat >> gradle.properties <<EOF
           VELTRIX_UPLOAD_STORE_FILE=release.jks
           VELTRIX_UPLOAD_STORE_PASSWORD=$KEYSTORE_PASSWORD
           VELTRIX_UPLOAD_KEY_ALIAS=$KEY_ALIAS
@@ -353,13 +331,12 @@ jobs:
                       keyAlias VELTRIX_UPLOAD_KEY_ALIAS
                       keyPassword VELTRIX_UPLOAD_KEY_PASSWORD
                   }""", 1)
-          s = re.sub(r"(release \{[^{}]*?)signingConfig signingConfigs\.debug", r"\1signingConfig signingConfigs.release", s, count=1, flags=re.S)
+          s, changed = re.subn(r"(release \{[^{}]*?)signingConfig signingConfigs\.debug", r"\1signingConfig signingConfigs.release", s, count=1, flags=re.S)
+          if changed != 1:
+              raise SystemExit('Could not attach the release signing configuration.')
           open(p, 'w').write(s)
           PY
-            echo "Signed with the permanent key from repository secrets."
-          else
-            echo "::warning::No VELTRIX_KEYSTORE_BASE64 secret: the APK is signed with the Expo template debug key (testing only)."
-          fi
+
       - name: Build release APK and AAB
         working-directory: mobile/android
         env:

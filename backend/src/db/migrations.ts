@@ -1043,4 +1043,11 @@ CREATE INDEX live_orders_pending ON live_orders(state) WHERE state IN ('CREATED'
 CREATE INDEX live_orders_link_state ON live_orders(link_id, state);
 `,
   },
+  {
+    version: 29,
+    name: 'in-app support replies',
+    sql: `
+ALTER TABLE support_tickets ADD COLUMN staff_reply TEXT;
+`,
+  },
 ];

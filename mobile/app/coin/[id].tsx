@@ -45,7 +45,7 @@ export default function CoinRoute() {
               <Button
                 label="Торговать · DEMO"
                 accessibilityHint={`Откроет демо-торговлю ${pair.baseAsset}/${pair.quoteAsset} с виртуальными средствами`}
-                onPress={() => router.navigate({ pathname: '/trade', params: { symbol: pair.symbol } })}
+                onPress={() => router.navigate({ pathname: '/trade', params: { symbol: pair.symbol, mode: 'demo' } })}
               />
             ) : null}
             <QuickActions actions={tools} columns={3} containerWidth={contentWidth} />

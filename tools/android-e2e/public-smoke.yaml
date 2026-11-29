@@ -1,0 +1,56 @@
+appId: com.veltrix.app.staging
+---
+- launchApp:
+    clearState: true
+- retry:
+    maxRetries: 2
+    commands:
+      - tapOn:
+          text: "Wait"
+          optional: true
+      - launchApp:
+          stopApp: false
+      - extendedWaitUntil:
+          visible: "Создать аккаунт"
+          timeout: 45000
+- assertNotVisible: "Адрес сервера"
+- takeScreenshot: 01-welcome
+- tapOn: "Создать аккаунт"
+- tapOn: "Почта"
+- inputText: ${EMAIL}
+- tapOn: "Пароль"
+- inputText: ${PASSWORD}
+- hideKeyboard
+- tapOn:
+    text: "Создать аккаунт"
+    index: 0
+- extendedWaitUntil:
+    visible: "Демо-счёт \\(USDT\\)"
+    timeout: 120000
+- takeScreenshot: 02-demo-home
+- tapOn: "Портфель"
+- extendedWaitUntil:
+    visible: "Стоимость демо-счёта.*"
+    timeout: 60000
+- takeScreenshot: 03-portfolio
+- stopApp
+- launchApp
+- extendedWaitUntil:
+    visible: "Демо-счёт \\(USDT\\)"
+    timeout: 90000
+- takeScreenshot: 04-session-restored
+- tapOn: "Активы"
+- extendedWaitUntil:
+    visible: "Активы VeltriX"
+    timeout: 30000
+- assertNotVisible: "Пополнить"
+- takeScreenshot: 05-assets
+- back
+- tapOn:
+    text: "Торговля"
+    index: 0
+- extendedWaitUntil:
+    visible: "Спот VeltriX"
+    timeout: 30000
+- assertVisible: "Открыть спот DEMO"
+- takeScreenshot: 06-native-spot

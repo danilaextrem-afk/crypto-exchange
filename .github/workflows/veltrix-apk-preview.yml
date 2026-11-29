@@ -3,9 +3,14 @@ on:
   push:
     branches: [veltrix-final-release]
     paths: ['.github/workflows/veltrix-apk-preview.yml']
+  pull_request:
+    branches: [veltrix-final-release, dev2/release-bootstrap-qa]
+    paths: ['mobile/**', 'backend/**', 'tools/**', '.github/workflows/veltrix-apk-preview.yml']
   workflow_dispatch:
 permissions:
   contents: read
+env:
+  EXPO_PUBLIC_VELTRIX_API_URL: https://veltrix-release-staging.onrender.com
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -44,6 +49,8 @@ jobs:
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      VELTRIX_APP_VARIANT: staging
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -59,91 +66,22 @@ jobs:
       - name: Install app dependencies
         run: npm ci --prefix mobile
       - name: Require configured and reachable public API
-        env:
-          EXPO_PUBLIC_VELTRIX_API_URL: https://veltrix-api-preview.onrender.com
-        run: |
-          node <<'JS'
-          const value = process.env.EXPO_PUBLIC_VELTRIX_API_URL?.trim();
-          if (!value || !/^https:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?(?:\/[A-Za-z0-9._~-]+)*\/?$/.test(value)) {
-            console.error('VELTRIX_API_URL must contain the real HTTPS backend address. Refusing to distribute an unconfigured APK.');
-            process.exit(1);
-          }
-          const url = value.replace(/\/+$/, '');
-          if (/example\.(com|org|net)|\.invalid|localhost/i.test(url)) process.exit(1);
-          (async () => {
-            for (let i = 0; i < 12; i++) {
-              try {
-                const health = await fetch(url + '/health', { signal: AbortSignal.timeout(45000) });
-                const config = await fetch(url + '/v1/config', { signal: AbortSignal.timeout(45000) });
-                if (health.ok && config.ok) {
-                  const envelope = await config.json();
-                  const data = envelope?.data ?? envelope;
-                  if (data && data.apiVersion === 1 && data.demo && Array.isArray(data.pairs) && data.features?.registration !== false) return;
-                }
-              } catch (err) { console.error(String(err)); }
-              await new Promise(resolve => setTimeout(resolve, 15000));
-            }
-            throw new Error('Public VeltriX API is unavailable or incompatible. APK distribution blocked.');
-          })().catch(err => { console.error(err); process.exit(1); });
-          JS
+        run: node tools/deploy-check/public-api.mjs
       - name: Generate the native Android project
         working-directory: mobile
-        env:
-          # Required public backend URL, not a secret. Never put credentials here.
-          EXPO_PUBLIC_VELTRIX_API_URL: https://veltrix-api-preview.onrender.com
         run: |
           npx expo prebuild --platform android --no-install --clean
           # services.gradle.org timed out at the wrapper's 10 s limit on 9 Nov: give it 2 minutes.
           sed -i 's/^networkTimeout=.*/networkTimeout=120000/' android/gradle/wrapper/gradle-wrapper.properties
           grep -q '^networkTimeout' android/gradle/wrapper/gradle-wrapper.properties || echo 'networkTimeout=120000' >> android/gradle/wrapper/gradle-wrapper.properties
-      - name: Prepare signing key
-        env:
-          KEYSTORE_BASE64: ${{ secrets.VELTRIX_KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.VELTRIX_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.VELTRIX_KEY_ALIAS }}
+      - name: Build internal preview APK and AAB
         working-directory: mobile/android
-        run: |
-          # With repository secrets: a permanent key, updates install over the old version.
-          # Without them: Expo's template debug key (fine for testing, NOT for a store release).
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > app/release.jks
-            cat >> gradle.properties <<EOF
-          VELTRIX_UPLOAD_STORE_FILE=release.jks
-          VELTRIX_UPLOAD_STORE_PASSWORD=$KEYSTORE_PASSWORD
-          VELTRIX_UPLOAD_KEY_ALIAS=$KEY_ALIAS
-          VELTRIX_UPLOAD_KEY_PASSWORD=$KEYSTORE_PASSWORD
-          EOF
-            python3 - <<'PY'
-          import re
-          p = 'app/build.gradle'
-          s = open(p).read()
-          s = s.replace("signingConfigs {", """signingConfigs {
-                  release {
-                      storeFile file(VELTRIX_UPLOAD_STORE_FILE)
-                      storePassword VELTRIX_UPLOAD_STORE_PASSWORD
-                      keyAlias VELTRIX_UPLOAD_KEY_ALIAS
-                      keyPassword VELTRIX_UPLOAD_KEY_PASSWORD
-                  }""", 1)
-          s = re.sub(r"(release \{[^{}]*?)signingConfig signingConfigs\.debug", r"\1signingConfig signingConfigs.release", s, count=1, flags=re.S)
-          open(p, 'w').write(s)
-          PY
-            echo "Signed with the permanent key from repository secrets."
-          else
-            echo "::warning::No VELTRIX_KEYSTORE_BASE64 secret: the APK is signed with the Expo template debug key (testing only)."
-          fi
-      - name: Build release APK and AAB
-        working-directory: mobile/android
-        env:
-          # EXPO_PUBLIC_ values are inlined when Gradle bundles the JavaScript.
-          EXPO_PUBLIC_VELTRIX_API_URL: https://veltrix-api-preview.onrender.com
         # Phones are arm64; x86_64 is only for the emulator test below.
         # The Gradle download from GitHub returned 504 twice on 9 Nov: retry instead of failing the build.
         run: |
           for i in 1 2 3 4; do ./gradlew --no-daemon -PreactNativeArchitectures=arm64-v8a,x86_64 assembleRelease bundleRelease && exit 0; echo "::warning::gradle attempt $i failed, retrying"; sleep $((i * 30)); done
           exit 1
       - name: Inspect
-        env:
-          EXPO_PUBLIC_VELTRIX_API_URL: https://veltrix-api-preview.onrender.com
         run: |
           cp mobile/android/app/build/outputs/apk/release/app-release.apk VeltriX.apk
           cp mobile/android/app/build/outputs/bundle/release/app-release.aab VeltriX.aab
@@ -159,12 +97,68 @@ jobs:
           echo "bundle: no secret-like strings"
       - uses: actions/upload-artifact@v4
         with:
-          name: VeltriX-apk
+          name: VeltriX-preview-apk
           path: VeltriX.apk
           retention-days: 14
       - uses: actions/upload-artifact@v4
         with:
-          name: VeltriX-aab
+          name: VeltriX-preview-aab
           path: VeltriX.aab
+          retention-days: 14
 
+  android-public-smoke:
+    needs: android
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      SMOKE_EMAIL: android-smoke-${{ github.run_id }}-${{ github.run_attempt }}@example.com
+      MAESTRO_CLI_NO_ANALYTICS: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: VeltriX-preview-apk
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install UI test runner and enable KVM
+        run: |
+          curl -fsSL --retry 3 --retry-all-errors -o "$RUNNER_TEMP/maestro.zip" https://github.com/mobile-dev-inc/maestro/releases/latest/download/maestro.zip
+          unzip -q "$RUNNER_TEMP/maestro.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/maestro/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/maestro/bin/maestro" --version
+          printf '%s\n' 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          password="$(openssl rand -hex 21)a7"
+          echo "::add-mask::$password"
+          echo "SMOKE_PASSWORD=$password" >> "$GITHUB_ENV"
+      - name: Clean installation, HTTPS onboarding and persisted session
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          cores: 4
+          ram-size: 4096M
+          disable-animations: true
+          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: |
+            adb shell settings put global hide_error_dialogs 1
+            adb shell settings put secure anr_show_background 0
+            adb install VeltriX.apk
+            mkdir -p android-smoke
+            maestro test tools/android-e2e/public-smoke.yaml -e EMAIL="$SMOKE_EMAIL" -e PASSWORD="$SMOKE_PASSWORD" --format junit --output android-smoke/report.xml --test-output-dir "$GITHUB_WORKSPACE/android-smoke"
+            test "$(find android-smoke -name '*.png' | wc -l)" -ge 6
+      - name: Remove the temporary smoke-test account
+        if: always() && env.SMOKE_PASSWORD != ''
+        run: node tools/deploy-check/remove-smoke-account.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: VeltriX-android-public-smoke
+          path: android-smoke/
+          if-no-files-found: warn
           retention-days: 14

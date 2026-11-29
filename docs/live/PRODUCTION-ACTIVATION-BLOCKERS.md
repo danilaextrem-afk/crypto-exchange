@@ -4,7 +4,7 @@ Everything listed here is **missing today**. Nothing in this repository states o
 venue connection, a licence or a partner approval exists.
 
 ## Accesses that do not exist
-- No Bybit mainnet or testnet API key has been used with this code; **no request has been sent to Bybit**.
+- No authenticated mainnet or Testnet request has been verified. A credential-free Testnet connectivity check was attempted.
 - No Bybit API Broker program membership, no broker ID.
 - No Bybit Broker OAuth application (`client_id` / `client_secret`); OAuth answers `LIVE_NOT_AVAILABLE`.
 - No fixed production egress IPs published for users to bind their keys to.
@@ -21,7 +21,7 @@ venue connection, a licence or a partner approval exists.
 
 ## Audits and tests still missing
 - Independent security review and penetration test of the LIVE code and routes.
-- Opt-in testnet smoke test (`npm run smoke:live-testnet`) — **NOT RUN**.
+- Authenticated testnet smoke (`npm run smoke:live-testnet`) — **NOT RUN**. The public endpoint check returned `UNAVAILABLE_REGION` from the development runner on 2026-11-28. Run the checks from an authorized host that Bybit accepts, using Testnet-only credentials scoped to that host’s fixed egress IP.
 - Load test of LIVE reconciliation and stream processing on the SQLite write path (the DEMO full reconciliation was measured to block writers ~4.4 s at 515 000 ledger rows; the LIVE incremental reconciliation is unmeasured at volume).
 - Verification of the parts of the Bybit docs that could not be read here (spot instruments-info fields, spot order rate limits, meaning of `ips` for unbound keys) — see BYBIT-INTEGRATION-REPORT.md §3.
 
