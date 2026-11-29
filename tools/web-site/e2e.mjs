@@ -268,16 +268,19 @@ await step('market sources and server availability stay separate during a status
     await ownMarkets.getByText('Закрыто', { exact: true }).first().waitFor();
     if (await ownMarkets.getByText('Bitcoin', { exact: true }).count()) throw new Error('Reference quote leaked into the own-market list');
     await ownMarkets.getByRole('button', { name: 'Спот', exact: true }).click();
-    await page.getByRole('heading', { name: 'Спот VeltriX' }).waitFor();
-    await page.getByText('Закрыто', { exact: true }).waitFor();
+    const spotCard = page.getByRole('heading', { name: 'Спот VeltriX' }).locator('..');
+    await spotCard.getByText('Закрыто', { exact: true }).waitFor();
     statusFails = true;
     await page.getByRole('link', { name: 'Активы', exact: true }).click();
     const retry = page.getByRole('button', { name: 'Повторить проверку статуса' });
     await retry.waitFor();
-    await page.getByText('Статус недоступен', { exact: true }).first().waitFor();
+    const funding = page.getByText('Основной счёт', { exact: true }).locator('..');
+    await funding.getByText('Статус недоступен', { exact: true }).waitFor();
     statusFails = false;
     await retry.click();
-    await page.getByText('Закрыто', { exact: true }).first().waitFor();
+    // The fixture deliberately omits funding; after recovery the account must still be unconfirmed.
+    await funding.getByText('Статус недоступен', { exact: true }).waitFor();
+    await page.getByText('Спотовый счёт', { exact: true }).locator('..').getByText('Закрыто', { exact: true }).waitFor();
     await retry.waitFor({ state: 'hidden' });
   } finally {
     await page.unroute(endpoint);
