@@ -1112,4 +1112,39 @@ CREATE TRIGGER exchange_spot_journal_no_deletions BEFORE DELETE ON exchange_spot
 BEGIN SELECT RAISE(ABORT, 'Spot journal is append-only'); END;
 `,
   },
+  {
+    version: 32,
+    name: 'independent sandbox spot instruments and orders',
+    sql: `
+CREATE TABLE exchange_spot_instruments (
+  symbol TEXT PRIMARY KEY,
+  rules TEXT NOT NULL CHECK(json_valid(rules))
+) STRICT;
+CREATE TABLE exchange_spot_orders (
+  seq INTEGER PRIMARY KEY REFERENCES exchange_spot_commands(seq),
+  symbol TEXT NOT NULL REFERENCES exchange_spot_instruments(symbol),
+  account_id TEXT NOT NULL,
+  side TEXT NOT NULL CHECK(side IN ('BUY', 'SELL')),
+  price TEXT NOT NULL,
+  quantity TEXT NOT NULL,
+  filled TEXT NOT NULL,
+  resting TEXT NOT NULL,
+  cancelled TEXT NOT NULL,
+  CHECK(resting <> '0' OR filled <> '0' OR cancelled <> '0')
+) STRICT;
+CREATE INDEX exchange_spot_orders_open ON exchange_spot_orders(symbol, seq) WHERE resting <> '0';
+CREATE TABLE exchange_spot_trades (
+  id INTEGER PRIMARY KEY,
+  symbol TEXT NOT NULL REFERENCES exchange_spot_instruments(symbol),
+  maker_seq INTEGER NOT NULL REFERENCES exchange_spot_orders(seq),
+  taker_seq INTEGER NOT NULL REFERENCES exchange_spot_orders(seq),
+  price TEXT NOT NULL,
+  quantity TEXT NOT NULL,
+  executed_at INTEGER NOT NULL CHECK(executed_at >= 0),
+  UNIQUE(maker_seq, taker_seq),
+  CHECK(maker_seq < taker_seq)
+) STRICT;
+CREATE INDEX exchange_spot_trades_market ON exchange_spot_trades(symbol, id);
+`,
+  },
 ];
