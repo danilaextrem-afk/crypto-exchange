@@ -106,7 +106,7 @@ export function WalletAvailability({ onDemo }: { onDemo: () => void }) {
 export function OwnMarketOverview({ onSelect }: { onSelect: (market: 'spot' | 'futures') => void }) {
   const { status, retry } = useExchangeAvailability();
   return (
-    <ScrollView contentContainerStyle={[styles.content, readable]}>
+    <ScrollView testID="own-markets" contentContainerStyle={[styles.content, readable]}>
       <SectionLabel>Собственные рынки VeltriX</SectionLabel>
       <Card>
         <ListRow icon="candlestick-chart" title="Спот" subtitle={exchangeStatusLabel(status, 'spot')} onPress={() => onSelect('spot')} />
