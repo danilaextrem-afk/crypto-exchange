@@ -8,7 +8,7 @@ export default function Route() {
   return (
     <Screen>
       <ScreenHeader title="Журнал сделок" subtitle="Заметки, теги и причины входа и выхода" onBack={() => (router.canGoBack() ? router.back() : router.replace('/portfolio'))} />
-      <JournalScreen onOpenTrade={() => router.push('/trade')} />
+      <JournalScreen onOpenTrade={() => router.push({ pathname: '/trade', params: { mode: 'demo' } })} />
     </Screen>
   );
 }

@@ -39,3 +39,18 @@ appId: com.veltrix.app.staging
     visible: "Демо-счёт \\(USDT\\)"
     timeout: 90000
 - takeScreenshot: 04-session-restored
+- tapOn: "Активы"
+- extendedWaitUntil:
+    visible: "Активы VeltriX"
+    timeout: 30000
+- assertNotVisible: "Пополнить"
+- takeScreenshot: 05-assets
+- back
+- tapOn:
+    text: "Торговля"
+    index: 0
+- extendedWaitUntil:
+    visible: "Спот VeltriX"
+    timeout: 30000
+- assertVisible: "Открыть спот DEMO"
+- takeScreenshot: 06-native-spot

@@ -29,7 +29,7 @@ export default function HomeRoute() {
             actions={[
               { key: 'trade', label: 'Торговля', icon: 'candlestick-chart', onPress: () => router.navigate('/trade') },
               { key: 'favorites', label: 'Избранное', icon: 'star-border', onPress: () => router.push('/favorites') },
-              { key: 'compare', label: 'Сравнение', icon: 'compare-arrows', onPress: () => router.push('/compare') },
+              { key: 'wallet', label: 'Активы', icon: 'account-balance-wallet', onPress: () => router.push('/assets') },
               { key: 'converter', label: 'Конвертер', icon: 'sync', onPress: () => router.push('/converter') },
               { key: 'alerts', label: 'Оповещения', icon: 'notifications-active', onPress: () => router.push('/price-alerts') },
             ]}
@@ -41,7 +41,7 @@ export default function HomeRoute() {
         titleRight={<IconButton icon="notifications-none" label="Уведомления" badge={unreadCount} onPress={() => router.push('/notifications')} />}
         onOpenCoin={(id) => router.push({ pathname: '/coin/[id]', params: { id } })}
         onOpenMarket={() => router.navigate('/markets')}
-        onOpenTrade={(symbol) => router.push({ pathname: '/trade', params: { symbol } })}
+        onOpenTrade={(symbol) => router.push({ pathname: '/trade', params: { symbol, mode: 'demo' } })}
         onOpenFavorites={() => router.push('/favorites')}
         onOpenConverter={() => router.push('/converter')}
         onOpenAlerts={() => router.push('/price-alerts')}
