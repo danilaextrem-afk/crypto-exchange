@@ -6,11 +6,8 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useFuturesEntry } from '../futures/useFuturesEntry';
 import { useAuth } from '../auth/AuthProvider';
 import { useNotificationsBadge } from '../notifications/NotificationsProvider';
-import { colors, elevation, numeric, radius, spacing, typography } from '../theme';
-import { formatDecimal } from '../trading/format';
-import { feedLabel, useLiveQuote } from '../trading/hooks';
+import { colors, elevation, radius, spacing, typography } from '../theme';
 import { BrandMark } from './Brand';
-import { LiveDot } from './kit';
 import { useLayout } from './layout';
 
 type IconName = keyof typeof MaterialIcons.glyphMap;
@@ -33,6 +30,7 @@ const GROUPS: readonly { title: string; items: readonly NavItem[] }[] = [
       { href: '/', label: 'Главная', icon: 'space-dashboard' },
       { href: '/markets', label: 'Рынок', icon: 'show-chart', match: ['/coin', '/compare', '/favorites'] },
       { href: '/trade', label: 'Терминал', icon: 'candlestick-chart', match: ['/orderbook'] },
+      { href: '/assets', label: 'Активы', icon: 'account-balance-wallet' },
       { href: '/portfolio', label: 'Портфель', icon: 'donut-large' },
       { href: '/analytics', label: 'Аналитика', icon: 'insights' },
       { href: '/journal', label: 'Журнал', icon: 'edit-note' },
@@ -126,53 +124,6 @@ export function AppSidebar() {
   );
 }
 
-function TickerItem({ symbol, label }: { symbol: string; label: string }) {
-  const state = useLiveQuote(symbol);
-  const q = state.quote;
-  const mid = q === null ? null : ((Number(q.ask) + Number(q.bid)) / 2).toFixed(2);
-  return (
-    <View style={styles.ticker} accessible accessibilityLabel={`${label}: ${mid ?? 'нет данных'}`}>
-      <Text style={[typography.micro, styles.muted]}>{label}</Text>
-      <Text style={[typography.caption, numeric, styles.tickerValue, state.status !== 'live' && styles.muted]}>{mid === null ? '—' : formatDecimal(mid, 2, 2)}</Text>
-    </View>
-  );
-}
-
-/**
- * Bottom status line of the desktop terminal: is the market stream alive, and where each pair is now
- * (VeltriX mid price, live from the server stream). The reader never has to guess whether numbers move.
- */
-export function StatusStrip() {
-  const { config } = useAuth();
-  const pairs = config?.pairs ?? [];
-  const first = useLiveQuote(pairs[0]?.symbol ?? null);
-  const { width } = useLayout();
-  const feed = feedLabel(first);
-  return (
-    <View style={styles.strip} accessibilityRole="summary">
-      <View style={styles.stripLeft}>
-        <LiveDot state={feed.dot} />
-        <Text style={[typography.caption, { color: feed.dot === 'live' ? colors.textSecondary : colors.warning }]}>{feed.dot === 'live' ? 'Поток котировок: подключён' : `Поток котировок: ${feed.label.toLowerCase()}`}</Text>
-      </View>
-      <View style={styles.stripTickers}>
-        {pairs.map((p) => (
-          <TickerItem key={p.symbol} symbol={p.symbol} label={`${p.baseAsset}/${p.quoteAsset}`} />
-        ))}
-      </View>
-      {width >= 1360 ? (
-        <Text style={[typography.caption, styles.muted, styles.stripNote]} numberOfLines={1}>
-          {config?.dataMode === 'simulated' ? 'Имитация рынка' : 'Bybit'} · цены VeltriX со спредом · только DEMO
-        </Text>
-      ) : null}
-    </View>
-  );
-}
-
-/**
- * The website frame on a computer: sidebar + page + status line, around EVERY signed-in page (tabs
- * and the pages above them), so navigation never disappears. Phones and tablets keep their own
- * navigation (bottom tabs, back buttons): this frame renders its children untouched there.
- */
 export function DesktopShell({ children }: { children: ReactNode }) {
   const { desktop } = useLayout();
   const { state } = useAuth();
@@ -184,7 +135,6 @@ export function DesktopShell({ children }: { children: ReactNode }) {
       <AppSidebar />
       <View style={styles.main}>
         <View style={styles.flex}>{children}</View>
-        <StatusStrip />
       </View>
     </View>
   );
@@ -214,10 +164,4 @@ const styles = StyleSheet.create({
   demoRail: { paddingVertical: spacing.xs, paddingHorizontal: spacing.xs, borderRadius: radius.sm, borderWidth: 1, borderColor: 'rgba(255, 181, 71, 0.4)' },
   demoTitle: { color: colors.warning },
   muted: { color: colors.textTertiary },
-  strip: { flexDirection: 'row', alignItems: 'center', gap: spacing.xl, minHeight: 34, paddingHorizontal: spacing.lg, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.hairlineStrong, backgroundColor: colors.backgroundDeep },
-  stripLeft: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
-  stripTickers: { flex: 1, flexDirection: 'row', gap: spacing.xl, overflow: 'hidden' },
-  ticker: { flexDirection: 'row', alignItems: 'baseline', gap: spacing.sm },
-  tickerValue: { color: colors.textPrimary, fontWeight: '600' },
-  stripNote: { flexShrink: 1 },
 });

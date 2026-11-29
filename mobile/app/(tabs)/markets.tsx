@@ -8,7 +8,7 @@ export default function MarketsRoute() {
   return (
     <MarketsExplorerScreen
       onCoinPress={(coin) => router.push({ pathname: '/coin/[id]', params: { id: coin.id } })}
-      onOpenTrade={(symbol) => router.push({ pathname: '/trade', params: { symbol } })}
+      onOpenTrade={(symbol) => router.push({ pathname: '/trade', params: { symbol, mode: 'demo' } })}
     />
   );
 }

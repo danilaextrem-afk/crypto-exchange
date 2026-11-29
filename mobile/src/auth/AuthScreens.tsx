@@ -37,7 +37,7 @@ export function WelcomeScreen({ onRegister, onLogin, notice }: { onRegister: () 
     return <Landing pairs={config.pairs} initialBalance={`${formatDecimal(config.demo.initialQuoteBalance, 2)} ${config.quoteAsset}`} onRegister={onRegister} onLogin={onLogin} notice={notice} />;
   }
   const points = [
-    ['01', 'Живые котировки', 'Стакан Bybit и рынок CoinGecko через сервер VeltriX — с индикатором свежести.'],
+    ['01', 'Живые котировки', 'Обзор CoinGecko с отметкой времени обновления.'],
     ['02', 'Демо-торговля', `${initial}, комиссии, частичное исполнение, история и P&L. Реальных денег нет.`],
     ['03', 'Оповещения и AI', 'Ценовые сигналы с сервера, центр уведомлений, ассистент и поддержка.'],
   ] as const;
@@ -127,7 +127,7 @@ function Form({ title, subtitle, children, onBack }: { title: string; subtitle: 
 }
 
 const SIDE_POINTS = [
-  'Свечи, стакан, лента сделок и лимитные заявки на живых ценах Bybit',
+  'Свечи, стакан и лимитные заявки в режиме DEMO',
   'AI Assistant объясняет рынок и ваш портфель, AI Support помогает с аккаунтом',
   'Один аккаунт на сайте и в Android-приложении',
   'Реальных денег, депозитов и выводов нет — только DEMO',

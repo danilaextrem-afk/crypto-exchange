@@ -89,6 +89,8 @@ const pages = [
   ['home', '/', true],
   ['markets', '/markets', true],
   ['trade', '/trade', true],
+  ['trade-demo', '/trade?mode=demo', true],
+  ['assets', '/assets', true],
   ['orderbook', '/orderbook/BTCUSDT', true],
   ['portfolio', '/portfolio', true],
   ['history', '/history', true],

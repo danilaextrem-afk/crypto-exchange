@@ -338,6 +338,7 @@ try {
     await button('Пульс рынка: свернуть').click();
     await page.getByText(/Волатильность, сутки/i).first().waitFor({ state: 'detached', timeout: 10_000 });
     await page.locator('.tab', { hasText: 'Торговля' }).click();
+    await page.getByRole('button', { name: 'Открыть спот DEMO', exact: true }).click();
     await button('Показать RSI 14 и полосы Боллинджера').click();
     await page.getByLabel(/^RSI 14: \d/).first().waitFor({ timeout: 15_000 });
     await button('График на весь экран').click();
@@ -474,6 +475,7 @@ try {
   });
   await step('server restart: the app shows the outage and recovers, data persists', async () => {
     await page.locator('.tab', { hasText: 'Торговля' }).click();
+    await page.getByRole('button', { name: 'Открыть спот DEMO', exact: true }).click();
     await liveBadge().waitFor({ timeout: 10_000 });
     await page.getByLabel('Количество, BTC').fill('0.01');
     await waitEnabled(buyButton(), 5_000);

@@ -1,7 +1,7 @@
 // End-to-end check of the WEBSITE: the real production web build of the app (npx expo export -p web,
 // react-native-web — no shims) served by the VeltriX server itself (WEB_DIST_DIR), in Chromium, at
 // desktop (1440×900), tablet (820×1180) and phone (390×844) sizes.
-// Market data: the local Bybit/CoinGecko imitation (the page shows "Имитация Bybit").
+// Test data comes from local provider fixtures. The demo terminal labels its simulated feed.
 // Run: node tools/web-site/e2e.mjs   (SKIP_BUILD=1 reuses tools/web-site/dist)
 // Screenshots: artifacts/browser/site/. Exit code 1 if a step fails or the page logs an error.
 import { execFileSync, spawn } from 'node:child_process';
@@ -100,12 +100,17 @@ watch(page, 'desktop');
 const text = (t) => page.getByText(t, { exact: false }).first();
 const shot = (n) => page.screenshot({ path: join(screens, `${n}.png`) });
 
-await step('landing: brand, headline, live 24h board from the exchange (marked as imitation), DEMO frame', async () => {
+await step('landing: brand and aggregated CoinGecko data, without a trading venue request', async () => {
+  const venueRequests = [];
+  const record = (request) => { if (new URL(request.url()).pathname.startsWith('/v1/market/')) venueRequests.push(request.url()); };
+  page.on('request', record);
   const res = await page.goto(`${BASE}/`);
   if (!/script-src 'self'/.test(res.headers()['content-security-policy'] ?? '')) throw new Error('no CSP on the page');
-  await text('Торгуйте как профи').waitFor({ timeout: 20_000 });
-  await text('Имитация Bybit').waitFor({ timeout: 15_000 });
-  await text('▲ +1,61%').waitFor({ timeout: 15_000 });
+  await text('Рынок и торговля.').waitFor({ timeout: 20_000 });
+  await text('CoinGecko · обновлено').waitFor({ timeout: 15_000 });
+  await page.getByLabel('Обзор криптовалют за 24 часа').getByText('BTC', { exact: true }).waitFor();
+  page.off('request', record);
+  if (venueRequests.length !== 0) throw new Error('A venue request escaped the DEMO terminal');
   await text('реальных денег, депозитов и выводов здесь нет').waitFor();
   await page.waitForTimeout(500);
   await shot('01-landing-desktop');
@@ -149,15 +154,15 @@ await step('CoinGecko outage preserves the balance, shortcuts and trading pairs'
   await page.route(market, (route) => route.fulfill({ status: 503, json: { ok: false, error: { code: 'COINGECKO_UNAVAILABLE' } } }));
   try {
     await page.reload();
-    await text('Торговые пары').waitFor({ timeout: 15_000 });
-    await page.getByRole('button', { name: /BTC\/USDT.*Симуляция/ }).waitFor({ timeout: 15_000 });
+    await text('Пары для практики').waitFor({ timeout: 15_000 });
+    await page.getByRole('button', { name: /BTC\/USDT.*DEMO/ }).waitFor({ timeout: 15_000 });
     await text('Демо-счёт').waitFor({ timeout: 15_000 });
     await page.getByRole('button', { name: 'Конвертер', exact: true }).waitFor({ timeout: 15_000 });
     await shot('market-offline-desktop');
     await page.getByRole('link', { name: 'Рынок', exact: true }).click();
     await page.getByPlaceholder('Поиск торговой пары').fill('ETH');
     await page.getByRole('button', { name: /ETH\/USDT/ }).click();
-    await page.waitForURL('**/trade?symbol=ETHUSDT');
+    await page.waitForURL((url) => url.pathname === '/trade' && url.searchParams.get('symbol') === 'ETHUSDT' && url.searchParams.get('mode') === 'demo');
   } finally {
     await page.unroute(market);
     simulatingOutage = false;
@@ -165,16 +170,39 @@ await step('CoinGecko outage preserves the balance, shortcuts and trading pairs'
   await page.goto(BASE);
 });
 
-await step('desktop layout: sidebar with every section (market, AI, account) and the live status line; two-column dashboard', async () => {
+await step('desktop layout: sidebar with every section (market, AI, account) and a two-column dashboard', async () => {
   for (const name of ['Главная', 'Рынок', 'Терминал', 'Портфель', 'История', 'Поддержка', 'Настройки', 'О платформе']) await page.getByRole('link', { name, exact: true }).waitFor();
-  await text('Поток котировок: подключён').waitFor({ timeout: 20_000 });
   await text('КАПИТАЛИЗАЦИЯ РЫНКА').waitFor({ timeout: 15_000 });
   await page.waitForTimeout(800);
   await shot('02-dashboard-desktop');
 });
 
+await step('VeltriX spot, futures and asset screens keep native operations separate from practice', async () => {
+  const requests = [];
+  const record = (request) => {
+    if (/^\/v1\/(?:market|demo|live)\//.test(new URL(request.url()).pathname)) requests.push(request.url());
+  };
+  await page.getByRole('link', { name: 'Терминал', exact: true }).click();
+  await page.getByRole('heading', { name: 'Спот VeltriX' }).waitFor({ timeout: 15_000 });
+  page.on('request', record);
+  try {
+    await page.getByRole('tab', { name: 'Фьючерсы', exact: true }).click();
+    await page.getByRole('heading', { name: 'Фьючерсы VeltriX' }).waitFor({ timeout: 15_000 });
+    await shot('VeltriX-Futures-Web');
+    await page.getByRole('link', { name: 'Активы', exact: true }).click();
+    await page.getByRole('heading', { name: 'Активы VeltriX' }).waitFor({ timeout: 15_000 });
+    if (await page.getByRole('button', { name: /Пополнить|Вывести|Перевести/ }).count()) throw new Error('A financial operation is offered before backend activation');
+    if (requests.length !== 0) throw new Error('An inactive native screen started a market or demo account request');
+    await shot('VeltriX-Assets-Web');
+  } finally {
+    page.off('request', record);
+  }
+  await page.goto(BASE);
+});
+
 await step('terminal on desktop: chart, order book and order panel side by side', async () => {
   await page.getByRole('link', { name: 'Терминал', exact: true }).click();
+  await page.getByRole('button', { name: 'Открыть спот DEMO', exact: true }).click();
   await text('LIVE').waitFor({ timeout: 20_000 });
   await text('цены биржи без спреда VeltriX').waitFor({ timeout: 15_000 });
   await page.getByRole('tab', { name: 'Стакан', exact: true }).waitFor();
@@ -244,7 +272,7 @@ await step('the same account works in the Android app: token sign-in sees the si
 });
 
 await step('a deep link reloads into the same signed-in page (session survives reload)', async () => {
-  await page.goto(`${BASE}/trade`);
+  await page.goto(`${BASE}/trade?mode=demo`);
   await text('LIVE').waitFor({ timeout: 20_000 });
 });
 
@@ -277,7 +305,7 @@ await step('Phase 11 on the desktop terminal: panels are toggled, the layout cha
 
 await step('Phase 12 on the desktop terminal: the «Источники цен» panel — execution feed and three venues for comparison', async () => {
   const button = (name) => page.getByRole('button', { name, exact: false }).first();
-  await page.goto(`${BASE}/trade`);
+  await page.goto(`${BASE}/trade?mode=demo`);
   await button('Настроить панели терминала').click();
   await button('Источники цен: скрыто').click();
   await page.getByText('Цена сходится с другими биржами').first().waitFor({ timeout: 20_000 });
@@ -308,7 +336,7 @@ await step('sign out clears the cookie; the landing is back', async () => {
   await page.getByRole('button', { name: /Выйти/ }).first().click();
   const dialog = page.getByRole('alertdialog');
   if (await dialog.isVisible().catch(() => false)) await dialog.getByRole('button', { name: /Выйти/ }).last().click();
-  await text('Торгуйте как профи').waitFor({ timeout: 15_000 });
+  await text('Рынок и торговля.').waitFor({ timeout: 15_000 });
   const cookies = await desktop.cookies(BASE);
   if (cookies.some((c) => c.name === 'vx_session' && c.value !== '')) throw new Error('cookie still set after sign-out');
 });
@@ -324,7 +352,7 @@ for (const [label, viewport] of [
   watch(p, label);
   await step(`${label} ${viewport.width}×${viewport.height}: landing, sign-in, bottom tabs, terminal in one column, no horizontal overflow`, async () => {
     await p.goto(`${BASE}/`);
-    await p.getByText('Торгуйте как профи').first().waitFor({ timeout: 20_000 });
+    await p.getByText('Рынок и торговля.').first().waitFor({ timeout: 20_000 });
     await p.screenshot({ path: join(screens, `10-landing-${label}.png`) });
     await p.getByRole('button', { name: 'У меня есть аккаунт' }).click();
     await p.getByLabel('Почта').fill(email);
@@ -340,17 +368,17 @@ for (const [label, viewport] of [
         await p.getByRole('button', { name: 'Торговля', exact: true }).waitFor({ timeout: 15_000 });
         await p.getByRole('button', { name: 'Конвертер', exact: true }).waitFor({ timeout: 15_000 });
         const shortcut = p.getByRole('button', { name: 'Оповещения', exact: true });
-        const pairHeading = p.getByRole('heading', { name: 'Торговые пары', exact: true });
+        const pairHeading = p.getByRole('heading', { name: 'Пары для практики', exact: true });
         await pairHeading.waitFor({ timeout: 15_000 });
         const unblocked = await shortcut.evaluate((button) => {
           const box = button.getBoundingClientRect();
           return button.contains(document.elementFromPoint(box.x + box.width / 2, box.bottom - 4));
         });
         if (!unblocked) throw new Error('The market panel covers a home shortcut');
-        await p.getByRole('button', { name: /BTC\/USDT.*Симуляция/ }).waitFor({ timeout: 15_000 });
+        await p.getByRole('button', { name: /BTC\/USDT.*DEMO/ }).waitFor({ timeout: 15_000 });
         await p.screenshot({ path: join(screens, 'VeltriX-Home-Mobile.png') });
         await p.getByRole('tab', { name: 'Рынок' }).click();
-        await p.getByRole('button', { name: /SOL\/USDT.*Симуляция/ }).waitFor({ timeout: 15_000 });
+        await p.getByRole('button', { name: /SOL\/USDT.*DEMO/ }).waitFor({ timeout: 15_000 });
         await p.screenshot({ path: join(screens, 'VeltriX-Market-Mobile.png') });
       } finally {
         await p.unroute(market);
@@ -369,6 +397,9 @@ for (const [label, viewport] of [
       await p.getByRole('button', { name: 'Назад', exact: true }).click();
     }
     await p.getByRole('tab', { name: 'Торговля' }).click();
+    await p.getByRole('heading', { name: 'Спот VeltriX' }).waitFor({ timeout: 15_000 });
+    await p.screenshot({ path: join(screens, `VeltriX-Spot-${label}.png`) });
+    await p.getByRole('button', { name: 'Открыть спот DEMO', exact: true }).click();
     await p.getByText('LIVE', { exact: true }).first().waitFor({ timeout: 20_000 });
     await p.waitForTimeout(800);
     const overflow = await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);

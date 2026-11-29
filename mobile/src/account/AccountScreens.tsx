@@ -292,7 +292,7 @@ export function SettingsScreen({ onOpenAbout }: { onOpenAbout?: () => void } = {
           ) : null}
           <ListRow title="Версия" right={<Text style={styles.muted}>{Constants.expoConfig?.version ?? '1.0.0'}</Text>} />
           <Divider />
-          <ListRow title="Рыночные данные" right={<Text style={{ color: config?.dataMode === 'simulated' ? colors.warning : colors.accent }}>{config === null ? '—' : config.dataMode === 'simulated' ? 'Симуляция' : 'Bybit + CoinGecko'}</Text>} />
+          <ListRow title="Рыночные данные" right={<Text style={{ color: config?.dataMode === 'simulated' ? colors.warning : colors.accent }}>{config === null ? '—' : config.dataMode === 'simulated' ? 'Симуляция' : 'CoinGecko · обзор / Bybit · DEMO'}</Text>} />
         </Card>
         <Text style={[typography.caption, styles.faint]}>Все сделки в VeltriX — DEMO, с виртуальными средствами. Реальные ордера и вывод средств не поддерживаются.</Text>
       </ScrollView>
