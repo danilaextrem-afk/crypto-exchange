@@ -1,6 +1,6 @@
 # Independent VeltriX exchange API — proposed v1
 
-Status: design for coordination with DEV #2 (#13, #18). No HTTP routes are mounted by this PR. No real trading, custody, liquidity, deposit addresses or user balances are available. Existing DEMO and Bybit LIVE endpoints are unchanged.
+Status: coordinated initial read-only HTTP contract with DEV #2 (#13, #18). Availability and market catalogue routes are mounted by this PR; book and financial routes are not mounted yet. No real trading, custody, liquidity, deposit addresses or user balances are available. Existing DEMO and Bybit LIVE endpoints are unchanged.
 
 ## Namespace and availability
 
@@ -18,6 +18,30 @@ Proposed /v1/exchange/* is exclusively VeltriX-owned execution. Never fall back 
 - Funding, withdrawals, transfers and derivatives: reserved for later reviewed contracts; no write routes until custody, compliance and risk approvals.
 
 Use existing success/error envelope. Availability and method-specific codes must be explicitly agreed before routing. Closed capability must fail server-side (not just hide buttons). Do not include placeholder private data in error details.
+
+## Exact JSON envelopes (v1)
+
+Available now: GET /v1/exchange/availability
+
+```json
+{"ok":true,"data":{"version":1,"capabilities":{"spot":{"state":"CLOSED","reason":"NOT_ACTIVATED"},"futures":{"state":"CLOSED","reason":"NOT_ACTIVATED"},"funding":{"state":"CLOSED","reason":"NOT_ACTIVATED"},"deposits":{"state":"CLOSED","reason":"NOT_ACTIVATED"},"withdrawals":{"state":"CLOSED","reason":"NOT_ACTIVATED"},"transfers":{"state":"CLOSED","reason":"NOT_ACTIVATED"}}}}
+```
+
+Available now: GET /v1/exchange/markets
+
+```json
+{"ok":true,"data":{"version":1,"markets":[]}}
+```
+
+Every capability is CLOSED with reason NOT_ACTIVATED in the current implementation. Future AVAILABLE state will use reason null. Client treats missing capabilities, unexpected versions, unknown states/reasons and network failures as CLOSED. Do not infer permission to place orders from public availability. The eventual authenticated permission check is separate.
+
+Future book response for an approved, healthy, empty market (illustrative symbol, not an enabled market):
+
+```json
+{"ok":true,"data":{"version":1,"symbol":"BTCUSDT","sequence":"0","bids":[],"asks":[],"serverTime":1795953600000}}
+```
+
+Each level is an object such as {"price":"100.25","quantity":"0.5"}; aggregate by price, bids descending and asks ascending. Sequence is a canonical unsigned decimal integer string; serverTime is Unix milliseconds. Book route currently returns HTTP 404 (not mounted); the client must not display it as an empty healthy market. A future unavailable market returns a non-2xx error, not a success with synthetic liquidity. Only request books for symbols returned by the own-market catalogue.
 
 ## Matching and settlement
 
