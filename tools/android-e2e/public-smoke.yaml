@@ -28,7 +28,10 @@ appId: com.veltrix.app.staging
     visible: "Демо-счёт \\(USDT\\)"
     timeout: 120000
 - takeScreenshot: 02-demo-home
-- tapOn: "Портфель"
+- tapOn:
+    text: "Активы"
+    index: 0
+- tapOn: "Открыть демо-портфель"
 - extendedWaitUntil:
     visible: "Стоимость демо-счёта.*"
     timeout: 60000
@@ -45,7 +48,6 @@ appId: com.veltrix.app.staging
     timeout: 30000
 - assertNotVisible: "Пополнить"
 - takeScreenshot: 05-assets
-- back
 - tapOn:
     text: "Торговля"
     index: 0
@@ -54,3 +56,10 @@ appId: com.veltrix.app.staging
     timeout: 30000
 - assertVisible: "Открыть спот DEMO"
 - takeScreenshot: 06-native-spot
+- tapOn:
+    text: "Сервисы.*"
+    index: 0
+- tapOn: "Глобальный поиск"
+- inputText: "P2P"
+- assertVisible: "Недоступно"
+- takeScreenshot: 07-services-search
