@@ -93,9 +93,11 @@ export default function DashboardScreen({
     });
     return () => { active = false; };
   }, []);
-  useEffect(() => {
-    if (preferencesLoaded) void AsyncStorage.setItem('veltrix.dashboard.movers', showMovers ? 'visible' : 'hidden').catch(() => undefined);
-  }, [preferencesLoaded, showMovers]);
+  const toggleMovers = async () => {
+    const next = !showMovers;
+    await AsyncStorage.setItem('veltrix.dashboard.movers', next ? 'visible' : 'hidden').catch(() => undefined);
+    setShowMovers(next);
+  };
   // Website on a computer: a two-column board up to 1320 px next to the 236 px sidebar (rail below 1200 px).
   const boardWidth = Math.min(width - (width < 1200 ? 76 : 236) - H_PADDING * 2, DESKTOP_MAX_WIDTH);
   const statsWidth = Math.floor((boardWidth - dashboardSpacing.lg) * 0.58);
@@ -268,7 +270,7 @@ export default function DashboardScreen({
 
             {preferencesLoaded ? (
               <View style={{ alignSelf: 'flex-start' }}>
-                <Chip label="Лидеры роста и падения" selected={showMovers} onPress={() => setShowMovers((value) => !value)} />
+                <Chip label="Лидеры роста и падения" selected={showMovers} onPress={() => void toggleMovers()} />
               </View>
             ) : null}
             {partialFallback}
@@ -313,7 +315,7 @@ export default function DashboardScreen({
             ) : null}
 
                   </View>
-                  {showMovers ? <View style={styles.deskSide}>
+                  {preferencesLoaded && showMovers ? <View style={styles.deskSide}>
                     <CoinSection title="Лидеры роста" subtitle="Среди топ-100 по капитализации, 24 ч" coins={gainers} onOpenCoin={onOpenCoin} emptyText={data.coinsAt === null ? NO_DATA : 'Среди загруженных монет нет растущих.'} />
                     <CoinSection title="Лидеры падения" subtitle="Среди топ-100 по капитализации, 24 ч" coins={losers} onOpenCoin={onOpenCoin} emptyText={data.coinsAt === null ? NO_DATA : 'Среди загруженных монет нет падающих.'} />
                   </View> : null}
@@ -342,7 +344,7 @@ export default function DashboardScreen({
                     flat
                   />
                 ) : null}
-                {showMovers ? <>
+                {preferencesLoaded && showMovers ? <>
                 <CoinSection title="Лидеры роста" subtitle="Среди топ-100 по капитализации, 24 ч" coins={gainers} onOpenCoin={onOpenCoin} emptyText={data.coinsAt === null ? NO_DATA : 'Среди загруженных монет нет растущих.'} flat />
                 <CoinSection title="Лидеры падения" subtitle="Среди топ-100 по капитализации, 24 ч" coins={losers} onOpenCoin={onOpenCoin} emptyText={data.coinsAt === null ? NO_DATA : 'Среди загруженных монет нет падающих.'} flat />
                 </> : null}
@@ -418,7 +420,7 @@ export default function DashboardScreen({
               emptyText={coinsLoadedEmpty ? 'Сервис не вернул список монет.' : 'Нет данных. Потяните вниз, чтобы обновить.'}
             />
 
-            {showMovers ? movers : null}
+            {preferencesLoaded && showMovers ? movers : null}
 
               </>
             )}

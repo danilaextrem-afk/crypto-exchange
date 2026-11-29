@@ -3,7 +3,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import type { PairIntelligence } from '../api/contracts';
+import type { MarketIntelligence, PairIntelligence } from '../api/contracts';
 import { api } from '../api/runtime';
 import { colors, numeric, radius, spacing, typography } from '../theme';
 import { formatAge } from '../trading/format';
@@ -48,7 +48,7 @@ function Column({ title, coins, onPress, metric = 'change' }: { title: string; c
   );
 }
 
-function PairCard({ p, now }: { p: PairIntelligence; now: number }) {
+function PairCard({ p, now, source }: { p: PairIntelligence; now: number; source: MarketIntelligence['source'] }) {
   const at = Math.max(p.tickerFetchedAt ?? 0, p.candlesFetchedAt ?? 0);
   const range = p.rangePosition24hPercent === null ? null : Math.min(100, Math.max(0, Number(p.rangePosition24hPercent)));
   const move = p.move1hPercent === null ? null : Number(p.move1hPercent);
@@ -80,7 +80,7 @@ function PairCard({ p, now }: { p: PairIntelligence; now: number }) {
           <Text style={[typography.caption, styles.anomalyText]}>⚠︎ {a.text}</Text>
         </View>
       ))}
-      <Text style={[typography.micro, styles.muted]}>Bybit, без спреда VeltriX · {at > 0 ? `обновлено ${formatAge(Math.max(0, now - at))} назад` : 'нет данных'}</Text>
+      <Text style={[typography.micro, styles.muted]}>{source === 'simulated' ? 'Тестовые данные' : 'Bybit, без спреда VeltriX'} · {at > 0 ? `обновлено ${formatAge(Math.max(0, now - at))} назад` : 'нет данных'}</Text>
     </Card>
   );
 }
@@ -100,6 +100,7 @@ const PULSE_KEY = 'veltrix.markets.pulse.v1';
 function PulseBody({ pulse, onCoinPress }: { pulse: ReturnType<typeof marketPulse>; onCoinPress: (coin: Coin) => void }) {
   const intel = useRemote(() => api.marketIntelligence(), []);
   const now = useNow();
+  const data = intel.data;
   const { desktop } = useLayout();
   const reload = intel.reload;
   useEffect(() => {
@@ -115,14 +116,14 @@ function PulseBody({ pulse, onCoinPress }: { pulse: ReturnType<typeof marketPuls
         <Column title="ОБЪЁМ · 24 Ч" coins={pulse.volume} onPress={onCoinPress} metric="volume" />
         <Column title="СИЛЬНЕЕ ДВИЖУТСЯ" coins={pulse.movers} onPress={onCoinPress} />
       </Card>
-      <SectionLabel>Пары VeltriX · аналитика</SectionLabel>
-      {intel.data === null ? (
+      <SectionLabel>Пары DEMO · аналитика</SectionLabel>
+      {data === null ? (
         <Text style={[typography.caption, styles.muted]}>{intel.loading ? 'Считаем волатильность и аномалии…' : `Аналитика пар недоступна: ${intel.error?.message ?? 'ошибка'}`}</Text>
       ) : (
         <View style={[styles.pairs, desktop && styles.pairsWide]}>
-          {intel.data.pairs.map((p) => (
+          {data.pairs.map((p) => (
             <View key={p.symbol} style={desktop ? styles.pairCol : undefined}>
-              <PairCard p={p} now={now} />
+              <PairCard p={p} now={now} source={data.source} />
             </View>
           ))}
         </View>

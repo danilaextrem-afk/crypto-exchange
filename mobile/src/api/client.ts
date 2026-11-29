@@ -174,6 +174,37 @@ function isErrorBody(value: unknown): value is ApiErrorBody {
   return record.ok === false && typeof record.error === 'object' && record.error !== null;
 }
 
+const capabilities = ['spot', 'futures', 'funding', 'deposits', 'withdrawals', 'transfers'] as const;
+
+export type ExchangeCapability = typeof capabilities[number];
+type CapabilityStatus = { state: 'CLOSED'; reason: string } | { state: 'AVAILABLE'; reason: null };
+export type ExchangeAvailability = Readonly<Record<ExchangeCapability, CapabilityStatus | null>>;
+
+function record(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
+}
+
+function parseCapability(value: unknown): CapabilityStatus | null {
+  const entry = record(value);
+  if (entry?.state === 'AVAILABLE' && entry.reason === null) return { state: 'AVAILABLE', reason: null };
+  if (entry?.state === 'CLOSED' && typeof entry.reason === 'string' && entry.reason.trim()) {
+    return { state: 'CLOSED', reason: entry.reason };
+  }
+  return null;
+}
+
+export function parseExchangeAvailability(value: unknown): ExchangeAvailability | null {
+  const envelope = record(value);
+  if (envelope?.version !== 1) return null;
+  const entries = record(envelope.capabilities);
+  if (entries === null) return null;
+  const result = {} as Record<ExchangeCapability, CapabilityStatus | null>;
+  for (const capability of capabilities) result[capability] = parseCapability(entries[capability]);
+  return result;
+}
+
 type Method = 'GET' | 'POST' | 'PATCH' | 'DELETE';
 
 interface CallOptions {
@@ -365,6 +396,13 @@ export class VeltrixApi {
   }
 
   // ------------------------------------------------------------ market (public)
+
+  async exchangeAvailability(signal?: AbortSignal): Promise<ExchangeAvailability> {
+    const data = await this.call<unknown>('GET', '/v1/exchange/availability', { auth: false, signal });
+    const availability = parseExchangeAvailability(data);
+    if (availability === null) throw new ApiError('BAD_RESPONSE', 'Неверный формат статуса рынков VeltriX.', 200);
+    return availability;
+  }
 
   config(): Promise<PublicConfig> {
     return this.call<PublicConfig>('GET', '/v1/config', { auth: false });
@@ -732,7 +770,8 @@ export class VeltrixApi {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? this.options.timeoutMs ?? 15_000);
     const onAbort = () => controller.abort();
-    options.signal?.addEventListener('abort', onAbort);
+    if (options.signal?.aborted) onAbort();
+    else options.signal?.addEventListener('abort', onAbort);
     let response: Response;
     try {
       response = await this.fetchImpl(`${base}${path}`, {

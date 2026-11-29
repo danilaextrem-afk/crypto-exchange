@@ -61,7 +61,7 @@ try {
   await text('Bitcoin').waitFor({ timeout: 15_000 });
   await shot('home');
 
-  await tab('Рынок');
+  await tab('Рынки');
   await text('Ethereum').waitFor({ timeout: 15_000 });
   await shot('markets');
 
@@ -76,18 +76,21 @@ try {
   await text('Исполнена').waitFor({ timeout: 10_000 });
   await shot('trade');
 
-  await tab('Портфель');
+  await tab('Сервисы');
+  await page.getByRole('button', { name: 'Портфель DEMO', exact: true }).click();
   await text('Распределение').waitFor({ timeout: 15_000 });
   await shot('portfolio');
 
-  await tab('Профиль');
+  await tab('Сервисы');
+  await page.getByRole('button', { name: 'Профиль', exact: true }).click();
   await page.getByRole('button', { name: 'AI Assistant' }).first().click();
   await text('Разберёмся вместе').waitFor({ timeout: 10_000 });
   await page.getByRole('button', { name: 'Что такое спред и почему цена покупки выше?' }).click();
   await text('Это ответ локальной имитации').waitFor({ timeout: 15_000 });
   await shot('assistant');
   await page.getByRole('button', { name: 'Назад' }).click();
-  await tab('Профиль');
+  await tab('Сервисы');
+  await page.getByRole('button', { name: 'Профиль', exact: true }).click();
   await text('Уведомления').waitFor({ timeout: 10_000 });
   await shot('profile');
 } catch (error) {
