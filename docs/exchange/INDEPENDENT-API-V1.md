@@ -33,3 +33,9 @@ Required before activation: deterministic replay, conservation and concurrent id
 [JSON Schema 2020-12](independent-v1.schemas.json) defines envelope and response payloads for `Availability`, `OrderBook`, `Balances`, `Orders` and `Trades`. Only `Availability` is implemented. Its current closed reason is `ENGINE_NOT_ENABLED`. A healthy empty book is represented by empty arrays after the market opens; such a response is never synthesized from external market data. A public trade does not contain private account or order IDs.
 
 Migration 30 creates a private SQLite command queue and a per-symbol outbox. Accepted commands replay by account and idempotency key. A changed command conflicts. A worker may commit its synchronous database writes, command result and events in a single transaction. Failed processing leaves the command pending with no committed events. Event reads are at least once and consumers deduplicate by symbol and sequence. Neither the worker nor the queue is exposed via HTTP. Ledger settlement and publishing to the WebSocket gateway remain separate integration tasks.
+
+### Sandbox spot ledger
+
+Migration 31 creates separate journal and balance tables. Every journal line stores a debit and a credit of the same exact amount in one asset. A batch reference is idempotent against its ordered, canonical postings. The journal and both balance legs update inside the same SQLite transaction. An insufficient balance aborts the entire batch.
+
+Reservations move funds between AVAILABLE and LOCKED. Sandbox fixture funding posts against its own issuance account. These tables have no binding to DEMO or custody balances. The settlement worker can use the command sequence as a journal reference and post inside the command/outbox transaction. Reconciliation rebuilds all balances from the journal and reports mismatches. Orders, fee policy, reconciliation scheduling and trading activation require further wiring.
