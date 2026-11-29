@@ -67,7 +67,6 @@ export default function RootLayout() {
               <Stack.Screen name="orderbook/[symbol]" />
               <Stack.Screen name="history" />
               <Stack.Screen name="analytics" />
-              <Stack.Screen name="assets" />
               <Stack.Screen name="journal" />
               <Stack.Screen name="futures" />
               <Stack.Screen name="favorites" />
