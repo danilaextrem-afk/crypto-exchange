@@ -1076,4 +1076,40 @@ CREATE TABLE exchange_spot_outbox (
 ) STRICT;
 `,
   },
+  {
+    version: 31,
+    name: 'independent sandbox spot journal and balances',
+    sql: `
+CREATE TABLE exchange_spot_balances (
+  account_id TEXT NOT NULL,
+  asset TEXT NOT NULL,
+  bucket TEXT NOT NULL CHECK(bucket IN ('AVAILABLE', 'LOCKED', 'ISSUANCE')),
+  amount TEXT NOT NULL,
+  CHECK((account_id = '@sandbox') = (bucket = 'ISSUANCE')),
+  PRIMARY KEY(account_id, asset, bucket)
+) STRICT;
+
+CREATE TABLE exchange_spot_journal (
+  reference TEXT NOT NULL,
+  line INTEGER NOT NULL CHECK(line >= 0),
+  asset TEXT NOT NULL,
+  from_account TEXT NOT NULL,
+  from_bucket TEXT NOT NULL CHECK(from_bucket IN ('AVAILABLE', 'LOCKED', 'ISSUANCE')),
+  to_account TEXT NOT NULL CHECK(to_account <> '@sandbox'),
+  to_bucket TEXT NOT NULL CHECK(to_bucket IN ('AVAILABLE', 'LOCKED')),
+  amount TEXT NOT NULL,
+  CHECK((from_account = '@sandbox') = (from_bucket = 'ISSUANCE')),
+  CHECK(from_account <> to_account OR from_bucket <> to_bucket),
+  PRIMARY KEY(reference, line)
+) STRICT;
+
+CREATE TRIGGER exchange_spot_journal_no_replacements BEFORE INSERT ON exchange_spot_journal
+WHEN EXISTS (SELECT 1 FROM exchange_spot_journal WHERE reference = NEW.reference AND line = NEW.line)
+BEGIN SELECT RAISE(ABORT, 'Spot journal is append-only'); END;
+CREATE TRIGGER exchange_spot_journal_no_updates BEFORE UPDATE ON exchange_spot_journal
+BEGIN SELECT RAISE(ABORT, 'Spot journal is append-only'); END;
+CREATE TRIGGER exchange_spot_journal_no_deletions BEFORE DELETE ON exchange_spot_journal
+BEGIN SELECT RAISE(ABORT, 'Spot journal is append-only'); END;
+`,
+  },
 ];
