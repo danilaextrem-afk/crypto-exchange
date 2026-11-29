@@ -49,6 +49,7 @@ import { toBookView, toPublicConfig, toQuoteView, toStatusView } from './present
 import type { PasskeyService } from '../security/webauthn/passkey-service.ts';
 import { passkeyRoutes } from './passkey-routes.ts';
 import { liveModeRoutes } from './mode-router.ts';
+import { exchangeAvailability, ownMarkets } from '../exchange/public-market.ts';
 import type { LiveTradingModule } from './mode-router.ts';
 
 export interface HttpApiOptions {
@@ -442,6 +443,10 @@ function symbolFilter(url: URL): string | null {
       },
     },
     { method: 'GET', pattern: /^\/v1\/config$/, auth: false, handler: () => ok(toPublicConfig(config, hub.pairs, features(), now())) },
+
+    // Independent exchange discovery: never use external venue or demo data.
+    { method: 'GET', pattern: /^\/v1\/exchange\/availability$/, auth: false, handler: () => ok(exchangeAvailability()) },
+    { method: 'GET', pattern: /^\/v1\/exchange\/markets$/, auth: false, handler: () => ok(ownMarkets()) },
 
     // ---------------------------------------------------------------- market data (public)
     {
