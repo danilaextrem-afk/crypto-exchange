@@ -3,7 +3,6 @@ import { usePathname, useRouter, useSegments } from 'expo-router';
 import type { ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { useFuturesEntry } from '../futures/useFuturesEntry';
 import { useAuth } from '../auth/AuthProvider';
 import { useNotificationsBadge } from '../notifications/NotificationsProvider';
 import { colors, elevation, radius, spacing, typography } from '../theme';
@@ -18,42 +17,15 @@ interface NavItem {
   readonly icon: IconName;
   /** Other paths that belong to this section (the coin page belongs to «Рынок»). */
   readonly match?: readonly string[];
-  /** Futures simulator: hidden while its flag is off and there are no open positions. */
-  readonly futures?: boolean;
 }
 
 /** One map of the product for the website: every section is one click away from any page. */
-const GROUPS: readonly { title: string; items: readonly NavItem[] }[] = [
-  {
-    title: 'Рынок',
-    items: [
-      { href: '/', label: 'Главная', icon: 'space-dashboard' },
-      { href: '/markets', label: 'Рынок', icon: 'show-chart', match: ['/coin', '/compare', '/favorites'] },
-      { href: '/trade', label: 'Терминал', icon: 'candlestick-chart', match: ['/orderbook'] },
-      { href: '/assets', label: 'Активы', icon: 'account-balance-wallet' },
-      { href: '/portfolio', label: 'Портфель', icon: 'donut-large' },
-      { href: '/analytics', label: 'Аналитика', icon: 'insights' },
-      { href: '/journal', label: 'Журнал', icon: 'edit-note' },
-      { href: '/futures', label: 'Фьючерсы (ДЕМО)', icon: 'swap-vert', futures: true },
-      { href: '/history', label: 'История', icon: 'receipt-long' },
-    ],
-  },
-  {
-    title: 'Помощь',
-    items: [
-      { href: '/assistant', label: 'AI Assistant', icon: 'auto-awesome' },
-      { href: '/support', label: 'Поддержка', icon: 'support-agent' },
-      { href: '/community', label: 'Сообщество', icon: 'forum' },
-    ],
-  },
-  {
-    title: 'Аккаунт',
-    items: [
-      { href: '/profile', label: 'Профиль', icon: 'person-outline', match: ['/notifications', '/price-alerts', '/converter'] },
-      { href: '/settings', label: 'Настройки', icon: 'tune' },
-      { href: '/about', label: 'О платформе', icon: 'info-outline' },
-    ],
-  },
+const items: readonly NavItem[] = [
+  { href: '/', label: 'Главная', icon: 'space-dashboard' },
+  { href: '/markets', label: 'Рынки', icon: 'show-chart', match: ['/coin', '/compare', '/favorites'] },
+  { href: '/trade', label: 'Торговля', icon: 'candlestick-chart', match: ['/orderbook', '/futures'] },
+  { href: '/assets', label: 'Активы', icon: 'account-balance-wallet', match: ['/portfolio'] },
+  { href: '/services', label: 'Сервисы', icon: 'apps', match: ['/profile', '/settings', '/notifications', '/history', '/analytics', '/journal', '/assistant', '/support', '/converter', '/education', '/community', '/price-alerts', '/about', '/admin'] },
 ];
 
 function isActive(item: NavItem, path: string): boolean {
@@ -62,7 +34,7 @@ function isActive(item: NavItem, path: string): boolean {
 }
 
 /**
- * Desktop sidebar (≥ 1024 px): the whole product in three groups. Below 1200 px it folds to an icon
+ * Desktop sidebar (≥ 1024 px): the same sections as the mobile tabs. Below 1200 px it folds to an icon
  * rail so the terminal keeps its width; labels stay available to screen readers and as tooltips.
  */
 export function AppSidebar() {
@@ -70,8 +42,6 @@ export function AppSidebar() {
   const path = usePathname();
   const { width } = useLayout();
   const { unreadCount } = useNotificationsBadge();
-  const futuresEntry = useFuturesEntry();
-  const { config } = useAuth();
   // The terminal takes every pixel it can: there the sidebar is always the icon rail.
   const rail = width < 1200 || path === '/trade' || path.startsWith('/trade/');
   return (
@@ -79,12 +49,10 @@ export function AppSidebar() {
       <Pressable accessibilityRole="link" accessibilityLabel="VeltriX — главная" onPress={() => router.navigate('/')} style={[styles.brand, rail && styles.brandRail]}>
         <BrandMark size={rail ? 34 : 30} wordmark={!rail} />
       </Pressable>
-      {GROUPS.map((group) => (
-        <View key={group.title} style={styles.group}>
-          {rail ? <View style={styles.groupRule} /> : <Text style={[typography.micro, styles.groupTitle]}>{group.title}</Text>}
-          {group.items.filter((item) => (item.futures !== true || futuresEntry) && (item.href !== '/community' || config?.features.community !== false) && (item.href !== '/assistant' || config?.features.aiAssistant === true)).map((item) => {
+      <View style={styles.group}>
+          {items.map((item) => {
             const active = isActive(item, path);
-            const badge = item.href === '/profile' && unreadCount > 0 ? unreadCount : undefined;
+            const badge = item.href === '/services' && unreadCount > 0 ? unreadCount : undefined;
             return (
               <Pressable
                 key={item.href}
@@ -107,8 +75,7 @@ export function AppSidebar() {
               </Pressable>
             );
           })}
-        </View>
-      ))}
+      </View>
       <View style={styles.flex} />
       {rail ? (
         <View style={styles.demoRail} accessibilityLabel="DEMO: виртуальный баланс, реальных денег нет">
@@ -149,8 +116,6 @@ const styles = StyleSheet.create({
   brand: { paddingHorizontal: spacing.sm, paddingBottom: spacing.md },
   brandRail: { paddingHorizontal: 0 },
   group: { gap: 2, marginTop: spacing.sm, alignSelf: 'stretch' },
-  groupTitle: { color: colors.textTertiary, paddingHorizontal: spacing.md, marginBottom: spacing.xs, marginTop: spacing.xs },
-  groupRule: { height: StyleSheet.hairlineWidth, backgroundColor: colors.hairlineStrong, marginVertical: spacing.sm, marginHorizontal: spacing.sm },
   item: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, minHeight: 42, paddingHorizontal: spacing.md, borderRadius: radius.md, borderWidth: 1, borderColor: 'transparent' },
   itemRail: { justifyContent: 'center', paddingHorizontal: 0, minHeight: 46 },
   itemActive: { backgroundColor: colors.accentSoft, borderColor: 'rgba(198, 255, 0, 0.18)' },

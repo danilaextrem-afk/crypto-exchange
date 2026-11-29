@@ -46,10 +46,12 @@ export default function TabsLayout() {
       }}
     >
       <Tabs.Screen name="index" options={{ title: 'Главная', tabBarIcon: icon('dashboard') }} />
-      <Tabs.Screen name="markets" options={{ title: 'Рынок', tabBarIcon: icon('show-chart') }} />
+      <Tabs.Screen name="markets" options={{ title: 'Рынки', tabBarIcon: icon('show-chart') }} />
       <Tabs.Screen name="trade" options={{ title: 'Торговля', tabBarIcon: icon('swap-vert') }} />
-      <Tabs.Screen name="portfolio" options={{ title: 'Портфель', tabBarIcon: icon('pie-chart') }} />
-      <Tabs.Screen name="profile" options={{ title: 'Профиль', tabBarIcon: icon('person-outline'), tabBarBadge: unreadCount > 0 ? unreadCount : undefined }} />
+      <Tabs.Screen name="assets" options={{ title: 'Активы', tabBarIcon: icon('account-balance-wallet') }} />
+      <Tabs.Screen name="portfolio" options={{ href: null }} />
+      <Tabs.Screen name="profile" options={{ href: null }} />
+      <Tabs.Screen name="services" options={{ title: 'Сервисы', tabBarIcon: icon('apps'), tabBarBadge: unreadCount > 0 ? unreadCount : undefined }} />
     </Tabs>
   );
 }

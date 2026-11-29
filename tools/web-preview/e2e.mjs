@@ -151,7 +151,7 @@ try {
     await shot('03-dashboard');
   });
   await step('markets: categories, filters and search on the market-data gateway', async () => {
-    await page.locator('.tab', { hasText: 'Рынок' }).click();
+    await page.locator('.tab', { hasText: 'Рынки' }).click();
     await text('Ethereum').waitFor({ timeout: 15_000 });
     await shot('04-markets');
   });
@@ -273,7 +273,8 @@ try {
     await page.getByRole('tab', { name: 'По рынку', exact: true }).click();
   });
   await step('portfolio: position, value and P&L of the demo account', async () => {
-    await page.locator('.tab', { hasText: 'Портфель' }).click();
+    await page.locator('.tab', { hasText: 'Сервисы' }).click();
+    await page.getByRole('button', { name: 'Портфель DEMO', exact: true }).click();
     await text('Стоимость демо-счёта').waitFor({ timeout: 10_000 });
     await text('BTC').waitFor();
     await shot('10-portfolio');
@@ -320,20 +321,20 @@ try {
     await page.getByRole('button', { name: 'Назад' }).click();
   });
   await step('Phase 11: market pulse with data age; chart — RSI pane, Bollinger, full screen', async () => {
-    await page.locator('.tab', { hasText: 'Рынок' }).click();
+    await page.locator('.tab', { hasText: 'Рынки' }).click();
     // On a phone the pulse is one line (the coin list stays on the first screen) until it is opened.
     await button('Пульс рынка: развернуть').waitFor({ timeout: 20_000 });
     await text('Bitcoin').waitFor({ timeout: 10_000 });
     const firstCoin = await text('Bitcoin').boundingBox();
-    const marketTab = await page.locator('.tab', { hasText: 'Рынок' }).boundingBox();
+    const marketTab = await page.locator('.tab', { hasText: 'Рынки' }).boundingBox();
     if (firstCoin === null || marketTab === null || firstCoin.y + firstCoin.height > marketTab.y) {
       throw new Error('The first market result is below the visible area.');
     }
     await button('Пульс рынка: развернуть').click();
     await page.getByText(/Пульс рынка · CoinGecko/i).first().waitFor({ timeout: 20_000 });
     await page.getByText(/Волатильность, сутки/i).first().waitFor({ timeout: 20_000 });
-    await page.getByText(/Bybit, без спреда VeltriX · обновлено/).first().waitFor();
-    await page.getByText(/Пары VeltriX · аналитика/i).first().scrollIntoViewIfNeeded();
+    await page.getByText(/Тестовые данные · обновлено/).first().waitFor();
+    await page.getByText(/Пары DEMO · аналитика/i).first().scrollIntoViewIfNeeded();
     await shot('44-market-pulse');
     await button('Пульс рынка: свернуть').click();
     await page.getByText(/Волатильность, сутки/i).first().waitFor({ state: 'detached', timeout: 10_000 });
@@ -373,7 +374,8 @@ try {
     await page.getByRole('button', { name: 'Назад' }).click();
   });
   await step('futures simulator (DEMO): preview with liquidation price, open a LONG, margin is reserved, close, funds come back', async () => {
-    await page.locator('.tab', { hasText: 'Профиль' }).click();
+    await page.locator('.tab', { hasText: 'Сервисы' }).click();
+    await page.getByRole('button', { name: 'Профиль', exact: true }).click();
     await button('Фьючерсы (демо)').click();
     await text('Фьючерсы · ДЕМО').waitFor({ timeout: 10_000 });
     await text('Виртуальные средства, не деньги').waitFor();
@@ -443,7 +445,8 @@ try {
     await page.getByRole('button', { name: 'Назад' }).click();
   });
   await step('settings change real behaviour (hide amounts)', async () => {
-    await page.locator('.tab', { hasText: 'Профиль' }).click();
+    await page.locator('.tab', { hasText: 'Сервисы' }).click();
+    await page.getByRole('button', { name: 'Профиль', exact: true }).click();
     await text(email).waitFor({ timeout: 10_000 });
     await shot('16-profile');
     await button('Настройки').click();
@@ -451,12 +454,14 @@ try {
     await page.waitForTimeout(400);
     await shot('17-settings');
     await page.getByRole('button', { name: 'Назад' }).click();
-    await page.locator('.tab', { hasText: 'Портфель' }).click();
+    await page.locator('.tab', { hasText: 'Сервисы' }).click();
+    await page.getByRole('button', { name: 'Портфель DEMO', exact: true }).click();
     await text('••••').waitFor({ timeout: 10_000 });
     await shot('18-portfolio-hidden');
   });
   await step('profile omits AI Assistant while the provider is disconnected', async () => {
-    await page.locator('.tab', { hasText: 'Профиль' }).click();
+    await page.locator('.tab', { hasText: 'Сервисы' }).click();
+    await page.getByRole('button', { name: 'Профиль', exact: true }).click();
     await button('Поддержка').waitFor({ timeout: 10_000 });
     if (await button('AI Assistant').count()) throw new Error('Unavailable assistant is visible');
   });
@@ -492,13 +497,15 @@ try {
     await text('Нет связи').waitFor({ state: 'hidden', timeout: 5_000 });
     await waitEnabled(buyButton(), 5_000);
     if (process.env.E2E_DEBUG) console.log(`    [live again ${Date.now() - T0}ms]`);
-    await page.locator('.tab', { hasText: 'Портфель' }).click();
+    await page.locator('.tab', { hasText: 'Сервисы' }).click();
+    await page.getByRole('button', { name: 'Портфель DEMO', exact: true }).click();
     await text('Стоимость демо-счёта').waitFor({ timeout: 10_000 });
     // The position bought before the restart is still there (SQLite on disk).
     await text('средняя').waitFor({ timeout: 10_000 });
   });
   await step('sign out and sign in again', async () => {
-    await page.locator('.tab', { hasText: 'Профиль' }).click();
+    await page.locator('.tab', { hasText: 'Сервисы' }).click();
+    await page.getByRole('button', { name: 'Профиль', exact: true }).click();
     await page.getByRole('button', { name: 'Выйти', exact: true }).click();
     await text('Финансы').waitFor({ timeout: 10_000 });
     await button('У меня есть аккаунт').click();
@@ -535,7 +542,8 @@ try {
   await step('e-mail verification: AI stays closed until the code from the e-mail is entered (wrong code first)', async () => {
     await restartWith({ FAKE_AI: '1', FAKE_AI_DELAY_MS: '1800' });
     await page.reload();
-    await page.locator('.tab', { hasText: 'Профиль' }).click();
+    await page.locator('.tab', { hasText: 'Сервисы' }).click();
+    await page.getByRole('button', { name: 'Профиль', exact: true }).click();
     await text('Подтвердите почту').waitFor({ timeout: 10_000 });
     await shot('23a-profile-verify');
     await button('AI Assistant').click();
@@ -550,11 +558,13 @@ try {
     await page.getByRole('button', { name: 'Подтвердить' }).click();
     await text('Разберёмся вместе').waitFor({ timeout: 15_000 });
     await page.getByRole('button', { name: 'Назад' }).click();
-    await page.locator('.tab', { hasText: 'Профиль' }).click();
+    await page.locator('.tab', { hasText: 'Сервисы' }).click();
+    await page.getByRole('button', { name: 'Профиль', exact: true }).click();
     await text('подтверждена').waitFor({ timeout: 10_000 });
   });
   await step('AI Assistant (LOCAL IMITATION, FAKE_AI=1): suggestions, typing indicator, article refs, new dialog and dialog history', async () => {
-    await page.locator('.tab', { hasText: 'Профиль' }).click();
+    await page.locator('.tab', { hasText: 'Сервисы' }).click();
+    await page.getByRole('button', { name: 'Профиль', exact: true }).click();
     await button('AI Assistant').click();
     await text('Разберёмся вместе').waitFor({ timeout: 10_000 });
     await text('Локальная имитация').waitFor();
@@ -583,7 +593,7 @@ try {
   });
   await step('coin → comparison → ask AI: shared coin ids, source and time, question with facts put into the input (not sent)', async () => {
     await page.getByRole('button', { name: 'Назад' }).first().click();
-    await page.locator('.tab', { hasText: 'Рынок' }).click();
+    await page.locator('.tab', { hasText: 'Рынки' }).click();
     await text('Ethereum').click();
     await page.getByRole('button', { name: 'Добавить в избранное' }).first().click();
     await page.getByRole('button', { name: 'Убрать из избранного' }).first().waitFor({ timeout: 5_000 });
@@ -612,7 +622,8 @@ try {
     // Like SecureStore on a phone, the session survives a restart; sign in only if it did not.
     await Promise.race([page.locator('.tab', { hasText: 'Главная' }).waitFor({ timeout: 15_000 }), button('У меня есть аккаунт').waitFor({ timeout: 15_000 })]);
     if (await button('У меня есть аккаунт').isVisible()) await signIn();
-    await page.locator('.tab', { hasText: 'Профиль' }).click();
+    await page.locator('.tab', { hasText: 'Сервисы' }).click();
+    await page.getByRole('button', { name: 'Профиль', exact: true }).click();
     await button('AI Assistant').click();
     await text('Что такое спред и почему цена покупки выше?').waitFor({ timeout: 10_000 });
     await shot('28-assistant-restored');
@@ -716,7 +727,8 @@ try {
     for (const [w, h] of [[360, 640], [430, 932]]) {
       await page.addStyleTag({ content: `.phone { width: ${w}px !important; height: ${h}px !important; }` });
       await page.waitForTimeout(300);
-      await page.locator('.tab', { hasText: 'Профиль' }).click();
+      await page.locator('.tab', { hasText: 'Сервисы' }).click();
+      await page.getByRole('button', { name: 'Профиль', exact: true }).click();
       await button('AI Assistant').click();
       await page.getByLabel('Сообщение').waitFor({ timeout: 10_000 });
       const a = await overflow();
@@ -738,12 +750,14 @@ try {
     if (res.status !== 200) throw new Error(`logout-all ${res.status}`);
     const back = page.getByRole('button', { name: 'Назад' }).first();
     if (await back.isVisible()) await back.click();
-    await page.locator('.tab', { hasText: 'Портфель' }).click();
+    await page.locator('.tab', { hasText: 'Сервисы' }).click();
+    await page.getByRole('button', { name: 'Портфель DEMO', exact: true }).click();
     await text('Сеанс завершён').waitFor({ timeout: 20_000 });
     await shot('38-session-expired');
     await signIn();
     // The verified account keeps AI after signing in again; the last dialog is restored.
-    await page.locator('.tab', { hasText: 'Профиль' }).click();
+    await page.locator('.tab', { hasText: 'Сервисы' }).click();
+    await page.getByRole('button', { name: 'Профиль', exact: true }).click();
     await button('AI Assistant').click();
     await page.getByLabel('Сообщение').waitFor({ timeout: 10_000 });
     await text('Что показывает стакан заявок?').waitFor({ timeout: 10_000 });
@@ -767,7 +781,8 @@ try {
     };
     const back = page.getByRole('button', { name: 'Назад' }).first();
     if (await back.isVisible()) await back.click();
-    await page.locator('.tab', { hasText: 'Профиль' }).click();
+    await page.locator('.tab', { hasText: 'Сервисы' }).click();
+    await page.getByRole('button', { name: 'Профиль', exact: true }).click();
     await button('Настройки').click();
     await text('Двухфакторный вход').waitFor({ timeout: 10_000 });
     await text('Устройства и сеансы').waitFor();
@@ -809,7 +824,8 @@ try {
   await step('final release: admin panel — role from ADMIN_EMAILS, overview, users, maintenance switched on and off with the password, security trail', async () => {
     await restartWith({ FAKE_AI: '1', ADMIN_EMAILS: email });
     await page.reload();
-    await page.locator('.tab', { hasText: 'Профиль' }).click({ timeout: 20_000 });
+    await page.locator('.tab', { hasText: 'Сервисы' }).click();
+    await page.getByRole('button', { name: 'Профиль', exact: true }).click();
     await button('Панель администратора').click();
     await text('Пользователи').waitFor({ timeout: 15_000 });
     await text('Книги учёта').waitFor({ timeout: 15_000 });

@@ -100,6 +100,24 @@ watch(page, 'desktop');
 const text = (t) => page.getByText(t, { exact: false }).first();
 const shot = (n) => page.screenshot({ path: join(screens, `${n}.png`) });
 
+await step('PWA manifest and network-only account data with an offline fallback', async () => {
+  const context = await browser.newContext();
+  try {
+    const pwa = await context.newPage();
+    await pwa.goto(BASE);
+    const manifest = await pwa.request.get(`${BASE}/manifest.webmanifest`);
+    if (!manifest.ok() || (await manifest.json()).display !== 'standalone') throw new Error('PWA manifest unavailable');
+    await pwa.waitForFunction(() => navigator.serviceWorker.controller !== null, undefined, { timeout: 15_000 });
+    await context.setOffline(true);
+    await pwa.reload();
+    await pwa.getByRole('heading', { name: 'Нет связи с VeltriX' }).waitFor();
+    const cached = await pwa.evaluate(async () => (await (await caches.open('veltrix-public-offline-v1')).keys()).map((r) => new URL(r.url).pathname));
+    if (cached.length !== 1 || cached[0] !== '/offline.html') throw new Error('Unexpected account or app data in the offline cache');
+  } finally {
+    await context.close();
+  }
+});
+
 await step('landing: brand and aggregated CoinGecko data, without a trading venue request', async () => {
   const venueRequests = [];
   const record = (request) => { if (new URL(request.url()).pathname.startsWith('/v1/market/')) venueRequests.push(request.url()); };
@@ -145,7 +163,7 @@ await step('session recovers automatically when the connection returns during st
     simulatingOutage = false;
   }
   await page.getByText('Нет связи с VeltriX', { exact: true }).waitFor({ state: 'hidden', timeout: 15_000 });
-  await page.getByRole('link', { name: 'Портфель', exact: true }).waitFor({ timeout: 15_000 });
+  await page.getByRole('link', { name: 'Активы', exact: true }).waitFor({ timeout: 15_000 });
 });
 
 await step('CoinGecko outage preserves the balance, shortcuts and trading pairs', async () => {
@@ -159,7 +177,7 @@ await step('CoinGecko outage preserves the balance, shortcuts and trading pairs'
     await text('Демо-счёт').waitFor({ timeout: 15_000 });
     await page.getByRole('button', { name: 'Конвертер', exact: true }).waitFor({ timeout: 15_000 });
     await shot('market-offline-desktop');
-    await page.getByRole('link', { name: 'Рынок', exact: true }).click();
+    await page.getByRole('link', { name: 'Рынки', exact: true }).click();
     await page.getByPlaceholder('Поиск торговой пары').fill('ETH');
     await page.getByRole('button', { name: /ETH\/USDT/ }).click();
     await page.waitForURL((url) => url.pathname === '/trade' && url.searchParams.get('symbol') === 'ETHUSDT' && url.searchParams.get('mode') === 'demo');
@@ -170,16 +188,33 @@ await step('CoinGecko outage preserves the balance, shortcuts and trading pairs'
   await page.goto(BASE);
 });
 
-await step('desktop layout: sidebar with every section (market, AI, account) and a two-column dashboard', async () => {
-  for (const name of ['Главная', 'Рынок', 'Терминал', 'Портфель', 'История', 'Поддержка', 'Настройки', 'О платформе']) await page.getByRole('link', { name, exact: true }).waitFor();
+await step('desktop layout: sidebar with five primary sections and a two-column dashboard', async () => {
+  for (const name of ['Главная', 'Рынки', 'Торговля', 'Активы', /^Сервисы/]) await page.getByRole('link', { name, exact: true }).waitFor();
   await text('КАПИТАЛИЗАЦИЯ РЫНКА').waitFor({ timeout: 15_000 });
   await page.waitForTimeout(800);
   await shot('02-dashboard-desktop');
 });
 
+await step('search finds settings and assets while financial products remain closed', async () => {
+  await page.getByRole('link', { name: /^Сервисы/ }).click();
+  const search = page.getByRole('textbox', { name: 'Глобальный поиск' });
+  await search.fill('bitcoin');
+  await page.getByRole('button', { name: 'Bitcoin', exact: true }).click();
+  await page.waitForURL((url) => url.pathname === '/coin/bitcoin');
+  await page.getByRole('link', { name: /^Сервисы/ }).click();
+  await search.fill('P2P');
+  await page.getByText('Недоступно', { exact: true }).waitFor();
+  if (await page.getByRole('button', { name: 'P2P', exact: true }).count()) throw new Error('Closed P2P is actionable');
+  await shot('services-closed');
+  await search.fill('настройки');
+  await page.getByRole('button', { name: 'Настройки', exact: true }).click();
+  await page.waitForURL((url) => url.pathname === '/settings');
+  await page.getByRole('link', { name: 'Главная', exact: true }).click();
+});
+
 await step('home remembers the market movers preference after reload', async () => {
   const preference = page.getByRole('button', { name: 'Лидеры роста и падения', exact: true });
-  const leaders = page.getByText('Лидеры роста', { exact: true });
+  const leaders = page.getByText('Лидеры роста', { exact: true }).filter({ visible: true });
   await leaders.waitFor();
   await preference.click();
   await leaders.waitFor({ state: 'hidden' });
@@ -195,7 +230,7 @@ await step('VeltriX spot, futures and asset screens keep native operations separ
   const record = (request) => {
     if (/^\/v1\/(?:market|demo|live)\//.test(new URL(request.url()).pathname)) requests.push(request.url());
   };
-  await page.getByRole('link', { name: 'Терминал', exact: true }).click();
+  await page.getByRole('link', { name: 'Торговля', exact: true }).click();
   await page.getByRole('heading', { name: 'Спот VeltriX' }).waitFor({ timeout: 15_000 });
   page.on('request', record);
   try {
@@ -212,14 +247,50 @@ await step('VeltriX spot, futures and asset screens keep native operations separ
   } finally {
     page.off('request', record);
   }
-  await page.getByRole('link', { name: 'Терминал', exact: true }).click();
+  await page.getByRole('link', { name: 'Торговля', exact: true }).click();
   await page.getByRole('button', { name: 'Bitcoin', exact: true }).click();
   await page.waitForURL('**/coin/bitcoin');
   await page.goto(BASE);
 });
 
+await step('market sources and server availability stay separate during a status outage', async () => {
+  const endpoint = '**/v1/exchange/availability';
+  const closed = { state: 'CLOSED', reason: 'ENGINE_NOT_ENABLED' };
+  let statusFails = false;
+  await page.route(endpoint, (route) => statusFails
+    ? route.fulfill({ status: 404, body: 'Unavailable' })
+    : route.fulfill({ json: { ok: true, data: { version: 1, capabilities: { spot: closed, futures: closed } } } }));
+  try {
+    await page.getByRole('link', { name: 'Рынки', exact: true }).click();
+    await page.getByRole('tab', { name: 'Рынки VeltriX' }).click();
+    const ownMarkets = page.getByTestId('own-markets');
+    await ownMarkets.getByText('Собственные рынки VeltriX', { exact: true }).waitFor();
+    await ownMarkets.getByText('Закрыто', { exact: true }).first().waitFor();
+    if (await ownMarkets.getByText('Bitcoin', { exact: true }).count()) throw new Error('Reference quote leaked into the own-market list');
+    await ownMarkets.getByRole('button', { name: 'Спот', exact: true }).click();
+    const spotCard = page.getByRole('heading', { name: 'Спот VeltriX' }).locator('..');
+    await spotCard.getByText('Закрыто', { exact: true }).waitFor();
+    statusFails = true;
+    await page.getByRole('link', { name: 'Активы', exact: true }).click();
+    const retry = page.getByRole('button', { name: 'Повторить проверку статуса' });
+    await retry.waitFor();
+    const funding = page.getByText('Основной счёт', { exact: true }).locator('..');
+    await funding.getByText('Статус недоступен', { exact: true }).waitFor();
+    statusFails = false;
+    await retry.click();
+    // The fixture deliberately omits funding; after recovery the account must still be unconfirmed.
+    await funding.getByText('Статус недоступен', { exact: true }).waitFor();
+    await page.getByText('Спотовый счёт', { exact: true }).locator('..').getByText('Закрыто', { exact: true }).waitFor();
+    await retry.waitFor({ state: 'hidden' });
+  } finally {
+    await page.unroute(endpoint);
+    await page.getByRole('link', { name: 'Рынки', exact: true }).click();
+    await page.getByRole('tab', { name: 'Справочные цены' }).click();
+  }
+});
+
 await step('terminal on desktop: chart, order book and order panel side by side', async () => {
-  await page.getByRole('link', { name: 'Терминал', exact: true }).click();
+  await page.getByRole('link', { name: 'Торговля', exact: true }).click();
   await page.getByRole('button', { name: 'Открыть спот DEMO', exact: true }).click();
   await text('LIVE').waitFor({ timeout: 20_000 });
   await text('цены биржи без спреда VeltriX').waitFor({ timeout: 15_000 });
@@ -261,12 +332,13 @@ await step('limit order: reserve, open list, Esc closes the cancel dialog withou
 });
 
 await step('portfolio, markets, history from the same account', async () => {
-  await page.getByRole('link', { name: 'Портфель', exact: true }).click();
+  await page.getByRole('link', { name: 'Активы', exact: true }).click();
+  await page.getByRole('button', { name: 'Открыть демо-портфель' }).click();
   await text('Стоимость демо-счёта').waitFor({ timeout: 15_000 });
   await text('BTC').waitFor();
   await page.waitForTimeout(600);
   await shot('06-portfolio-desktop');
-  await page.getByRole('link', { name: 'Рынок', exact: true }).click();
+  await page.getByRole('link', { name: 'Рынки', exact: true }).click();
   await text('Ethereum').waitFor({ timeout: 15_000 });
   await text('Диапазон 24ч').waitFor();
   await page.waitForTimeout(600);
@@ -350,7 +422,8 @@ await step('Phase 11 pages on the site: analytics from the server ledger, trade 
 
 await step('sign out clears the cookie; the landing is back', async () => {
   await page.goto(`${BASE}/`);
-  await page.getByRole('link', { name: /^Профиль/ }).click();
+  await page.getByRole('link', { name: /^Сервисы/ }).click();
+  await page.getByRole('button', { name: 'Профиль', exact: true }).click();
   await page.getByRole('button', { name: /Выйти/ }).first().click();
   const dialog = page.getByRole('alertdialog');
   if (await dialog.isVisible().catch(() => false)) await dialog.getByRole('button', { name: /Выйти/ }).last().click();
@@ -395,7 +468,7 @@ for (const [label, viewport] of [
         if (!unblocked) throw new Error('The market panel covers a home shortcut');
         await p.getByRole('button', { name: /BTC\/USDT.*DEMO/ }).waitFor({ timeout: 15_000 });
         await p.screenshot({ path: join(screens, 'VeltriX-Home-Mobile.png') });
-        await p.getByRole('tab', { name: 'Рынок' }).click();
+        await p.getByRole('tab', { name: 'Рынки' }).click();
         await p.getByRole('button', { name: /SOL\/USDT.*DEMO/ }).waitFor({ timeout: 15_000 });
         await p.screenshot({ path: join(screens, 'VeltriX-Market-Mobile.png') });
       } finally {
@@ -422,7 +495,7 @@ for (const [label, viewport] of [
     await p.waitForTimeout(800);
     const overflow = await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     if (overflow > 1) throw new Error(`horizontal overflow ${overflow}px`);
-    const tabs = await p.getByRole('tab', { name: 'Портфель' }).boundingBox();
+    const tabs = await p.getByRole('tab', { name: 'Активы' }).boundingBox();
     if (tabs === null || tabs.y < viewport.height - 120) throw new Error(`tabs are not at the bottom (y=${tabs?.y})`);
     await p.screenshot({ path: join(screens, `11-terminal-${label}.png`) });
   });
