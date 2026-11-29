@@ -443,6 +443,18 @@ function symbolFilter(url: URL): string | null {
     },
     { method: 'GET', pattern: /^\/v1\/config$/, auth: false, handler: () => ok(toPublicConfig(config, hub.pairs, features(), now())) },
 
+    {
+      method: 'GET',
+      pattern: /^\/v1\/exchange\/availability$/,
+      auth: false,
+      handler: () => {
+        const closed = { state: 'CLOSED', reason: 'ENGINE_NOT_ENABLED' };
+        return ok({ version: 1, capabilities: {
+          spot: closed, futures: closed, funding: closed, deposits: closed, withdrawals: closed, transfers: closed,
+        } });
+      },
+    },
+
     // ---------------------------------------------------------------- market data (public)
     {
       method: 'GET',

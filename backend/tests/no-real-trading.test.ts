@@ -223,7 +223,10 @@ describe('Guard 3: no deposit, withdrawal, transfer or custody endpoint', () => 
 
   it('"withdraw" / "transfer(" appear only in the DEMO sandbox funding rules and in the LIVE key-permission check', () => {
     const allowed = ['funding/chain-adapter.ts', 'funding/processing.ts', 'funding/sandbox-chain.ts', 'live-trading/access.ts'];
-    assert.deepEqual(sources.filter((s) => /withdraw|transfer\s*\(/i.test(s.code) && !allowed.includes(s.path)).map((s) => s.path), []);
+    // The public capability response names a closed flag. An expression or call is still forbidden.
+    const withoutClosedFlag = (s: (typeof sources)[number]) =>
+      s.path === 'api/http-api.ts' ? s.code.replace(/\bwithdrawals: closed(?=,)/g, '') : s.code;
+    assert.deepEqual(sources.filter((s) => /withdraw|transfer\s*\(/i.test(withoutClosedFlag(s)) && !allowed.includes(s.path)).map((s) => s.path), []);
     assert.deepEqual(sources.filter((s) => /wallet-balance/.test(s.code) && !s.path.startsWith('live-trading/bybit/')).map((s) => s.path), []);
   });
 

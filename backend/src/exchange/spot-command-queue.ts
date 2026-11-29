@@ -1,0 +1,79 @@
+import type { Database } from '../db/database.ts';
+import type { SpotSide, SpotTif } from './spot-match.ts';
+
+export type SpotCommand =
+  | { kind: 'place'; symbol: string; side: SpotSide; limitPrice: string; quantity: string; tif: SpotTif }
+  | { kind: 'cancel'; symbol: string; orderId: string };
+
+type Json = null | boolean | string | number | Json[] | { [key: string]: Json };
+type CommandRow = { sequence: string; accountId: string; payload: string; result: string | null };
+
+export class SpotCommandConflict extends Error {
+  constructor() {
+    super('Idempotency key already used with a different spot command');
+    this.name = 'SpotCommandConflict';
+  }
+}
+
+export class SpotCommandQueue {
+  private readonly db: Database;
+
+  constructor(db: Database) {
+    this.db = db;
+  }
+
+  /** Called after validation by a future authenticated intake service. */
+  enqueue(accountId: string, key: string, command: SpotCommand): { sequence: string; state: 'PENDING' | 'PROCESSED'; result: Json; replayed: boolean } {
+    // Project known fields in a fixed order so semantically identical requests replay.
+    const payload = JSON.stringify(command.kind === 'place'
+      ? { kind: command.kind, symbol: command.symbol, side: command.side, limitPrice: command.limitPrice, quantity: command.quantity, tif: command.tif }
+      : { kind: command.kind, symbol: command.symbol, orderId: command.orderId });
+    return this.db.transaction(() => {
+      const inserted = this.db.run(
+        'INSERT INTO exchange_spot_commands(account_id, idempotency_key, symbol, payload) VALUES (?, ?, ?, ?) ON CONFLICT(account_id, idempotency_key) DO NOTHING',
+        accountId, key, command.symbol, payload,
+      ).changes === 1;
+      const row = this.db.get<CommandRow>(
+        'SELECT CAST(seq AS TEXT) AS sequence, payload, result FROM exchange_spot_commands WHERE account_id = ? AND idempotency_key = ?',
+        accountId, key,
+      )!;
+      if (row.payload !== payload) throw new SpotCommandConflict();
+      return { sequence: row.sequence, state: row.result === null ? 'PENDING' : 'PROCESSED', result: row.result === null ? null : JSON.parse(row.result) as Json, replayed: !inserted };
+    });
+  }
+
+  /**
+   * A future settlement worker must use the same database synchronously and perform only
+   * transactional writes. The outcome and committed events become readable together.
+   */
+  processNext(symbol: string, settle: (command: SpotCommand, accountId: string, sequence: string) =>
+    { result: Json; events: readonly Json[] }): string | null {
+    return this.db.transaction(() => {
+      const row = this.db.get<CommandRow>(
+        'SELECT CAST(seq AS TEXT) AS sequence, account_id AS accountId, payload, result FROM exchange_spot_commands WHERE symbol = ? AND result IS NULL ORDER BY seq LIMIT 1',
+        symbol,
+      );
+      if (row === undefined) return null;
+      const outcome = settle(JSON.parse(row.payload) as SpotCommand, row.accountId, row.sequence);
+      let sequence = BigInt(this.db.get<{ sequence: string }>(
+        'SELECT CAST(COALESCE(MAX(seq), 0) AS TEXT) AS sequence FROM exchange_spot_outbox WHERE symbol = ?', symbol,
+      )!.sequence);
+      for (const event of outcome.events) {
+        this.db.run('INSERT INTO exchange_spot_outbox(symbol, seq, command_seq, payload) VALUES (?, ?, ?, ?)',
+          symbol, ++sequence, row.sequence, JSON.stringify(event));
+      }
+      this.db.run('UPDATE exchange_spot_commands SET result = ? WHERE seq = ?', JSON.stringify(outcome.result), row.sequence);
+      return row.sequence;
+    });
+  }
+
+  /** Cursor-based delivery is at least once. Consumers deduplicate by symbol and sequence. */
+  readEvents(symbol: string, after: string, limit = 100): { sequence: string; payload: Json }[] {
+    if (!/^(0|[1-9][0-9]{0,18})$/.test(after) || BigInt(after) > 9223372036854775807n) throw new RangeError('Invalid event cursor');
+    if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw new RangeError('Invalid event limit');
+    return this.db.all<{ sequence: string; payload: string }>(
+      'SELECT CAST(seq AS TEXT) AS sequence, payload FROM exchange_spot_outbox WHERE symbol = ? AND seq > ? ORDER BY seq LIMIT ?',
+      symbol, after, limit,
+    ).map((row) => ({ sequence: row.sequence, payload: JSON.parse(row.payload) as Json }));
+  }
+}

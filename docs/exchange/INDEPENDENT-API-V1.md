@@ -1,6 +1,6 @@
 # Independent VeltriX exchange API — proposed v1
 
-Status: design for coordination with DEV #2 (#13, #18). No HTTP routes are mounted by this PR. No real trading, custody, liquidity, deposit addresses or user balances are available. Existing DEMO and Bybit LIVE endpoints are unchanged.
+Status: design for coordination with DEV #2 (#13, #18). The public availability route is mounted; the remaining exchange routes below are proposals. No real trading, custody, liquidity, deposit addresses or user balances are available. Existing DEMO and Bybit LIVE endpoints are unchanged.
 
 ## Namespace and availability
 
@@ -26,3 +26,10 @@ The isolated planSpotMatch primitive uses exact Decimal arithmetic, best price t
 Next implementation: persistent per-market sequencer and order state, transactionally reserve funds, apply maker/taker changes and balanced ledger postings (fees included), persist unique execution IDs and an outbox, then publish committed market updates. Failed transaction publishes nothing. Restart rebuilds state from durable data. Idempotency must survive process restart. Validate instrument tick/lot/minimum and fees before settlement. No exposed route may directly call the primitive without those controls.
 
 Required before activation: deterministic replay, conservation and concurrent idempotency tests, recovery after interrupted settlement, self-trade/risk limits, market data gap recovery, performance at measured depth, independent security review, actual liquidity plan, custody and jurisdiction/compliance approvals. Production remains CLOSED until independently verified and authorized.
+
+
+## Client wire contract and persistence
+
+[JSON Schema 2020-12](independent-v1.schemas.json) defines envelope and response payloads for `Availability`, `OrderBook`, `Balances`, `Orders` and `Trades`. Only `Availability` is implemented. Its current closed reason is `ENGINE_NOT_ENABLED`. A healthy empty book is represented by empty arrays after the market opens; such a response is never synthesized from external market data. A public trade does not contain private account or order IDs.
+
+Migration 30 creates a private SQLite command queue and a per-symbol outbox. Accepted commands replay by account and idempotency key. A changed command conflicts. A worker may commit its synchronous database writes, command result and events in a single transaction. Failed processing leaves the command pending with no committed events. Event reads are at least once and consumers deduplicate by symbol and sequence. Neither the worker nor the queue is exposed via HTTP. Ledger settlement and publishing to the WebSocket gateway remain separate integration tasks.
