@@ -22,6 +22,10 @@
 ### `GET /ready`
 `200 { status: "ready", database: "ok", markets, serverTime }`, если база отвечает и поток стакана `live` по каждой паре; иначе `503 MARKET_DATA_UNAVAILABLE` с `details.markets`, а при недоступной базе — `503 INTERNAL_ERROR` с `details.database: "down"`.
 
+### `GET /v1/exchange/availability`
+
+Публичный статус собственных возможностей VeltriX. В `data` возвращаются `version: 1` и `capabilities` с ключами `spot`, `futures`, `funding`, `deposits`, `withdrawals`, `transfers`. Сейчас каждая возможность имеет `state: "CLOSED"` и код причины отключения. Формат закреплён в [JSON Schema](../../docs/exchange/independent-v1.schemas.json).
+
 ### `GET /v1/config`
 Публичная конфигурация (`PublicConfig`): `dataMode` (`live` | `simulated` — приложение обязано показать плашку «симуляция»), `defaultSymbol`, `pairs` (id монеты CoinGecko `coinId` или `null` — связывайте страницу монеты с парой только по нему, не по тикеру; шаг цены, шаг и минимум количества, источник правил `exchange` | `config`), спред, параметры демо-торговли, доступность функций (`features.aiAssistant`, `aiSupport`, `supportTickets`, `supportEmail`), префикс шлюза `marketDataPath: "/v1/cg"`.
 
