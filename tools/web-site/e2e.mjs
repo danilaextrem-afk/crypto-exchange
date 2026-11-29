@@ -177,6 +177,19 @@ await step('desktop layout: sidebar with every section (market, AI, account) and
   await shot('02-dashboard-desktop');
 });
 
+await step('home remembers the market movers preference after reload', async () => {
+  const preference = page.getByRole('button', { name: 'Лидеры роста и падения', exact: true });
+  const leaders = page.getByText('Лидеры роста', { exact: true });
+  await leaders.waitFor();
+  await preference.click();
+  await leaders.waitFor({ state: 'hidden' });
+  await page.reload();
+  await preference.waitFor();
+  if (await leaders.count()) throw new Error('Hidden movers returned after reload');
+  await preference.click();
+  await leaders.waitFor();
+});
+
 await step('VeltriX spot, futures and asset screens keep native operations separate from practice', async () => {
   const requests = [];
   const record = (request) => {
