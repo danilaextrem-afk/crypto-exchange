@@ -39,7 +39,7 @@ const NO_EXTRA: ExtraState = { key: '', coins: [], error: null, loading: false }
  * Только если какой-то избранной монеты в нём нет (например, она вышла из топ-100), ВСЕ недостающие
  * загружаются ОДНИМ дополнительным запросом (fetchCoinsByIds), а не по запросу на монету.
  */
-export function useFavoriteCoins(): UseFavoriteCoinsResult {
+export function useFavoriteCoins(enabled = true): UseFavoriteCoinsResult {
   const { favoriteIds, isLoaded } = useFavorites();
   const market = useMarketData();
   const [extra, setExtra] = useState<ExtraState>(NO_EXTRA);
@@ -49,8 +49,8 @@ export function useFavoriteCoins(): UseFavoriteCoinsResult {
 
   // Пока список рынка не загружен, недостающих монет не считаем: сначала нужно знать, что в нём есть.
   const missingKey = useMemo(
-    () => (market.status === 'ready' ? findMissingIds(favoriteIds, marketById).join(',') : ''),
-    [market.status, favoriteIds, marketById],
+    () => (enabled && market.status === 'ready' ? findMissingIds(favoriteIds, marketById).join(',') : ''),
+    [enabled, market.status, favoriteIds, marketById],
   );
 
   useEffect(() => {

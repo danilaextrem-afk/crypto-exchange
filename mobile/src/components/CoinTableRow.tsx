@@ -1,7 +1,8 @@
+import type { ReactNode } from 'react';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { colors, numeric, radius, spacing, typography } from '../theme';
+import { colors, numeric, radius, sizes, spacing, typography } from '../theme';
 import { useLayout } from '../ui/layout';
 import type { Coin } from '../types/market';
 import { formatCompactUsd, formatPercent, formatPrice } from '../utils/format';
@@ -14,7 +15,7 @@ import { CoinIcon } from './CoinIcon';
  */
 const COLS = { rank: 40, coin: 2.2, price: 1.2, ch: 0.9, range: 1.4, volume: 1.1, cap: 1.2, go: 28 } as const;
 
-export function CoinTableHeader() {
+export function CoinTableHeader({ hasAction = false }: { hasAction?: boolean }) {
   const wideTable = useLayout().width >= 1180;
   const h = (label: string, flex: number, align: 'left' | 'right' = 'right') => (
     <Text style={[typography.micro, styles.head, { flex, textAlign: align }]} numberOfLines={1}>
@@ -32,6 +33,7 @@ export function CoinTableHeader() {
       {h('Объём 24ч', COLS.volume)}
       {h('Капитализация', COLS.cap)}
       <View style={{ width: COLS.go }} />
+      {hasAction ? <View style={{ width: sizes.touchTarget }} /> : null}
     </View>
   );
 }
@@ -68,7 +70,7 @@ function Range({ coin }: { coin: Coin }) {
   );
 }
 
-export function CoinTableRow({ coin, onPress }: { coin: Coin; onPress?: (coin: Coin) => void }) {
+export function CoinTableRow({ coin, onPress, action }: { coin: Coin; onPress?: (coin: Coin) => void; action?: ReactNode }) {
   // Below 1180 px the 24h range column gives way, so no header is cut.
   const wideTable = useLayout().width >= 1180;
   const label = `${coin.name}, цена ${formatPrice(coin.priceUsd)}, за сутки ${formatPercent(coin.change24hPercent)}`;
@@ -99,16 +101,21 @@ export function CoinTableRow({ coin, onPress }: { coin: Coin; onPress?: (coin: C
       <View style={{ width: COLS.go, alignItems: 'flex-end' }}>{onPress ? <MaterialIcons name="chevron-right" size={18} color={colors.textTertiary} /> : null}</View>
     </>
   );
-  if (onPress === undefined) return <View style={styles.row} accessibilityLabel={label}>{body}</View>;
-  return (
-    <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={() => onPress(coin)} style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [styles.row, (pressed || hovered) && styles.rowHover]}>
+  const rowStyle = action ? styles.rowWithAction : styles.row;
+  const content = onPress === undefined ? (
+    <View style={rowStyle} accessibilityLabel={label}>{body}</View>
+  ) : (
+    <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={() => onPress(coin)} style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [rowStyle, (pressed || hovered) && styles.rowHover]}>
       {body}
     </Pressable>
   );
+  return action ? <View style={styles.actionRow}>{content}{action}</View> : content;
 }
 
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, minHeight: 56, paddingHorizontal: spacing.md, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.hairline },
+  rowWithAction: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: spacing.md, minHeight: 56 },
+  actionRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingHorizontal: spacing.md, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.hairline },
   rowHover: { backgroundColor: colors.surfaceElevated },
   headRow: { minHeight: 36, borderBottomColor: colors.hairlineStrong },
   head: { color: colors.textTertiary },
