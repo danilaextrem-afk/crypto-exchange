@@ -37,7 +37,7 @@ appId: com.veltrix.app
 - takeScreenshot: shots/02-home
 
 # Market
-- tapOn: "Рынок"
+- tapOn: "Рынки"
 - extendedWaitUntil:
     visible: "Bitcoin"
     timeout: 30000
@@ -149,13 +149,15 @@ appId: com.veltrix.app
     timeout: 20000
 
 # Portfolio
-- tapOn: "Портфель"
+- tapOn: "Сервисы.*"
+- tapOn: "Портфель DEMO"
 - extendedWaitUntil:
     visible: "Стоимость демо-счёта.*"
     timeout: 20000
 - takeScreenshot: shots/09-portfolio
 
 # Profile, history
+- tapOn: "Сервисы.*"
 - tapOn: "Профиль"
 - extendedWaitUntil:
     visible: "История операций"
