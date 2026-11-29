@@ -14,9 +14,9 @@ test('spot ledger reserves exact amounts and replays normalized postings once', 
   const ledger = new SpotLedger(db);
   ledger.issueSandbox('seed', 'alice', 'USDT', '2.0');
   ledger.issueSandbox('seed', 'alice', 'USDT', '2');
-  ledger.transfer('reserve', [reservation]);
-  ledger.transfer('reserve', [reservation]);
-  assert.throws(() => ledger.transfer('reserve', [{ ...reservation, amount: '1' }]), /reference conflict/);
+  ledger.postBatch('reserve', [reservation]);
+  ledger.postBatch('reserve', [reservation]);
+  assert.throws(() => ledger.postBatch('reserve', [{ ...reservation, amount: '1' }]), /reference conflict/);
   assert.equal(ledger.balance(available, 'USDT'), '1.899999999999999999999999');
   assert.equal(ledger.balance(locked, 'USDT'), reservation.amount);
   assert.deepEqual(ledger.reconcile(), []);
@@ -34,14 +34,14 @@ test('spot queue, balance projections, journal and outbox commit together', (t) 
   ledger.issueSandbox('seed', 'alice', 'USDT', '1');
   queue.enqueue('alice', 'one', command);
   assert.throws(() => queue.processNext(command.symbol, (_, __, sequence) => {
-    ledger.transfer(`command:${sequence}`, [reservation, { ...reservation, amount: '1' }]);
+    ledger.postBatch(`command:${sequence}`, [reservation, { ...reservation, amount: '1' }]);
     return { result: 'reserved', events: ['reserved'] };
   }), SpotInsufficientFunds);
   assert.equal(ledger.balance(locked, 'USDT'), '0');
   assert.deepEqual(queue.readEvents(command.symbol, '0'), []);
   assert.equal(queue.enqueue('alice', 'one', command).state, 'PENDING');
   queue.processNext(command.symbol, (_, __, sequence) => {
-    ledger.transfer(`command:${sequence}`, [reservation]);
+    ledger.postBatch(`command:${sequence}`, [reservation]);
     return { result: 'reserved', events: ['reserved'] };
   });
   assert.equal(ledger.balance(locked, 'USDT'), reservation.amount);

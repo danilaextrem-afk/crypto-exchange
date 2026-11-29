@@ -46,7 +46,7 @@ export class SpotLedger {
   }
 
   /** Repeat the same reference and canonical postings to replay a committed batch. */
-  transfer(reference: string, transfers: readonly { asset: string; from: SpotBalance; to: SpotBalance; amount: string }[]): void {
+  postBatch(reference: string, transfers: readonly { asset: string; from: SpotBalance; to: SpotBalance; amount: string }[]): void {
     for (const { from, to } of transfers) {
       if (!isUserBucket(from.bucket) || !isUserBucket(to.bucket)) {
         throw new RangeError('Issuance requires sandbox funding');
