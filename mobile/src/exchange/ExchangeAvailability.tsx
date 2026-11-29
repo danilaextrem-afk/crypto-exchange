@@ -1,18 +1,23 @@
+import { useSyncExternalStore } from 'react';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import { Button } from '../components';
+import { Button, LoadingState } from '../components';
+import { getMarketDataFreshness, subscribeMarketDataFreshness } from '../api/marketData';
+import { useMarketData } from '../providers/MarketsProvider';
+import { formatPercent, formatPrice, formatTime } from '../utils/format';
 import { colors, radius, spacing, typography } from '../theme';
-import { Card, Pill, SectionLabel } from '../ui/kit';
+import { Card, ListRow, Pill, SectionLabel } from '../ui/kit';
 import { readable } from '../ui/layout';
 
 type Icon = keyof typeof MaterialIcons.glyphMap;
 
-export function TradingAvailability({ market, onMarket, onDemo, onFuturesDemo }: {
+export function TradingAvailability({ market, onMarket, onDemo, onFuturesDemo, onOpenCoin }: {
   market: 'spot' | 'futures';
   onMarket: () => void;
   onDemo: () => void;
   onFuturesDemo?: () => void;
+  onOpenCoin: (id: string) => void;
 }) {
   const spot = market === 'spot';
   return (
@@ -30,7 +35,42 @@ export function TradingAvailability({ market, onMarket, onDemo, onFuturesDemo }:
           ? <Button label="Открыть спот DEMO" onPress={onDemo} />
           : <Button label="Открыть фьючерсы DEMO" onPress={onFuturesDemo} />}
       </View>
+      <ReferencePrices onOpenCoin={onOpenCoin} />
     </ScrollView>
+  );
+}
+
+function ReferencePrices({ onOpenCoin }: { onOpenCoin: (id: string) => void }) {
+  const market = useMarketData();
+  const freshness = useSyncExternalStore(subscribeMarketDataFreshness, getMarketDataFreshness);
+  const cached = freshness.stale || market.error !== null;
+  const timestamp = freshness.stale
+    ? freshness.dataTime === null ? null : new Date(freshness.dataTime)
+    : market.updatedAt;
+  const quotes = market.coins.slice(0, 4);
+  return (
+    <Card style={styles.reference}>
+      <SectionLabel>Справочные цены</SectionLabel>
+      <Text style={[typography.caption, styles.muted]}>
+        CoinGecko · USD{cached && quotes.length > 0 ? ' · сохранённые данные' : ''}
+        {timestamp !== null && quotes.length > 0 ? ` · ${formatTime(timestamp)}` : ''}
+      </Text>
+      {market.status === 'loading' ? <LoadingState message="Загружаем обзор рынка…" /> : null}
+      {market.status === 'error' ? (
+        <Button label="Обновить справочные цены" variant="secondary" onPress={market.reload} />
+      ) : null}
+      {market.status === 'ready' && quotes.length === 0 ? (
+        <Text style={[typography.body, styles.muted]}>Котировок пока нет.</Text>
+      ) : null}
+      {quotes.map((coin) => (
+        <ListRow key={coin.id} title={coin.name} subtitle={coin.symbol} onPress={() => onOpenCoin(coin.id)} right={
+          <View style={styles.quote}>
+            <Text style={[typography.bodyStrong, styles.text]}>{formatPrice(coin.priceUsd)}</Text>
+            <Text style={[typography.caption, styles.muted]}>{formatPercent(coin.change24hPercent)} · 24 ч</Text>
+          </View>
+        } />
+      ))}
+    </Card>
   );
 }
 
@@ -83,6 +123,8 @@ const styles = StyleSheet.create({
   icon: { padding: spacing.md, borderRadius: radius.md, backgroundColor: colors.accentSoft },
   text: { color: colors.textPrimary },
   muted: { color: colors.textSecondary },
+  reference: { gap: spacing.sm },
+  quote: { alignItems: 'flex-end', flexShrink: 1 },
   account: { minHeight: 55, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.sm, paddingVertical: spacing.sm },
   accountText: { flex: 1, minWidth: 120, gap: 2 },
 });

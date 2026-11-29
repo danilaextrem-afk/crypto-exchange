@@ -201,6 +201,8 @@ await step('VeltriX spot, futures and asset screens keep native operations separ
   try {
     await page.getByRole('tab', { name: 'Фьючерсы', exact: true }).click();
     await page.getByRole('heading', { name: 'Фьючерсы VeltriX' }).waitFor({ timeout: 15_000 });
+    await page.getByText('Справочные цены', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Bitcoin', exact: true }).waitFor();
     await shot('VeltriX-Futures-Web');
     await page.getByRole('link', { name: 'Активы', exact: true }).click();
     await page.getByRole('heading', { name: 'Активы VeltriX' }).waitFor({ timeout: 15_000 });
@@ -210,6 +212,9 @@ await step('VeltriX spot, futures and asset screens keep native operations separ
   } finally {
     page.off('request', record);
   }
+  await page.getByRole('link', { name: 'Терминал', exact: true }).click();
+  await page.getByRole('button', { name: 'Bitcoin', exact: true }).click();
+  await page.waitForURL('**/coin/bitcoin');
   await page.goto(BASE);
 });
 
