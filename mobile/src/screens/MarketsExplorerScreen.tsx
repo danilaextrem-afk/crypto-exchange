@@ -1,4 +1,4 @@
-import { ReactNode, useMemo, useState } from 'react';
+import { Fragment, ReactNode, useMemo, useState } from 'react';
 import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
 
 import { CoinCard, EmptyState, ErrorState, LoadingState, Screen, ScreenHeader, SearchInput } from '../components';
@@ -21,10 +21,9 @@ import {
   getFilterWarnings,
   parseFilterForm,
 } from '../utils/explorer';
-import { formatTime } from '../utils/format';
+import { formatPercent, formatTime } from '../utils/format';
 import { readable, useLayout } from '../ui/layout';
 import { InkPill, LimeSheet, sheetInk } from '../ui/kit';
-import { formatPercent } from '../utils/format';
 import { CoinTableHeader, CoinTableRow } from '../components/CoinTableRow';
 import { MarketPulse } from './MarketPulse';
 import { TradingPairsFallback } from '../components/TradingPairsFallback';
@@ -32,6 +31,7 @@ import { TradingPairsFallback } from '../components/TradingPairsFallback';
 const ALL_KEY = 'all';
 
 interface MarketsExplorerScreenProps {
+  embedded?: boolean;
   /** Открытие страницы монеты. */
   onCoinPress?: (coin: Coin) => void;
   onOpenTrade?: (symbol: string) => void;
@@ -47,7 +47,8 @@ interface DataSource {
   readonly reload: () => void;
 }
 
-export default function MarketsExplorerScreen({ onCoinPress, onOpenTrade }: MarketsExplorerScreenProps) {
+export default function MarketsExplorerScreen({ embedded, onCoinPress, onOpenTrade }: MarketsExplorerScreenProps) {
+  const Container = embedded ? Fragment : Screen;
   const market = useMarketData();
   const { desktop } = useLayout();
   const categories = useCategories();
@@ -154,7 +155,7 @@ export default function MarketsExplorerScreen({ onCoinPress, onOpenTrade }: Mark
 
   if (onOpenTrade !== undefined && source.status === 'error' && loadedCount === 0) {
     return (
-      <Screen>
+      <Container>
         <FlatList
           data={[]}
           renderItem={() => null}
@@ -162,13 +163,13 @@ export default function MarketsExplorerScreen({ onCoinPress, onOpenTrade }: Mark
           contentContainerStyle={[styles.header, readable]}
           ListHeaderComponent={
             <View style={[styles.header, styles.padded, styles.fallback]}>
-              <ScreenHeader title="Рынок" />
+              {embedded ? null : <ScreenHeader title="Рынок" />}
               <SearchInput value={query} onChangeText={setQuery} placeholder="Поиск торговой пары" />
               <TradingPairsFallback onTrade={onOpenTrade} onRetry={() => { source.reload(); categories.reload(); }} query={query} />
             </View>
           }
         />
-      </Screen>
+      </Container>
     );
   }
 
@@ -275,7 +276,7 @@ export default function MarketsExplorerScreen({ onCoinPress, onOpenTrade }: Mark
               {`Без данных для выбранных условий: ${explored.excludedForMissingData} (не показаны, нулями не заменены).`}
             </Text>
           ) : null}
-          <Text style={[typography.caption, styles.summaryLine, { color: colors.textSecondary }]}>{scopeText}</Text>
+          <Text style={[typography.caption, styles.summaryLine, { color: colors.textSecondary }]}>{embedded ? `${scopeText} ${subtitle}` : scopeText}</Text>
         </View>
       ) : null}
       {desktop && explored.coins.length > 0 ? (
@@ -287,8 +288,8 @@ export default function MarketsExplorerScreen({ onCoinPress, onOpenTrade }: Mark
   );
 
   return (
-    <Screen>
-      <ScreenHeader title="Рынок" subtitle={subtitle} />
+    <Container>
+      {embedded ? null : <ScreenHeader title="Рынок" subtitle={subtitle} />}
       <FlatList
         data={explored.coins}
         keyExtractor={(coin) => coin.id}
@@ -308,7 +309,7 @@ export default function MarketsExplorerScreen({ onCoinPress, onOpenTrade }: Mark
         ListHeaderComponent={header}
         ListEmptyComponent={emptyNode}
       />
-    </Screen>
+    </Container>
   );
 }
 

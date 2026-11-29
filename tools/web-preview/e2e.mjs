@@ -333,8 +333,8 @@ try {
     await button('Пульс рынка: развернуть').click();
     await page.getByText(/Пульс рынка · CoinGecko/i).first().waitFor({ timeout: 20_000 });
     await page.getByText(/Волатильность, сутки/i).first().waitFor({ timeout: 20_000 });
-    await page.getByText(/Bybit, без спреда VeltriX · обновлено/).first().waitFor();
-    await page.getByText(/Пары VeltriX · аналитика/i).first().scrollIntoViewIfNeeded();
+    await page.getByText(/Тестовые данные · обновлено/).first().waitFor();
+    await page.getByText(/Пары DEMO · аналитика/i).first().scrollIntoViewIfNeeded();
     await shot('44-market-pulse');
     await button('Пульс рынка: свернуть').click();
     await page.getByText(/Волатильность, сутки/i).first().waitFor({ state: 'detached', timeout: 10_000 });

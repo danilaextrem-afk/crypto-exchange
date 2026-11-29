@@ -253,6 +253,38 @@ await step('VeltriX spot, futures and asset screens keep native operations separ
   await page.goto(BASE);
 });
 
+await step('market sources and server availability stay separate during a status outage', async () => {
+  const endpoint = '**/v1/exchange/availability';
+  const closed = { state: 'CLOSED', reason: 'ENGINE_NOT_ENABLED' };
+  let statusFails = false;
+  await page.route(endpoint, (route) => statusFails
+    ? route.fulfill({ status: 404, body: 'Unavailable' })
+    : route.fulfill({ json: { ok: true, data: { version: 1, capabilities: { spot: closed, futures: closed } } } }));
+  try {
+    await page.getByRole('link', { name: 'Рынки', exact: true }).click();
+    await page.getByRole('tab', { name: 'Рынки VeltriX' }).click();
+    await page.getByText('Собственные рынки VeltriX', { exact: true }).waitFor();
+    await page.getByText('Закрыто', { exact: true }).first().waitFor();
+    if (await page.getByText('Bitcoin', { exact: true }).filter({ visible: true }).count()) throw new Error('Reference quote leaked into the own-market list');
+    await page.getByRole('button', { name: 'Спот', exact: true }).click();
+    await page.getByRole('heading', { name: 'Спот VeltriX' }).waitFor();
+    await page.getByText('Закрыто', { exact: true }).waitFor();
+    statusFails = true;
+    await page.getByRole('link', { name: 'Активы', exact: true }).click();
+    const retry = page.getByRole('button', { name: 'Повторить проверку статуса' });
+    await retry.waitFor();
+    await page.getByText('Статус недоступен', { exact: true }).first().waitFor();
+    statusFails = false;
+    await retry.click();
+    await page.getByText('Закрыто', { exact: true }).first().waitFor();
+    await retry.waitFor({ state: 'hidden' });
+  } finally {
+    await page.unroute(endpoint);
+    await page.getByRole('link', { name: 'Рынки', exact: true }).click();
+    await page.getByRole('tab', { name: 'Справочные цены' }).click();
+  }
+});
+
 await step('terminal on desktop: chart, order book and order panel side by side', async () => {
   await page.getByRole('link', { name: 'Торговля', exact: true }).click();
   await page.getByRole('button', { name: 'Открыть спот DEMO', exact: true }).click();

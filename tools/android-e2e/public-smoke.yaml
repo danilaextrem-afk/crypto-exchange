@@ -57,6 +57,16 @@ appId: com.veltrix.app.staging
 - assertVisible: "Открыть спот DEMO"
 - takeScreenshot: 06-native-spot
 - tapOn:
+    text: "Рынки"
+    index: 0
+- tapOn: "Рынки VeltriX"
+- extendedWaitUntil:
+    visible: "Собственные рынки VeltriX"
+    timeout: 30000
+- assertVisible: "Опционы"
+- assertNotVisible: "Bitcoin"
+- takeScreenshot: 08-own-markets
+- tapOn:
     text: "Сервисы.*"
     index: 0
 - tapOn: "Глобальный поиск"
