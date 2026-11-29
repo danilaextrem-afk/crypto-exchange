@@ -1,0 +1,163 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { openDatabase } from '../src/db/database.ts';
+import { SpotCommandQueue } from '../src/exchange/spot-command-queue.ts';
+import { SpotLedger } from '../src/exchange/spot-ledger.ts';
+import { SpotSettlement } from '../src/exchange/spot-settlement.ts';
+
+const market = { symbol: 'BTCUSDT', base: 'BTC', quote: 'USDT', tickSize: '0.01', quantityStep: '0.001', minNotional: '1' };
+const sell = { kind: 'place', symbol: market.symbol, side: 'SELL', limitPrice: '10', quantity: '2', tif: 'GTC' } as const;
+const buy = { ...sell, side: 'BUY', limitPrice: '12', quantity: '3' } as const;
+const cancel = (orderId: string) => ({ kind: 'cancel', symbol: market.symbol, orderId } as const);
+
+test('sandbox spot settles at maker price, restores depth on restart and refunds both paths', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'veltrix-settlement-'));
+  const path = join(directory, 'spot.sqlite');
+  let db = openDatabase(path);
+  try {
+    let ledger = new SpotLedger(db);
+    let queue = new SpotCommandQueue(db);
+    let worker = new SpotSettlement(db, market, () => 1000);
+    ledger.issueSandbox('alice:BTC', 'alice', 'BTC', '3');
+    ledger.issueSandbox('bob:USDT', 'bob', 'USDT', '40');
+    const maker = queue.enqueue('alice', 'offer', sell);
+    assert.equal(worker.processNext(), maker.sequence);
+    assert.deepEqual(worker.snapshot(), { symbol: market.symbol, sequence: '1', serverTime: 1000, bids: [],
+      asks: [{ price: '10', quantity: '2' }] });
+    const taker = queue.enqueue('bob', 'bid', buy);
+    db.close();
+    db = openDatabase(path);
+    ledger = new SpotLedger(db);
+    queue = new SpotCommandQueue(db);
+    worker = new SpotSettlement(db, market, () => 1000);
+    assert.equal(worker.processNext(), taker.sequence);
+    assert.deepEqual(queue.enqueue('bob', 'bid', buy).result, { orderId: taker.sequence, filled: '2',
+      resting: '1', cancelled: '0', reason: 'RESTING' });
+    assert.equal(ledger.balance({ accountId: 'alice', bucket: 'AVAILABLE' }, 'USDT'), '20');
+    assert.equal(ledger.balance({ accountId: 'bob', bucket: 'AVAILABLE' }, 'USDT'), '8');
+    assert.equal(ledger.balance({ accountId: 'bob', bucket: 'AVAILABLE' }, 'BTC'), '2');
+    assert.deepEqual(worker.snapshot(), { symbol: market.symbol, sequence: '3', serverTime: 1000, asks: [],
+      bids: [{ price: '12', quantity: '1' }] });
+    assert.deepEqual(queue.readEvents(market.symbol, '1'), [
+      { sequence: '2', payload: { kind: 'trade', id: '1', symbol: market.symbol, price: '10', quantity: '2', takerSide: 'BUY', executedAt: 1000 } },
+      { sequence: '3', payload: { kind: 'book' } },
+    ]);
+    queue.enqueue('alice', 'wrong-owner', cancel(taker.sequence));
+    worker.processNext();
+    assert.deepEqual(queue.enqueue('alice', 'wrong-owner', cancel(taker.sequence)).result, { reason: 'ORDER_NOT_OPEN' });
+    queue.enqueue('bob', 'cancel', cancel(taker.sequence));
+    worker.processNext();
+    assert.equal(ledger.balance({ accountId: 'bob', bucket: 'AVAILABLE' }, 'USDT'), '20');
+    assert.equal(ledger.balance({ accountId: 'bob', bucket: 'LOCKED' }, 'USDT'), '0');
+    assert.deepEqual(worker.snapshot(), { symbol: market.symbol, sequence: '4', serverTime: 1000, asks: [], bids: [] });
+    assert.deepEqual(ledger.reconcile(), []);
+    assert.throws(() => new SpotSettlement(db, { ...market, tickSize: '1' }), /rules differ/);
+  } finally {
+    db.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('sandbox spot rejects malformed or underfunded orders and never publishes a failed fill', (t) => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  const queue = new SpotCommandQueue(db);
+  const ledger = new SpotLedger(db);
+  const worker = new SpotSettlement(db, market, () => 1000);
+  ledger.issueSandbox('alice:BTC', 'alice', 'BTC', '2');
+  queue.enqueue('alice', 'offer', sell);
+  worker.processNext();
+  const submit = (key: string, order: Parameters<SpotCommandQueue['enqueue']>[2]) => {
+    queue.enqueue('bob', key, order);
+    worker.processNext();
+    return queue.enqueue('bob', key, order).result;
+  };
+  assert.deepEqual(submit('invalid', { ...buy, quantity: '1.0001' }), { reason: 'INVALID_ORDER' });
+  assert.deepEqual(submit('underfunded', buy), { reason: 'INSUFFICIENT_FUNDS' });
+  assert.match(JSON.stringify(submit('fok', { ...buy, tif: 'FOK' })), /FOK_UNFILLED/);
+  assert.match(JSON.stringify(submit('post-only', { ...buy, tif: 'POST_ONLY' })), /POST_ONLY_WOULD_TRADE/);
+  assert.deepEqual(queue.readEvents(market.symbol, '1'), []);
+  assert.equal(ledger.balance({ accountId: 'alice', bucket: 'LOCKED' }, 'BTC'), '2');
+  assert.deepEqual(ledger.reconcile(), []);
+});
+
+test('sandbox spot refuses same-account execution and stops before consuming maker liquidity', (t) => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  const queue = new SpotCommandQueue(db);
+  const ledger = new SpotLedger(db);
+  const worker = new SpotSettlement(db, market, () => 1000);
+  ledger.issueSandbox('alice:BTC', 'alice', 'BTC', '2');
+  ledger.issueSandbox('alice:USDT', 'alice', 'USDT', '100');
+  queue.enqueue('alice', 'offer', sell);
+  worker.processNext();
+  queue.enqueue('alice', 'bid', buy);
+  worker.processNext();
+  assert.match(JSON.stringify(queue.enqueue('alice', 'bid', buy).result), /SELF_TRADE_PREVENTED/);
+  assert.equal(ledger.balance({ accountId: 'alice', bucket: 'AVAILABLE' }, 'USDT'), '100');
+  assert.deepEqual(queue.readEvents(market.symbol, '1'), []);
+  assert.equal(worker.snapshot().asks[0]?.quantity, '2');
+});
+
+test('a failure after posting settlement rolls back fills, private trades, ledger and public events', (t) => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  const queue = new SpotCommandQueue(db);
+  const ledger = new SpotLedger(db);
+  let now = 1000;
+  const worker = new SpotSettlement(db, market, () => now);
+  ledger.issueSandbox('alice:BTC', 'alice', 'BTC', '2');
+  ledger.issueSandbox('bob:USDT', 'bob', 'USDT', '36');
+  queue.enqueue('alice', 'offer', sell);
+  worker.processNext();
+  const command = { ...buy, tif: 'IOC' } as const;
+  queue.enqueue('bob', 'bid', command);
+  now = -1;
+  assert.throws(() => worker.processNext(), /Invalid spot clock/);
+  assert.deepEqual(db.all('SELECT id FROM exchange_spot_trades'), []);
+  assert.equal(queue.enqueue('bob', 'bid', command).state, 'PENDING');
+  assert.equal(ledger.balance({ accountId: 'bob', bucket: 'AVAILABLE' }, 'USDT'), '36');
+  assert.equal(ledger.balance({ accountId: 'alice', bucket: 'LOCKED' }, 'BTC'), '2');
+  assert.deepEqual(queue.readEvents(market.symbol, '1'), []);
+  now = 2000;
+  worker.processNext();
+  assert.match(JSON.stringify(queue.enqueue('bob', 'bid', command).result), /IOC_REMAINDER/);
+  assert.equal(ledger.balance({ accountId: 'bob', bucket: 'AVAILABLE' }, 'USDT'), '16');
+  assert.equal(db.get<{ id: number }>('SELECT id FROM exchange_spot_trades')?.id, 1);
+  assert.deepEqual(ledger.reconcile(), []);
+});
+
+test('sandbox settlement conserves both assets over varied exact limit prices and partial executions', (t) => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  const queue = new SpotCommandQueue(db);
+  const ledger = new SpotLedger(db);
+  const worker = new SpotSettlement(db, market, () => 1000);
+  ledger.issueSandbox('alice:BTC', 'alice', 'BTC', '200');
+  ledger.issueSandbox('bob:USDT', 'bob', 'USDT', '20000');
+  let transferredBase = 0;
+  let transferredQuoteCents = 0;
+  for (let example = 1; example <= 80; example += 1) {
+    const quantity = example % 4 + 1;
+    const makerQuantity = example % 3 + 1;
+    const askCents = 100 + example * 7;
+    const ask = (askCents / 100).toFixed(2);
+    queue.enqueue('alice', `sell:${example}`, { ...sell, tif: 'POST_ONLY', limitPrice: ask, quantity: String(makerQuantity) });
+    worker.processNext();
+    queue.enqueue('bob', `buy:${example}`, { ...buy, tif: 'IOC', limitPrice: '10', quantity: String(quantity) });
+    worker.processNext();
+    const maker = queue.enqueue('alice', `sell:${example}`, { ...sell, tif: 'POST_ONLY', limitPrice: ask, quantity: String(makerQuantity) });
+    queue.enqueue('alice', `cancel:${example}`, cancel(maker.sequence));
+    worker.processNext();
+    transferredBase += Math.min(quantity, makerQuantity);
+    transferredQuoteCents += Math.min(quantity, makerQuantity) * askCents;
+  }
+  const totalQuote = (transferredQuoteCents / 100).toFixed(2);
+  assert.equal(Number(ledger.balance({ accountId: 'alice', bucket: 'AVAILABLE' }, 'USDT')).toFixed(2), totalQuote);
+  assert.equal(ledger.balance({ accountId: 'bob', bucket: 'AVAILABLE' }, 'BTC'), String(transferredBase));
+  assert.deepEqual(worker.snapshot().asks, []);
+  assert.deepEqual(ledger.reconcile(), []);
+});

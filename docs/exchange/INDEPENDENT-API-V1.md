@@ -39,3 +39,22 @@ Migration 30 creates a private SQLite command queue and a per-symbol outbox. Acc
 Migration 31 creates separate journal and balance tables. Every journal line stores a debit and a credit of the same exact amount in one asset. A batch reference is idempotent against its ordered, canonical postings. The journal and both balance legs update inside the same SQLite transaction. An insufficient balance aborts the entire batch.
 
 Reservations move funds between AVAILABLE and LOCKED. Sandbox fixture funding posts against its own issuance account. These tables have no binding to DEMO or custody balances. The settlement worker can use the command sequence as a journal reference and post inside the command/outbox transaction. Reconciliation rebuilds all balances from the journal and reports mismatches. Orders, fee policy, reconciliation scheduling and trading activation require further wiring.
+
+### Sandbox settlement worker
+
+Migration 32 records instrument rules, order quantities and committed trades. The internal worker
+processes one queued limit placement or cancellation per call. It validates tick, quantity step and
+minimum notional, reserves the required balance, settles both assets at maker prices, and releases
+the excess reservation on execution or cancellation. Order changes, trade records, ledger postings,
+outbox entries and the returned command outcome share one transaction. A failed transaction leaves
+the command pending. The worker can reopen the same database and read a depth snapshot with the
+current outbox cursor. Trade events use a separate trade ID and exclude private order and account IDs.
+
+The worker must be invoked explicitly. It has no HTTP writes, WebSocket subscription, fee policy,
+funding integration or live liquidity. It scans the resting book for each placement. Availability
+remains CLOSED.
+
+Run the single-writer, on-disk SQLite workload with
+`node --experimental-strip-types --disable-warning=ExperimentalWarning backend/scripts/bench-independent-spot.ts 1000`
+from the repository root. It starts with 1,000 resting orders at one price, settles them one by
+one, and checks the final depth, trade count and ledger. Timings cover enqueue plus processing.
