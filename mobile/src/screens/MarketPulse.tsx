@@ -116,6 +116,9 @@ function PulseBody({ pulse, onCoinPress }: { pulse: ReturnType<typeof marketPuls
         <Column title="ОБЪЁМ · 24 Ч" coins={pulse.volume} onPress={onCoinPress} metric="volume" />
         <Column title="СИЛЬНЕЕ ДВИЖУТСЯ" coins={pulse.movers} onPress={onCoinPress} />
       </Card>
+      <Text style={[typography.caption, styles.muted]}>
+        Сильные движения ранжируются по модулю изменения цены за 24 часа. Стейблкоины исключены из списков движения. Объём сравнивается в USD.
+      </Text>
       <SectionLabel>Пары DEMO · аналитика</SectionLabel>
       {data === null ? (
         <Text style={[typography.caption, styles.muted]}>{intel.loading ? 'Считаем волатильность и аномалии…' : `Аналитика пар недоступна: ${intel.error?.message ?? 'ошибка'}`}</Text>

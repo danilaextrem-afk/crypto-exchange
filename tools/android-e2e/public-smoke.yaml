@@ -66,6 +66,12 @@ appId: com.veltrix.app.staging
 - assertVisible: "Опционы"
 - assertNotVisible: "Bitcoin"
 - takeScreenshot: 08-own-markets
+- tapOn: "Справочные цены"
+- tapOn: "Категория: Избранное"
+- extendedWaitUntil:
+    visible: "В избранном пока пусто"
+    timeout: 30000
+- takeScreenshot: 09-watchlist
 - tapOn:
     text: "Сервисы.*"
     index: 0

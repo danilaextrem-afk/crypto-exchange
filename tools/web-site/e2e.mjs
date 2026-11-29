@@ -342,6 +342,31 @@ await step('portfolio, markets, history from the same account', async () => {
   await shot('07-markets-desktop');
 });
 
+await step('market watchlist: save without opening the coin, filter and restore after reload', async () => {
+  await page.goto(`${BASE}/markets`);
+  const add = page.getByRole('button', { name: 'Добавить в избранное: Bitcoin', exact: true });
+  const remove = page.getByRole('button', { name: 'Убрать из избранного: Bitcoin', exact: true });
+  const watchlist = page.getByRole('button', { name: 'Категория: Избранное', exact: true });
+  const save = page.waitForResponse((res) =>
+    res.url().endsWith('/v1/watchlist') && res.request().method() === 'POST' && res.ok());
+  await add.click();
+  await save;
+  await page.waitForURL('**/markets');
+  await watchlist.click();
+  await remove.waitFor();
+  if (await page.getByRole('button', { name: 'Добавить в избранное: Ethereum', exact: true }).count()) {
+    throw new Error('Untracked asset appears in the watchlist');
+  }
+  await page.reload();
+  await watchlist.click();
+  await remove.waitFor();
+  const unsave = page.waitForResponse((res) =>
+    res.url().endsWith('/v1/watchlist/bitcoin') && res.request().method() === 'DELETE' && res.ok());
+  await remove.click();
+  await unsave;
+  await page.getByText('В избранном пока пусто', { exact: true }).waitFor();
+});
+
 await step('converter and price alerts open on the site', async () => {
   await page.goto(`${BASE}/converter`);
   await text('USD').waitFor({ timeout: 15_000 });

@@ -4,7 +4,7 @@ on:
     branches: [veltrix-final-release, dev1/independent-combined-qa]
     paths: ['.github/workflows/veltrix-apk-preview.yml']
   pull_request:
-    branches: [veltrix-final-release, dev2/release-bootstrap-qa, dev2/independent-exchange-app, dev1/independent-spot-settlement]
+    branches: [veltrix-final-release, dev2/release-bootstrap-qa, dev2/independent-exchange-app, dev1/independent-spot-settlement, dev1/independent-combined-qa]
     paths: ['mobile/**', 'backend/**', 'tools/**', '.github/workflows/veltrix-apk-preview.yml']
   workflow_dispatch:
 permissions:
@@ -151,7 +151,7 @@ jobs:
             adb install VeltriX.apk
             mkdir -p android-smoke
             maestro test tools/android-e2e/public-smoke.yaml -e EMAIL="$SMOKE_EMAIL" -e PASSWORD="$SMOKE_PASSWORD" --format junit --output android-smoke/report.xml --test-output-dir "$GITHUB_WORKSPACE/android-smoke"
-            test "$(find android-smoke -name '*.png' | wc -l)" -ge 8
+            test "$(find android-smoke -name '*.png' | wc -l)" -ge 9
       - name: Remove the temporary smoke-test account
         if: always() && env.SMOKE_PASSWORD != ''
         run: node tools/deploy-check/remove-smoke-account.mjs
