@@ -268,8 +268,8 @@ await step('market sources and server availability stay separate during a status
     await ownMarkets.getByText('Закрыто', { exact: true }).first().waitFor();
     if (await ownMarkets.getByText('Bitcoin', { exact: true }).count()) throw new Error('Reference quote leaked into the own-market list');
     await ownMarkets.getByRole('button', { name: 'Спот', exact: true }).click();
-    await page.getByRole('heading', { name: 'Спот VeltriX' }).waitFor();
-    await page.getByText('Закрыто', { exact: true }).waitFor();
+    const spotHeading = page.getByRole('heading', { name: 'Спот VeltriX', exact: true });
+    await spotHeading.locator('..').getByText('Закрыто', { exact: true }).waitFor();
     statusFails = true;
     await page.getByRole('link', { name: 'Активы', exact: true }).click();
     const retry = page.getByRole('button', { name: 'Повторить проверку статуса' });
