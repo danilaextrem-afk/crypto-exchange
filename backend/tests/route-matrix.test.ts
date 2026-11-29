@@ -113,7 +113,7 @@ describe('route table', () => {
     // Sanity: the unauthenticated routes are exactly this list (a new open route must be added here on purpose).
     const open = routes.filter((r) => !r.auth && !isOps(r)).map(template).sort();
     assert.deepEqual(open, [
-      'GET /health', 'GET /ready', 'GET /v1/auth/passkey', 'GET /v1/cg/{id}', 'GET /v1/config', 'GET /v1/market/candles', 'GET /v1/market/intelligence', 'GET /v1/market/liquidity',
+      'GET /health', 'GET /ready', 'GET /v1/auth/passkey', 'GET /v1/cg/{id}', 'GET /v1/config', 'GET /v1/exchange/availability', 'GET /v1/exchange/markets', 'GET /v1/market/candles', 'GET /v1/market/intelligence', 'GET /v1/market/liquidity',
       'GET /v1/market/orderbook', 'GET /v1/market/quote', 'GET /v1/market/quotes', 'GET /v1/market/status', 'GET /v1/market/ticker', 'GET /v1/market/trades',
       'GET /v1/support/articles', 'GET /v1/support/articles/{id}', 'POST /v1/auth/login', 'POST /v1/auth/mfa', 'POST /v1/auth/passkey', 'POST /v1/auth/passkey/mfa', 'POST /v1/auth/passkey/mfa/options',
       'POST /v1/auth/passkey/options', 'POST /v1/auth/register', 'POST /v1/compliance/webhooks/kyc',
