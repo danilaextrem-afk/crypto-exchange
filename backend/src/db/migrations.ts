@@ -1050,4 +1050,30 @@ CREATE INDEX live_orders_link_state ON live_orders(link_id, state);
 ALTER TABLE support_tickets ADD COLUMN staff_reply TEXT;
 `,
   },
+  {
+    version: 30,
+    name: 'independent spot command queue and outbox',
+    sql: `
+CREATE TABLE exchange_spot_commands (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_id TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL,
+  symbol TEXT NOT NULL,
+  payload TEXT NOT NULL CHECK(json_valid(payload)),
+  result TEXT CHECK(result IS NULL OR json_valid(result)),
+  UNIQUE(account_id, idempotency_key)
+) STRICT;
+
+CREATE INDEX exchange_spot_commands_pending
+  ON exchange_spot_commands(symbol, seq) WHERE result IS NULL;
+
+CREATE TABLE exchange_spot_outbox (
+  symbol TEXT NOT NULL,
+  seq INTEGER NOT NULL CHECK(seq > 0),
+  command_seq INTEGER NOT NULL REFERENCES exchange_spot_commands(seq),
+  payload TEXT NOT NULL CHECK(json_valid(payload)),
+  PRIMARY KEY(symbol, seq)
+) STRICT;
+`,
+  },
 ];

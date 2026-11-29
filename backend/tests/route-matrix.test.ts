@@ -107,13 +107,23 @@ describe('route table', () => {
     t.diagnostic(`not driven end to end by the matrix (see EXERCISED_ELSEWHERE): ${Object.keys(EXERCISED_ELSEWHERE).join('; ')}`);
   });
 
+  it('reports only closed independent capabilities and mounts no independent order writes', async () => {
+    const availability = await http(stack, '/v1/exchange/availability');
+    const closed = { state: 'CLOSED', reason: 'ENGINE_NOT_ENABLED' };
+    assert.equal(availability.status, 200);
+    assert.deepEqual(availability.body.data, { version: 1, capabilities: {
+      spot: closed, futures: closed, funding: closed, deposits: closed, withdrawals: closed, transfers: closed,
+    } });
+    assert.deepEqual(routes.map(template).filter((name) => name.includes('/v1/exchange/')), ['GET /v1/exchange/availability']);
+  });
+
   it('every route is classified: public, session, staff, ops-token or webhook; nothing is left over', () => {
     const left = routes.filter((r) => !(isOps(r) || isWebhook(r) || isStaff(r) || (r.auth && !isStaff(r)) || (!r.auth && !isOps(r) && !isWebhook(r)))).map(template);
     assert.deepEqual(left, []);
     // Sanity: the unauthenticated routes are exactly this list (a new open route must be added here on purpose).
     const open = routes.filter((r) => !r.auth && !isOps(r)).map(template).sort();
     assert.deepEqual(open, [
-      'GET /health', 'GET /ready', 'GET /v1/auth/passkey', 'GET /v1/cg/{id}', 'GET /v1/config', 'GET /v1/market/candles', 'GET /v1/market/intelligence', 'GET /v1/market/liquidity',
+      'GET /health', 'GET /ready', 'GET /v1/auth/passkey', 'GET /v1/cg/{id}', 'GET /v1/config', 'GET /v1/exchange/availability', 'GET /v1/market/candles', 'GET /v1/market/intelligence', 'GET /v1/market/liquidity',
       'GET /v1/market/orderbook', 'GET /v1/market/quote', 'GET /v1/market/quotes', 'GET /v1/market/status', 'GET /v1/market/ticker', 'GET /v1/market/trades',
       'GET /v1/support/articles', 'GET /v1/support/articles/{id}', 'POST /v1/auth/login', 'POST /v1/auth/mfa', 'POST /v1/auth/passkey', 'POST /v1/auth/passkey/mfa', 'POST /v1/auth/passkey/mfa/options',
       'POST /v1/auth/passkey/options', 'POST /v1/auth/register', 'POST /v1/compliance/webhooks/kyc',
