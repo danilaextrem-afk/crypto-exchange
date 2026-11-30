@@ -15,6 +15,35 @@ export class SpotCommandConflict extends Error {
   }
 }
 
+function validIdentity(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 128 &&
+    value.trim() === value && !/[\u0000-\u001f\u007f]/.test(value);
+}
+
+function validateIntake(accountId: string, key: string, command: SpotCommand): void {
+  if (!validIdentity(accountId) || accountId.startsWith('@') || !validIdentity(key) ||
+      command === null || typeof command !== 'object' ||
+      typeof command.symbol !== 'string' || !/^[A-Z0-9]{2,24}$/.test(command.symbol)) {
+    throw new RangeError('Invalid spot command envelope');
+  }
+  // Reject malformed wire shapes before persistence. Business rules (ticks, funds,
+  // prices and order ownership) remain the responsibility of the settlement worker.
+  if (command.kind === 'place') {
+    if ((command.side !== 'BUY' && command.side !== 'SELL') ||
+        !['GTC', 'IOC', 'FOK', 'POST_ONLY'].includes(command.tif) ||
+        typeof command.limitPrice !== 'string' || command.limitPrice.length > 48 ||
+        typeof command.quantity !== 'string' || command.quantity.length > 48) {
+      throw new RangeError('Invalid spot place envelope');
+    }
+  } else if (command.kind === 'cancel') {
+    if (typeof command.orderId !== 'string' || command.orderId.length > 19) {
+      throw new RangeError('Invalid spot cancel envelope');
+    }
+  } else {
+    throw new RangeError('Invalid spot command kind');
+  }
+}
+
 export class SpotCommandQueue {
   private readonly db: Database;
 
@@ -24,6 +53,7 @@ export class SpotCommandQueue {
 
   /** Called after validation by a future authenticated intake service. */
   enqueue(accountId: string, key: string, command: SpotCommand): { sequence: string; state: 'PENDING' | 'PROCESSED'; result: Json; replayed: boolean } {
+    validateIntake(accountId, key, command);
     // Project known fields in a fixed order so semantically identical requests replay.
     const payload = JSON.stringify(command.kind === 'place'
       ? { kind: command.kind, symbol: command.symbol, side: command.side, limitPrice: command.limitPrice, quantity: command.quantity, tif: command.tif }
