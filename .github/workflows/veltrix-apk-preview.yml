@@ -4,7 +4,7 @@ on:
     branches: [veltrix-final-release, dev1/independent-combined-qa]
     paths: ['.github/workflows/veltrix-apk-preview.yml']
   pull_request:
-    branches: [veltrix-final-release, dev2/release-bootstrap-qa, dev2/independent-exchange-app, dev1/independent-spot-settlement, dev1/independent-combined-qa]
+    branches: [veltrix-final-release, dev2/release-bootstrap-qa, dev2/independent-exchange-app, dev1/independent-spot-settlement, dev1/independent-combined-qa, dev2/market-watchlist]
     paths: ['mobile/**', 'backend/**', 'tools/**', '.github/workflows/veltrix-apk-preview.yml']
   workflow_dispatch:
 permissions:
@@ -44,6 +44,41 @@ jobs:
         run: |
           npm audit --prefix backend --omit=dev || true
           npm audit --prefix mobile --omit=dev || true
+
+  web:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            mobile/package-lock.json
+      - name: Install app and browser test dependencies
+        run: |
+          npm ci --prefix backend
+          npm ci --prefix mobile
+          npm install --prefix tools/web-preview --no-save --no-audit --no-fund playwright@1.63.0 esbuild@0.28.2 react@19.1.0 react-dom@19.1.0
+          npx --prefix tools/web-preview playwright install --with-deps chromium
+      - name: Test the Web and PWA build against the combined backend
+        run: node tools/web-site/e2e.mjs
+      - name: Test the mobile application in the browser
+        run: |
+          node tools/web-preview/build.mjs
+          node tools/web-preview/e2e.mjs
+      - name: Package the tested Web and PWA build
+        working-directory: tools/web-site/dist
+        run: zip -qr ../../../VeltriX-web-preview.zip .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VeltriX-preview-web-pwa
+          path: VeltriX-web-preview.zip
+          if-no-files-found: error
+          retention-days: 14
 
   android:
     needs: verify
