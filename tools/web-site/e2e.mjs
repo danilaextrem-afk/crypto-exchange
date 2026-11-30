@@ -253,34 +253,55 @@ await step('VeltriX spot, futures and asset screens keep native operations separ
   await page.goto(BASE);
 });
 
-await step('market sources and server availability stay separate during a status outage', async () => {
-  const endpoint = '**/v1/exchange/availability';
-  const closed = { state: 'CLOSED', reason: 'ENGINE_NOT_ENABLED' };
-  let statusFails = false;
-  await page.route(endpoint, (route) => statusFails
-    ? route.fulfill({ status: 404, body: 'Unavailable' })
-    : route.fulfill({ json: { ok: true, data: { version: 1, capabilities: { spot: closed, futures: closed } } } }));
+await step('combined backend: native market availability, outage and recovery without demo fallback', async () => {
+  const endpoint = `${BASE}/v1/exchange/availability`;
+  const readAvailability = () => page.waitForResponse((response) =>
+    response.url() === endpoint && response.request().method() === 'GET' && response.ok());
+  const watchedRequests = [];
+  const collect = (request) => {
+    const path = new URL(request.url()).pathname;
+    if (/^\/v1\/(?:market|demo|live|exchange|portfolio)\b/.test(path) && request.url() !== endpoint) {
+      watchedRequests.push(`${request.method()} ${path}`);
+    }
+  };
   try {
     await page.getByRole('link', { name: 'Рынки', exact: true }).click();
+    const lookup = readAvailability();
     await page.getByRole('tab', { name: 'Рынки VeltriX' }).click();
+    const { ok, data } = await (await lookup).json();
+    if (ok !== true || data?.version !== 1 || data.capabilities?.spot?.state !== 'CLOSED') {
+      throw new Error('Expected the combined backend to report a closed Spot market through availability v1');
+    }
     const ownMarkets = page.getByTestId('own-markets');
-    await ownMarkets.getByText('Собственные рынки VeltriX', { exact: true }).waitFor();
-    await ownMarkets.getByText('Закрыто', { exact: true }).first().waitFor();
+    await ownMarkets.getByRole('button', { name: 'Спот', exact: true }).getByText('Закрыто', { exact: true }).waitFor();
     if (await ownMarkets.getByText('Bitcoin', { exact: true }).count()) throw new Error('Reference quote leaked into the own-market list');
+
+    page.on('request', collect);
     await ownMarkets.getByRole('button', { name: 'Спот', exact: true }).click();
     const spotHeading = page.getByRole('heading', { name: 'Спот VeltriX', exact: true });
     await spotHeading.locator('..').getByText('Закрыто', { exact: true }).waitFor();
-    statusFails = true;
+    await page.route(endpoint, (route) => route.fulfill({ status: 503, body: 'Unavailable' }));
+    simulatingOutage = true;
     await page.getByRole('link', { name: 'Активы', exact: true }).click();
     const retry = page.getByRole('button', { name: 'Повторить проверку статуса' });
     await retry.waitFor();
-    await page.getByText('Статус недоступен', { exact: true }).first().waitFor();
-    statusFails = false;
-    await retry.click();
-    await page.getByText('Закрыто', { exact: true }).first().waitFor();
-    await retry.waitFor({ state: 'hidden' });
-  } finally {
+    const funding = page.getByText('Основной счёт', { exact: true }).locator('..');
+    await funding.getByText('Статус недоступен', { exact: true }).waitFor();
     await page.unroute(endpoint);
+    simulatingOutage = false;
+    const recovery = readAvailability();
+    await retry.click();
+    await recovery;
+    await funding.getByText('Закрыто', { exact: true }).waitFor();
+    await retry.waitFor({ state: 'hidden' });
+    if (watchedRequests.length > 0) {
+      throw new Error(`Native availability triggered a fallback or extra exchange request: ${watchedRequests.join(', ')}`);
+    }
+    await shot('VeltriX-Own-Exchange-Recovered');
+  } finally {
+    page.off('request', collect);
+    await page.unroute(endpoint);
+    simulatingOutage = false;
     await page.getByRole('link', { name: 'Рынки', exact: true }).click();
     await page.getByRole('tab', { name: 'Справочные цены' }).click();
   }
