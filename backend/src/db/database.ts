@@ -33,7 +33,9 @@ export class Database {
     this.db.exec('PRAGMA secure_delete = ON');
     if (path !== ':memory:') {
       this.db.exec('PRAGMA journal_mode = WAL');
-      this.db.exec('PRAGMA synchronous = NORMAL');
+      // Financial commits must survive power loss as far as the storage stack honors fsync.
+      // WAL NORMAL preserves consistency but may lose acknowledged commits after power loss.
+      this.db.exec('PRAGMA synchronous = FULL');
     }
   }
 
