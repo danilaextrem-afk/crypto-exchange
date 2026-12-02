@@ -4,11 +4,17 @@ import type { Database } from '../db/database.ts';
 import { intervalMs } from '../market-data/candles.ts';
 
 export function readSpotTrades(db: Database, symbol: string, before: string | null, limit: number) {
-  const rows = before === null
-    ? db.all<IndependentSpotTrade>(`SELECT CAST(seq AS TEXT) AS sequence, symbol, id, price, quantity, takerSide, executedAt
-       FROM exchange_spot_market_events WHERE symbol = ? AND kind = 'trade' ORDER BY seq DESC LIMIT ?`, symbol, limit + 1)
-    : db.all<IndependentSpotTrade>(`SELECT CAST(seq AS TEXT) AS sequence, symbol, id, price, quantity, takerSide, executedAt
-       FROM exchange_spot_market_events WHERE symbol = ? AND kind = 'trade' AND seq < ? ORDER BY seq DESC LIMIT ?`, symbol, before, limit + 1);
+  const newest = before === null ? 9223372036854775807n : BigInt(before) - 1n;
+  const rows = db.all<IndependentSpotTrade>(
+    `SELECT CAST(seq AS TEXT) AS sequence, symbol,
+       payload ->> '$.id' AS id, payload ->> '$.price' AS price,
+       payload ->> '$.quantity' AS quantity, payload ->> '$.takerSide' AS takerSide,
+       payload ->> '$.executedAt' AS executedAt
+     FROM exchange_spot_outbox INDEXED BY exchange_spot_outbox_trades
+     WHERE symbol = ? AND payload ->> '$.kind' = 'trade' AND seq <= ?
+     ORDER BY seq DESC LIMIT ?`,
+    symbol, newest, limit + 1,
+  );
   const items = rows.slice(0, limit);
   return { items, nextCursor: rows.length > limit ? items.at(-1)!.sequence : null };
 }
