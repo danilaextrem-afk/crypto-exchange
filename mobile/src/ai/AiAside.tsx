@@ -8,8 +8,7 @@ import { Button } from '../components';
 import { colors, numeric, spacing, typography } from '../theme';
 import { formatDecimal } from '../trading/format';
 import { feedLabel, useLiveQuote } from '../trading/hooks';
-import { LiveDot, Panel, sheetInk } from '../ui/kit';
-import { useLayout } from '../ui/layout';
+import { LiveDot, Panel } from '../ui/kit';
 import { ConversationList } from './ConversationsSheet';
 import { getMarketFocus, setMarketFocus, subscribeMarketFocus } from './marketFocus';
 import type { Chat } from './useChat';
@@ -103,20 +102,18 @@ const INTERVAL_SHORT: Record<string, string> = { '1m': '1 мин', '5m': '5 ми
 export function FocusBar() {
   const focus = useSyncExternalStore(subscribeMarketFocus, getMarketFocus);
   const { config } = useAuth();
-  const { desktop } = useLayout();
-  const ink = sheetInk(desktop);
   if (focus.symbol === null) return null;
   const pair = config?.pairs.find((p) => p.symbol === focus.symbol);
   const name = pair === undefined ? focus.symbol : `${pair.baseAsset}/${pair.quoteAsset}`;
   return (
     <View style={styles.focus} accessibilityRole="summary">
-      <MaterialIcons name="center-focus-strong" size={18} color={ink.ink} />
-      <Text style={[typography.caption, styles.focusText, { color: ink.ink }]} numberOfLines={1}>
+      <MaterialIcons name="center-focus-strong" size={18} color={colors.textPrimary} />
+      <Text style={[typography.caption, styles.focusText, { color: colors.textPrimary }]} numberOfLines={1}>
         Ассистент видит: {name}
         {focus.interval !== null ? ` · график ${INTERVAL_SHORT[focus.interval] ?? focus.interval}` : ''}
       </Text>
       <Pressable accessibilityRole="button" accessibilityLabel="Не передавать пару и график" onPress={() => setMarketFocus({ symbol: null, interval: null })} hitSlop={10}>
-        <MaterialIcons name="close" size={18} color={ink.muted} />
+        <MaterialIcons name="close" size={18} color={colors.textSecondary} />
       </Pressable>
     </View>
   );

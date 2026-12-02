@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import { Alert, Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { isWebsite } from '../api/config';
-import { colors, radius, spacing, typography } from '../theme';
+import { colors, elevation, radius, spacing, typography } from '../theme';
+import { useReduceMotion } from './motion';
 
 export interface DialogButton {
   readonly text: string;
@@ -38,6 +39,7 @@ export function showAlert(title: string, message?: string, buttons: readonly Dia
 
 /** Mounted once at the root. Renders the website dialog; Esc = the cancel button. */
 export function DialogHost() {
+  const reduceMotion = useReduceMotion();
   const [pending, setPending] = useState<Pending | null>(current);
   useEffect(() => {
     listeners.add(setPending);
@@ -64,7 +66,7 @@ export function DialogHost() {
   }, [pending, cancel]);
   if (pending === null) return null;
   return (
-    <Modal transparent visible animationType="fade" onRequestClose={() => choose(cancel)}>
+    <Modal transparent visible animationType={reduceMotion ? 'none' : 'fade'} onRequestClose={() => choose(cancel)}>
       <View style={styles.backdrop}>
         <View style={styles.box} accessibilityRole="alert" aria-modal role="alertdialog" aria-label={pending.title}>
           <Text style={[typography.heading, styles.title]}>{pending.title}</Text>
@@ -91,8 +93,8 @@ export function DialogHost() {
 }
 
 const styles = StyleSheet.create({
-  backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', alignItems: 'center', justifyContent: 'center', padding: spacing.lg },
-  box: { width: '100%', maxWidth: 420, gap: spacing.md, padding: spacing.xl, borderRadius: radius.xl, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.hairlineStrong },
+  backdrop: { flex: 1, backgroundColor: colors.overlay, alignItems: 'center', justifyContent: 'center', padding: spacing.lg },
+  box: { width: '100%', maxWidth: 420, gap: spacing.md, padding: spacing.xl, borderRadius: radius.xl, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.hairlineStrong, boxShadow: elevation.raised },
   title: { color: colors.textPrimary },
   message: { color: colors.textSecondary },
   buttons: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: spacing.sm, marginTop: spacing.sm },

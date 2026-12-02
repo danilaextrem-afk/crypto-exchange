@@ -1,46 +1,25 @@
-/**
- * VeltriX design system — «Future Finance».
- *
- * The single source of design values. Every module theme (dashboard, portfolio, price alerts,
- * converter) derives from these tokens, so the whole app changes from one place.
- *
- * Principles:
- *  - near-black base and graphite layers; depth comes from 1 px hairlines, not shadows;
- *  - white type with a strict hierarchy; numbers are tabular and the fraction part is dimmed;
- *  - electric lime is reserved for ACTION and LIVE state (primary buttons, active tab, live dot).
- *    It is never used for "price up": growth has its own mint colour, so lime never reads as P&L;
- *  - labels are small, uppercase, widely tracked: the "terminal" voice of the brand.
- */
-
 export const brand = {
   name: 'VeltriX',
   shortName: 'VX',
   tagline: 'Рынок в реальном времени. Торговля — только DEMO.',
 } as const;
 
-/**
- * Brand palette (approved, do not change): Neon Lime #C6FF00, Obsidian Black #080A0A,
- * Graphite #171B1B, Ice White #F4F6F2. The other neutrals are steps between them with the same
- * cool-green tint; market colours stay separate from the brand lime.
- */
+/** VeltriX surfaces, brand and market colors. */
 export const palette = {
-  black: '#040606',
-  ink: '#080A0A', // Obsidian Black
-  graphite900: '#111414',
-  graphite800: '#171B1B', // Graphite
-  graphite700: '#1E2323',
-  graphite650: '#252B2B',
-  graphite600: '#2C3333',
-  graphite500: '#3B4343',
-  graphite400: '#5A6362',
-  graphite300: '#828B89',
-  graphite200: '#ACB3B0',
-  white: '#F4F6F2', // Ice White
+  black: '#000000',
+  ink: '#101114',
+  graphite900: '#101114',
+  graphite800: '#181A1F',
+  graphite700: '#202229',
+  graphite650: '#282B33',
+  graphite600: '#31343D',
+  graphite500: '#414550',
+  graphite400: '#666B77',
+  graphite300: '#969CA8',
+  graphite200: '#BEC3CD',
+  white: '#F5F6F8', // Ice White
   lime: '#C6FF00', // Neon Lime
   limePressed: '#ACDD00',
-  // «Lime Sheet» (v3, mobile): a soft lime plate under black type, as in the owner's reference.
-  limeSheet: '#D2F5A0',
-  limeSheetPressed: '#C2EA8A',
   mint: '#3BE0A1',
   coral: '#FF5F57',
   amber: '#FFB547',
@@ -49,7 +28,7 @@ export const palette = {
 
 export const colors = {
   // Surfaces, darkest first
-  background: palette.ink,
+  background: palette.black,
   backgroundDeep: palette.black,
   surfaceSunken: palette.graphite900,
   surface: palette.graphite800,
@@ -63,7 +42,7 @@ export const colors = {
   textSecondary: palette.graphite200,
   textTertiary: palette.graphite300,
   textDisabled: palette.graphite400,
-  textOnAccent: palette.ink,
+  textOnAccent: palette.black,
 
   // Brand accent: actions and live state only
   accent: palette.lime,
@@ -81,24 +60,23 @@ export const colors = {
   info: palette.sky,
   infoMuted: 'rgba(127, 176, 255, 0.13)',
 
-  overlay: 'rgba(4, 6, 6, 0.76)',
+  overlay: 'rgba(0, 0, 0, 0.68)',
 
-  // Lime sheets (design v3): hero plates in soft lime with near-black type; black sheets below them.
-  sheet: palette.limeSheet,
-  sheetPressed: palette.limeSheetPressed,
-  onSheet: '#0A0D0A',
-  onSheetMuted: 'rgba(10, 13, 10, 0.62)',
-  onSheetLine: 'rgba(10, 13, 10, 0.85)',
+  sheet: palette.lime,
+  sheetPressed: palette.limePressed,
+  onSheet: palette.black,
+  onSheetMuted: '#273000',
+  onSheetLine: 'rgba(0, 0, 0, 0.28)',
   blackSheet: '#000000',
-  sheetBorder: 'rgba(210, 245, 160, 0.30)',
-  sheetSoft: 'rgba(210, 245, 160, 0.12)',
+  sheetBorder: 'rgba(198, 255, 0, 0.18)',
+  sheetSoft: 'rgba(198, 255, 0, 0.08)',
   dangerSheet: 'rgba(255, 95, 87, 0.12)',
   dangerBorder: 'rgba(255, 95, 87, 0.38)',
 
-  // Design system v2 («Obsidian Terminal»): glass, soft hairlines and the lime glow.
-  surfaceGlass: 'rgba(23, 27, 27, 0.78)',
-  hairline: 'rgba(244, 246, 242, 0.07)',
-  hairlineStrong: 'rgba(244, 246, 242, 0.12)',
+  // Translucent chrome and subtle surface boundaries.
+  surfaceGlass: 'rgba(24, 26, 31, 0.88)',
+  hairline: 'rgba(245, 246, 248, 0.07)',
+  hairlineStrong: 'rgba(245, 246, 248, 0.12)',
   accentGlow: 'rgba(198, 255, 0, 0.32)',
   accentSoft: 'rgba(198, 255, 0, 0.06)',
   indicatorA: '#F5C451', // MA 7 — warm amber, never confused with up/down
@@ -111,20 +89,20 @@ export const colors = {
  * falling on graphite, not from colour: panels are a hair lighter at the top.
  */
 export const gradients = {
-  panel: ['#1B2020', '#141818'] as const,
-  panelRaised: ['#232929', '#191D1D'] as const,
-  accent: ['#DAFF4F', '#C6FF00', '#A8E600'] as const,
-  heroGlow: ['rgba(198, 255, 0, 0.20)', 'rgba(198, 255, 0, 0.0)'] as const,
-  mintGlow: ['rgba(59, 224, 161, 0.14)', 'rgba(59, 224, 161, 0.0)'] as const,
-  fadeDown: ['rgba(8, 10, 10, 0)', 'rgba(8, 10, 10, 1)'] as const,
+  panel: ['#1B1D22', '#181A1F'] as const,
+  panelRaised: ['#23252C', '#181A1F'] as const,
+  accent: ['#C6FF00', '#C6FF00', '#C6FF00'] as const,
+  heroGlow: ['rgba(198, 255, 0, 0.06)', 'rgba(198, 255, 0, 0.0)'] as const,
+  mintGlow: ['rgba(59, 224, 161, 0.06)', 'rgba(59, 224, 161, 0.0)'] as const,
+  fadeDown: ['rgba(0, 0, 0, 0)', 'rgba(0, 0, 0, 1)'] as const,
 } as const;
 
 /** Shadows as CSS-style strings (React Native ≥ 0.76 boxShadow; the same string on the web). */
 export const elevation = {
   panel: '0 1px 0 0 rgba(255, 255, 255, 0.035) inset, 0 18px 40px -18px rgba(0, 0, 0, 0.65)',
   raised: '0 1px 0 0 rgba(255, 255, 255, 0.05) inset, 0 24px 60px -24px rgba(0, 0, 0, 0.8)',
-  glow: '0 0 0 1px rgba(198, 255, 0, 0.35), 0 8px 28px -6px rgba(198, 255, 0, 0.45)',
-  glowSoft: '0 0 32px -8px rgba(198, 255, 0, 0.35)',
+  glow: '0 0 0 1px rgba(198, 255, 0, 0.15)',
+  glowSoft: '0 0 0 1px rgba(198, 255, 0, 0.10)',
 } as const;
 
 /** 4 px grid. */
@@ -158,17 +136,17 @@ interface TextVariant {
   readonly textTransform?: 'uppercase';
 }
 
-/** System font. Display sizes are tight and heavy; labels are the uppercase "terminal" voice. */
+/** System font with a compact hierarchy for financial data. */
 export const typography = {
-  hero: { fontSize: 44, lineHeight: 48, fontWeight: '800', letterSpacing: -1.6 },
-  display: { fontSize: 32, lineHeight: 38, fontWeight: '800', letterSpacing: -1 },
-  title: { fontSize: 24, lineHeight: 30, fontWeight: '800', letterSpacing: -0.6 },
+  hero: { fontSize: 46, lineHeight: 52, fontWeight: '600', letterSpacing: -1.8 },
+  display: { fontSize: 32, lineHeight: 38, fontWeight: '600', letterSpacing: -1 },
+  title: { fontSize: 24, lineHeight: 30, fontWeight: '700', letterSpacing: -0.6 },
   heading: { fontSize: 17, lineHeight: 22, fontWeight: '700', letterSpacing: -0.2 },
   body: { fontSize: 15, lineHeight: 22, fontWeight: '400' },
   bodyStrong: { fontSize: 15, lineHeight: 22, fontWeight: '600' },
   caption: { fontSize: 13, lineHeight: 18, fontWeight: '400' },
-  label: { fontSize: 11, lineHeight: 14, fontWeight: '700', letterSpacing: 1.2, textTransform: 'uppercase' },
-  micro: { fontSize: 10, lineHeight: 12, fontWeight: '700', letterSpacing: 0.9, textTransform: 'uppercase' },
+  label: { fontSize: 11, lineHeight: 14, fontWeight: '700', letterSpacing: 0.45 },
+  micro: { fontSize: 10, lineHeight: 12, fontWeight: '700', letterSpacing: 0.45, textTransform: 'uppercase' },
   kpi: { fontSize: 26, lineHeight: 30, fontWeight: '800', letterSpacing: -0.6 },
   tableHead: { fontSize: 11, lineHeight: 14, fontWeight: '600', letterSpacing: 0.4 },
   tableCell: { fontSize: 13, lineHeight: 18, fontWeight: '500' },

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { KeyboardAvoidingView, Modal, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { useReduceMotion } from '../ui/motion';
 
 import { ApiError, describeError, newClientOrderId } from '../api/client';
 import type { DemoAccount, DemoOrder, OrderSide, TradingPairView } from '../api/contracts';
@@ -9,7 +10,7 @@ import { api } from '../api/runtime';
 import { useAuth, useSettings } from '../auth/AuthProvider';
 import { Button, DemoBadge, ErrorState, LoadingState } from '../components';
 import { colors, numeric, radius, spacing, typography } from '../theme';
-import { Amount, Banner, BlackSheet, Card, Chip, Freshness, KeyValue, LimeSheet, Panel, Pill, SectionLabel, Segmented, Tabs, TextField } from '../ui/kit';
+import { Amount, Banner, BlackSheet, Card, Chip, Freshness, KeyValue, FeatureCard, Panel, Pill, SectionLabel, Segmented, Tabs, TextField } from '../ui/kit';
 import { checkPriceInput, checkQuantityInput, estimateNotional, formatAge, formatAsset, formatDateTime, formatDecimal, formatUsdt, limitReserve } from './format';
 import { STATUS_LABEL } from './orderLabels';
 import { MarketStatsRow } from './MarketStatsRow';
@@ -163,7 +164,9 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
   // Phase 11: every order type of the form (market, limit, stop-loss, take-profit, stop-limit, OCO).
   const [orderType, setOrderType] = useState<FormKind>('MARKET');
   const [stopText, setStopText] = useState('');
+  const reduceMotion = useReduceMotion();
   const [fullChart, setFullChart] = useState(false);
+  const [terminalMode, setTerminalMode] = useState<'lite' | 'pro'>('pro');
   // Phase 11: which terminal panels are shown (stored on this device).
   const [panels, setPanels] = useState<TerminalPanels>(DEFAULT_PANELS);
   const [panelsOpen, setPanelsOpen] = useState(false);
@@ -394,9 +397,9 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
     </View>
   );
 
-  // Phone (design v3): the price of the pair on a lime sheet, in big black figures.
+  // Phone quote card keeps the pair, price and market status together.
   const priceSheet = (
-    <LimeSheet style={styles.priceSheet}>
+    <FeatureCard style={styles.priceSheet}>
       <View style={styles.between}>
         <Text style={[typography.title, styles.ink]}>{pair === null ? '—' : `${pair.baseAsset}/${pair.quoteAsset}`}</Text>
         <View style={styles.sheetLive} accessibilityLabel={`Котировка: ${feed.label}`}>
@@ -436,7 +439,7 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
         ) : null}
       </View>
       {!live && quoteState.quote !== null ? <Text style={[typography.caption, styles.ink]}>Цены выше — последние полученные, торговля приостановлена до восстановления данных.</Text> : null}
-    </LimeSheet>
+    </FeatureCard>
   );
 
   // Desktop: one dense bar instead of the quote card — pair, prices, 24h statistics, live state.
@@ -478,11 +481,19 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
     </Panel>
   );
 
-  const chart = symbol !== null ? <CandleChart symbol={symbol} orderLines={orderLines} height={desktop ? 430 : 240} terminal={desktop} onFullscreen={() => setFullChart(true)} /> : null;
+  const viewSelector = (
+    <Segmented
+      options={[{ value: 'lite', label: 'Lite' }, { value: 'pro', label: 'Pro' }]}
+      value={terminalMode}
+      onChange={setTerminalMode}
+      accessibilityLabel="Режим терминала"
+    />
+  );
+  const chart = symbol !== null && terminalMode === 'pro' ? <CandleChart symbol={symbol} orderLines={orderLines} height={desktop ? 430 : 240} terminal={desktop} onFullscreen={() => setFullChart(true)} /> : null;
   // Phase 11: the chart full screen — the same chart (indicators, order lines), as tall as the window allows.
   const fullscreen =
     symbol !== null && fullChart ? (
-      <Modal visible animationType="slide" onRequestClose={() => setFullChart(false)}>
+      <Modal visible animationType={reduceMotion ? 'none' : 'slide'} onRequestClose={() => setFullChart(false)}>
         <View style={styles.fullChart}>
           <Text accessibilityRole="header" style={[typography.heading, styles.text]}>
             {pair?.baseAsset}/{pair?.quoteAsset}
@@ -738,7 +749,7 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
   if (desktop) {
     // Desktop terminal: pair bar on top; chart | order book & trades | order panel; orders under the chart.
     const wide = width >= 1280;
-    const book = symbol !== null && panels.book ? (
+    const book = symbol !== null && panels.book && terminalMode === 'pro' ? (
       <Panel style={wide ? styles.bookCol : styles.bookBelow}>
         <TerminalBook symbol={symbol} rows={wide ? 11 : 8} />
       </Panel>
@@ -757,17 +768,20 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
     return (
       <ScrollView contentContainerStyle={styles.terminal} refreshControl={<RefreshControl tintColor={colors.accent} refreshing={account.refreshing} onRefresh={() => void Promise.all([account.reload(), recent.reload()])} />}>
         {fullscreen}
+        <View style={styles.modeControl}>{viewSelector}</View>
         {pairBar}
         <View style={styles.terminalRow}>
           {panels.formLeft ? formColumn : null}
           <View style={styles.mainCol}>
-            <Panel>{chart}</Panel>
-            {panels.depth && symbol !== null ? (
+            {chart !== null ? <Panel>{chart}</Panel> : symbol !== null ? (
+              <Button compact label="График на весь экран" variant="secondary" onPress={() => setFullChart(true)} />
+            ) : null}
+            {terminalMode === 'pro' && panels.depth && symbol !== null ? (
               <Panel>
                 <DepthPanel symbol={symbol} />
               </Panel>
             ) : null}
-            {panels.sources && symbol !== null ? (
+            {terminalMode === 'pro' && panels.sources && symbol !== null ? (
               <Panel>
                 <PriceSources symbol={symbol} />
               </Panel>
@@ -805,9 +819,7 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
     );
   }
 
-  // ---------------------------------------------------------------- phone (design v3, owner's reference)
-  // Dark chart with round tools → black order sheet (Лимит / По рынку, «Цена», «Количество»,
-  // «Продать» / «Купить») → lime sheet with the pair and its price → the VeltriX numpad.
+  // Phone layout keeps the chart, order form, quote and keypad in their existing order.
   const retry = pending !== null && sendError !== null;
   // The numpad is DOCKED under the scrolling content, like a system keyboard: it is always fully on
   // screen (on Android the earlier in-content numpad slid under the tab bar when the form above it
@@ -942,10 +954,13 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
           <DemoBadge />
         </View>
         {pairPicker}
-        {symbol !== null ? (
+        {viewSelector}
+        {symbol !== null && terminalMode === 'pro' ? (
           <View style={styles.phoneChart}>
             <CandleChart symbol={symbol} orderLines={orderLines} height={260} toolColumn onFullscreen={() => setFullChart(true)} />
           </View>
+        ) : symbol !== null ? (
+          <Button compact label="График на весь экран" variant="secondary" onPress={() => setFullChart(true)} />
         ) : null}
         <View
           style={styles.stack}
@@ -1023,20 +1038,20 @@ const styles = StyleSheet.create({
   pairBar: { gap: spacing.xs },
   // Under the black sheet: it slides 36 px up behind the sheet's rounded bottom (owner's reference).
   priceSheet: { marginTop: -36, paddingTop: spacing.xl + 36, zIndex: 1 },
-  ink: { color: colors.onSheet },
-  inkMuted: { color: colors.onSheetMuted },
-  sheetPrice: { color: colors.onSheet, fontSize: 46, lineHeight: 52, fontWeight: '700', letterSpacing: -1.6 },
-  sheetLive: { flexDirection: 'row', alignItems: 'center', gap: 6, borderWidth: 1.5, borderColor: colors.onSheetLine, borderRadius: radius.pill, paddingHorizontal: spacing.sm, paddingVertical: 3 },
-  sheetDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.onSheet },
+  ink: { color: colors.textPrimary },
+  inkMuted: { color: colors.textSecondary },
+  sheetPrice: { color: colors.textPrimary, fontSize: 46, lineHeight: 52, fontWeight: '700', letterSpacing: -1.6 },
+  sheetLive: { flexDirection: 'row', alignItems: 'center', gap: 6, borderWidth: 1.5, borderColor: colors.hairlineStrong, borderRadius: radius.pill, paddingHorizontal: spacing.sm, paddingVertical: 3 },
+  sheetDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.accent },
   sheetLinks: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.xs },
-  sheetLink: { borderWidth: 1.5, borderColor: colors.onSheetLine, borderRadius: radius.pill, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, minHeight: 36, justifyContent: 'center' },
+  sheetLink: { borderWidth: 1.5, borderColor: colors.hairlineStrong, borderRadius: radius.pill, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, minHeight: 36, justifyContent: 'center' },
   orderSheet: { marginTop: spacing.md, gap: spacing.md, zIndex: 2 },
-  phoneChart: { marginTop: spacing.md, marginHorizontal: -spacing.lg, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, backgroundColor: '#151818' },
+  phoneChart: { marginTop: spacing.md, marginHorizontal: -spacing.lg, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, backgroundColor: colors.surfaceSunken },
   stack: { marginHorizontal: -spacing.sm },
   padDock: { paddingHorizontal: spacing.sm, paddingTop: spacing.xs, paddingBottom: spacing.xs, backgroundColor: colors.background },
   fields: { gap: 0 },
   sideButtons: { flexDirection: 'row', gap: spacing.sm },
-  sideBig: { flex: 1, minHeight: 52, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center', backgroundColor: '#232726' },
+  sideBig: { flex: 1, minHeight: 52, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surfaceElevated },
   sideBigBuy: { borderWidth: 1, borderColor: 'rgba(210, 245, 160, 0.35)' },
   sideBigPressed: { transform: [{ scale: 0.97 }] },
   pairBarRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xl, flexWrap: 'wrap' },
@@ -1066,6 +1081,7 @@ const styles = StyleSheet.create({
   balances: { flexDirection: 'row', gap: spacing.lg, marginBottom: spacing.sm },
   stopKinds: { gap: spacing.xs },
   panelChips: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs },
+  modeControl: { alignSelf: 'flex-end', width: 168, marginBottom: spacing.sm },
   fullChart: { flex: 1, backgroundColor: colors.background, padding: spacing.lg, paddingTop: spacing.xxl, gap: spacing.sm },
   kindChips: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs },
   formError: { color: colors.negative, marginTop: spacing.xs },

@@ -9,7 +9,7 @@ import { Button, DemoBadge, EmptyState, ErrorState, LoadingState } from '../comp
 import { colors, numeric, radius, spacing, typography } from '../theme';
 import { formatDateTime, formatDecimal, formatSigned, formatUsdt } from '../trading/format';
 import { useRemote } from '../trading/hooks';
-import { Banner, BlackSheet, Card, Chip, InkPill, KeyValue, LimeSheet, Pill, SectionLabel, Segmented, Tabs, TextField } from '../ui/kit';
+import { Banner, BlackSheet, Card, Chip, MetricPill, KeyValue, FeatureCard, Pill, SectionLabel, Segmented, Tabs, TextField } from '../ui/kit';
 import { readable, useLayout } from '../ui/layout';
 import { PositionSheet } from './PositionSheet';
 import { type HistoryReason, type HistorySide, filterHistory, isMarketDataError, leverageMaxFor, liquidationDistancePercent, pricesStale, reasonOf, reconcilePositions, roePercent, shareOf, sumDecimal } from './futuresMath';
@@ -231,15 +231,15 @@ const PositionsHero = memo(function PositionsHero({ list }: { list: readonly Fut
   const margin = sumDecimal(list.map((p) => p.margin));
   const roe = pnl === null ? null : roePercent(pnl, margin);
   return (
-    <LimeSheet>
+    <FeatureCard>
       <Text style={[typography.bodyStrong, styles.ink]}>Результат по открытым позициям · USDT</Text>
       <Text testID="futures-hero-pnl" style={[styles.hero, numeric]} numberOfLines={1} adjustsFontSizeToFit>{pnl === null ? '—' : formatSigned(pnl, 2)}</Text>
       <View style={styles.row}>
-        {roe !== null ? <InkPill label={`ROE ${formatSigned(roe, 2)} %`} /> : <InkPill label="Нет живой цены" />}
-        <InkPill label={`Позиций: ${list.length}`} />
-        <InkPill label={`В марже ${formatUsdt(margin, 2)}`} />
+        {roe !== null ? <MetricPill label={`ROE ${formatSigned(roe, 2)} %`} /> : <MetricPill label="Нет живой цены" />}
+        <MetricPill label={`Позиций: ${list.length}`} />
+        <MetricPill label={`В марже ${formatUsdt(margin, 2)}`} />
       </View>
-    </LimeSheet>
+    </FeatureCard>
   );
 });
 
@@ -482,9 +482,9 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   sticky: { paddingHorizontal: spacing.lg, paddingVertical: spacing.sm, borderBottomWidth: 1, borderBottomColor: colors.border, backgroundColor: colors.surface },
   pnlRight: { alignItems: 'flex-end' },
-  ink: { color: colors.onSheet },
-  hero: { color: colors.onSheet, fontSize: 46, lineHeight: 52, fontWeight: '700', letterSpacing: -1.6 },
-  openBtn: { minHeight: 52, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center', backgroundColor: '#232726', borderWidth: 1 },
+  ink: { color: colors.textPrimary },
+  hero: { color: colors.textPrimary, fontSize: 46, lineHeight: 52, fontWeight: '700', letterSpacing: -1.6 },
+  openBtn: { minHeight: 52, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surfaceElevated, borderWidth: 1 },
   openLong: { borderColor: 'rgba(210, 245, 160, 0.45)' },
   openShort: { borderColor: 'rgba(255, 95, 87, 0.45)' },
   pressed: { transform: [{ scale: 0.97 }] },

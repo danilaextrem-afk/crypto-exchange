@@ -97,7 +97,7 @@ export function Numpad({ onKey, onDone, target, value, placeholder }: { onKey: (
 
 const styles = StyleSheet.create({
   wrap: { marginBottom: spacing.md },
-  field: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 56, paddingHorizontal: spacing.lg, borderRadius: radius.lg, backgroundColor: '#232726', borderWidth: 1, borderColor: 'transparent' },
+  field: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 56, paddingHorizontal: spacing.lg, borderRadius: radius.lg, backgroundColor: colors.surfaceElevated, borderWidth: 1, borderColor: 'transparent' },
   fieldOn: { borderColor: 'rgba(210, 245, 160, 0.7)' },
   fieldError: { borderColor: colors.negative },
   label: { color: colors.textSecondary },
@@ -105,7 +105,7 @@ const styles = StyleSheet.create({
   unit: { color: colors.textPrimary },
   error: { color: colors.negative, marginTop: spacing.xs, marginLeft: spacing.sm },
   hint: { color: colors.textTertiary, marginTop: spacing.xs, marginLeft: spacing.sm },
-  pad: { backgroundColor: '#000000', borderRadius: radius.xxl, padding: spacing.lg, gap: spacing.sm, borderWidth: 1, borderColor: colors.hairline },
+  pad: { backgroundColor: colors.background, borderRadius: radius.xxl, padding: spacing.lg, gap: spacing.sm, borderWidth: 1, borderColor: colors.hairline },
   padHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   padTitle: { color: colors.textTertiary },
   padTarget: { flex: 1, minWidth: 0, gap: 2 },
@@ -115,6 +115,6 @@ const styles = StyleSheet.create({
   doneText: { color: colors.onSheet },
   grid: { flexDirection: 'row', flexWrap: 'wrap' },
   key: { width: '33.333%', height: 54, alignItems: 'center', justifyContent: 'center', borderRadius: radius.lg },
-  keyPressed: { backgroundColor: '#1A1E1C' },
+  keyPressed: { backgroundColor: colors.surface },
   keyText: { color: colors.sheet, fontSize: 28, fontWeight: '500', fontVariant: ['tabular-nums'] },
 });

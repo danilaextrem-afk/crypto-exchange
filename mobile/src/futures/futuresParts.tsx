@@ -219,7 +219,7 @@ const styles = StyleSheet.create({
   rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
   pnlRight: { alignItems: 'flex-end' },
   sideRow: { flexDirection: 'row', gap: spacing.sm },
-  sideItem: { flex: 1, minHeight: 52, alignItems: 'center', justifyContent: 'center', borderRadius: radius.pill, borderWidth: 1, borderColor: 'transparent', backgroundColor: '#232726' },
+  sideItem: { flex: 1, minHeight: 52, alignItems: 'center', justifyContent: 'center', borderRadius: radius.pill, borderWidth: 1, borderColor: 'transparent', backgroundColor: colors.surfaceElevated },
   sideLongOn: { borderColor: 'rgba(210, 245, 160, 0.55)', backgroundColor: 'rgba(210, 245, 160, 0.14)' },
   sideShortOn: { borderColor: 'rgba(255, 95, 87, 0.55)', backgroundColor: colors.negativeMuted },
   sliderRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },

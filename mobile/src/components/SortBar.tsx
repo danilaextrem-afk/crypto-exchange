@@ -41,12 +41,12 @@ export function SortBar({ value, onChange }: SortBarProps) {
             style={[
               styles.chip,
               {
-                backgroundColor: active ? colors.sheet : colors.surfaceElevated,
-                borderColor: active ? colors.sheet : colors.hairlineStrong,
+                backgroundColor: active ? colors.surfaceHigh : colors.surfaceElevated,
+                borderColor: active ? colors.accentBorder : colors.hairlineStrong,
               },
             ]}
           >
-            <Text style={[typography.caption, { color: active ? colors.onSheet : colors.textSecondary, fontWeight: active ? '700' : '500' }]}>
+            <Text style={[typography.caption, { color: active ? colors.textPrimary : colors.textSecondary, fontWeight: active ? '700' : '500' }]}>
               {label}
               {arrow}
             </Text>

@@ -105,7 +105,7 @@ declare module 'react-native' {
       onMoveShouldSetPanResponder?: (event: GestureResponderEvent, state: PanResponderGestureState) => boolean;
       onPanResponderGrant?: (event: GestureResponderEvent) => void;
       onPanResponderMove?: (event: GestureResponderEvent, state: PanResponderGestureState) => void;
-      onPanResponderRelease?: () => void;
+      onPanResponderRelease?: (event: GestureResponderEvent, state: PanResponderGestureState) => void;
       onPanResponderTerminate?: () => void;
       [key: string]: unknown;
     }): { panHandlers: Record<string, unknown> };
@@ -121,7 +121,7 @@ declare module 'react-native' {
     }
     const View: Loose;
     function timing(value: Value, config: { toValue: number; duration: number; useNativeDriver: boolean }): CompositeAnimation;
-    function spring(value: Value, config: { toValue: number; damping?: number; stiffness?: number; mass?: number; useNativeDriver: boolean }): CompositeAnimation;
+    function spring(value: Value, config: { toValue: number; damping?: number; stiffness?: number; mass?: number; isInteraction?: boolean; useNativeDriver: boolean }): CompositeAnimation;
     function sequence(animations: CompositeAnimation[]): CompositeAnimation;
     function delay(ms: number): CompositeAnimation;
     function loop(animation: CompositeAnimation): CompositeAnimation;

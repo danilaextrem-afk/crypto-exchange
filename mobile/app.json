@@ -6,7 +6,7 @@
     "scheme": "veltrix",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
-    "backgroundColor": "#080A0A",
+    "backgroundColor": "#000000",
     "newArchEnabled": true,
     "ios": {
       "bundleIdentifier": "com.veltrix.app",
@@ -91,7 +91,7 @@
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "monochromeImage": "./assets/adaptive-icon-monochrome.png",
-        "backgroundColor": "#080A0A"
+        "backgroundColor": "#000000"
       },
       "blockedPermissions": [
         "android.permission.RECORD_AUDIO",
@@ -123,7 +123,7 @@
           "image": "./assets/splash-icon.png",
           "imageWidth": 160,
           "resizeMode": "contain",
-          "backgroundColor": "#080A0A"
+          "backgroundColor": "#000000"
         }
       ],
       [

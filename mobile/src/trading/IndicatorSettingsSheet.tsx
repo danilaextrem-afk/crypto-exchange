@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
+import { useReduceMotion } from '../ui/motion';
+import { SwipeSheet } from '../ui/SwipeSheet';
 import { colors, radius, spacing, typography } from '../theme';
 import { Divider, TextField, ToggleRow } from '../ui/kit';
 import { editParam, PARAM_SPECS } from './chartSettings';
@@ -32,11 +34,12 @@ export function IndicatorSettingsSheet({ visible, onClose, enabled, onToggle, pa
   };
   // A field that is not being edited shows the stored value; an invalid draft stays visible with its error.
   const shown = (key: keyof IndicatorParams) => (errors[key] !== undefined ? (drafts[key] ?? String(params[key])) : String(params[key]));
+  const reduceMotion = useReduceMotion();
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+    <Modal visible={visible} transparent animationType={reduceMotion ? 'none' : 'slide'} onRequestClose={onClose}>
       <View style={styles.backdrop}>
         <Pressable style={styles.flex} onPress={onClose} accessibilityRole="button" accessibilityLabel="Закрыть настройки индикаторов" />
-        <View style={styles.sheet} testID="indicator-settings">
+        <SwipeSheet style={styles.sheet} testID="indicator-settings" onDismiss={onClose}>
           <View style={styles.head}>
             <Text style={[typography.bodyStrong, styles.title]}>Индикаторы</Text>
             <Pressable accessibilityRole="button" accessibilityLabel="Готово" onPress={onClose} hitSlop={10}>
@@ -59,7 +62,7 @@ export function IndicatorSettingsSheet({ visible, onClose, enabled, onToggle, pa
               </View>
             ))}
           </ScrollView>
-        </View>
+        </SwipeSheet>
       </View>
     </Modal>
   );

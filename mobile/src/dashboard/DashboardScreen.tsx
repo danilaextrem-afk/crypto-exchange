@@ -39,7 +39,7 @@ export interface DashboardScreenProps {
   header?: ReactNode;
   /** Rendered on the right of the title row (VeltriX 1.0: notifications bell). */
   titleRight?: ReactNode;
-  /** Phone (design v3): a full-width lime hero instead of the title row and the header; the lists follow on a black sheet. */
+  /** Phone (design v3): an account overview instead of the title row and the header; the lists follow on a black sheet. */
   phoneHero?: ReactNode;
   /** Сколько популярных монет показать (по умолчанию 8). */
   popularCount?: number;
@@ -121,7 +121,7 @@ export default function DashboardScreen({
     { key: 'alerts', label: 'Оповещения', icon: 'notifications-active', onPress: onOpenAlerts },
   ];
 
-  // The round shortcuts live on the lime sheet of the header (design v3), when the header accepts them.
+  // Use the shortcuts provided to the account header when available.
   const hero = !desktop && isValidElement<{ actions?: QuickAction[] }>(header) ? cloneElement(header, { actions }) : header;
 
   const staleNotes: string[] = [];
@@ -436,9 +436,9 @@ export default function DashboardScreen({
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: dashboardColors.background },
-  screenSheet: { backgroundColor: '#000000' },
-  contentSheet: { paddingBottom: dashboardSpacing.xxl, backgroundColor: '#000000' },
-  blackSheet: { maxWidth: undefined, marginTop: -14, backgroundColor: '#000000', borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: H_PADDING, paddingTop: dashboardSpacing.lg },
+  screenSheet: { backgroundColor: dashboardColors.background },
+  contentSheet: { paddingBottom: dashboardSpacing.xxl, backgroundColor: dashboardColors.background },
+  blackSheet: { maxWidth: undefined, backgroundColor: dashboardColors.background, borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: H_PADDING, paddingTop: dashboardSpacing.lg },
   content: { paddingHorizontal: H_PADDING, paddingBottom: dashboardSpacing.xxl, alignItems: 'center' },
   column: { width: '100%', maxWidth: MAX_CONTENT_WIDTH },
   columnDesk: { maxWidth: DESKTOP_MAX_WIDTH },
