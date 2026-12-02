@@ -114,7 +114,15 @@ describe('route table', () => {
     assert.deepEqual(availability.body.data, { version: 1, capabilities: {
       spot: closed, futures: closed, funding: closed, deposits: closed, withdrawals: closed, transfers: closed,
     } });
-    assert.deepEqual(routes.map(template).filter((name) => name.includes('/v1/exchange/')), ['GET /v1/exchange/availability']);
+    assert.deepEqual(routes.map(template).filter((name) => name.includes('/v1/exchange/')), [
+      'GET /v1/exchange/availability', 'GET /v1/exchange/markets', 'GET /v1/exchange/markets/{id}/book',
+    ]);
+    for (const path of ['/v1/exchange/markets', '/v1/exchange/markets/BTCUSDT/book']) {
+      const response = await http(stack, path);
+      assert.equal(response.status, 503);
+      assert.equal(response.body.error.code, 'FEATURE_DISABLED');
+      assert.deepEqual(response.body.error.details, { reason: 'ENGINE_NOT_ENABLED' });
+    }
   });
 
   it('every route is classified: public, session, staff, ops-token or webhook; nothing is left over', () => {
@@ -123,7 +131,7 @@ describe('route table', () => {
     // Sanity: the unauthenticated routes are exactly this list (a new open route must be added here on purpose).
     const open = routes.filter((r) => !r.auth && !isOps(r)).map(template).sort();
     assert.deepEqual(open, [
-      'GET /health', 'GET /ready', 'GET /v1/auth/passkey', 'GET /v1/cg/{id}', 'GET /v1/config', 'GET /v1/exchange/availability', 'GET /v1/market/candles', 'GET /v1/market/intelligence', 'GET /v1/market/liquidity',
+      'GET /health', 'GET /ready', 'GET /v1/auth/passkey', 'GET /v1/cg/{id}', 'GET /v1/config', 'GET /v1/exchange/availability', 'GET /v1/exchange/markets', 'GET /v1/exchange/markets/{id}/book', 'GET /v1/market/candles', 'GET /v1/market/intelligence', 'GET /v1/market/liquidity',
       'GET /v1/market/orderbook', 'GET /v1/market/quote', 'GET /v1/market/quotes', 'GET /v1/market/status', 'GET /v1/market/ticker', 'GET /v1/market/trades',
       'GET /v1/support/articles', 'GET /v1/support/articles/{id}', 'POST /v1/auth/login', 'POST /v1/auth/mfa', 'POST /v1/auth/passkey', 'POST /v1/auth/passkey/mfa', 'POST /v1/auth/passkey/mfa/options',
       'POST /v1/auth/passkey/options', 'POST /v1/auth/register', 'POST /v1/compliance/webhooks/kyc',
@@ -259,7 +267,7 @@ const OWNED_LIVE: Record<string, RegExp> = {
   'POST /v1/live/orders/{id}/cancel': /call\('POST', `\/v1\/live\/orders\/\$\{id\}\/cancel`, bob/,
 };
 const SELF_KEYED = new Set(['DELETE /v1/watchlist/{id}']); // {id} is a coin id; rows are keyed by (session user, coin)
-const PUBLIC_IDS = new Set(['GET /v1/support/articles/{id}', 'GET /v1/cg/{id}']);
+const PUBLIC_IDS = new Set(['GET /v1/support/articles/{id}', 'GET /v1/cg/{id}', 'GET /v1/exchange/markets/{id}/book']);
 
 describe('matrix 3: IDOR / BOLA on every {id} route', () => {
   it('every LIVE {id} route is attacked with a foreign id in tests/live-http.test.ts', () => {

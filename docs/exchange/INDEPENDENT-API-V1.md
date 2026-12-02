@@ -1,13 +1,13 @@
 # Independent VeltriX exchange API — proposed v1
 
-Status: design for coordination with DEV #2 (#13, #18). The public availability route is mounted; the remaining exchange routes below are proposals. No real trading, custody, liquidity, deposit addresses or user balances are available. Existing DEMO and Bybit LIVE endpoints are unchanged.
+Status for DEV #2 (#13, #18): the public availability route is mounted. The market catalog and order book are readable in the local independent sandbox. The remaining exchange routes below are proposals.
 
 ## Namespace and availability
 
 Proposed /v1/exchange/* is exclusively VeltriX-owned execution. Never fall back to /v1/demo/* or /v1/live/* for an own-exchange request. External reference prices must be labelled separately and cannot be reported as own-market bids, asks or executions.
 
 - GET /v1/exchange/availability: public, version 1, per-capability state CLOSED or AVAILABLE and machine-readable reason. Initial spot, futures, funding, deposits, withdrawals and transfers all CLOSED. Unknown/missing capability is CLOSED on the client. No personal information.
-- GET /v1/exchange/markets: enabled own-market instruments only; empty list if none. Each includes symbol, base, quote, tickSize, qtyStep, minQty, minNotional, state. Prices and quantities are plain decimal strings.
+- GET /v1/exchange/markets: `{ ok: true, data: { items: [...] } }` with the sandbox's configured independent instruments. Each includes symbol, base, quote, tickSize, qtyStep, minQty, minNotional, state. Prices and quantities are plain decimal strings. The current minimum quantity equals one lot step.
 - GET /v1/exchange/markets/{symbol}/book: own-market snapshot with sequence (decimal integer string), bids, asks, serverTime; an empty healthy book is distinct from a CLOSED/unavailable market. No externally synthesized depth.
 - GET /v1/exchange/markets/{symbol}/trades and /candles: derived from committed executions only. Empty market must not invent trades or candles.
 - Own WebSocket stream: snapshot then strictly increasing committed per-market sequence; event includes previous sequence. On gap, duplicate ambiguity or reconnect discard local depth and fetch fresh snapshot. Public trade events must omit private account/order identifiers.
@@ -30,7 +30,15 @@ Required before activation: deterministic replay, conservation and concurrent id
 
 ## Client wire contract and persistence
 
-[JSON Schema 2020-12](independent-v1.schemas.json) defines envelope and response payloads for `Availability`, `OrderBook`, `Balances`, `Orders` and `Trades`. Only `Availability` is implemented. Its current closed reason is `ENGINE_NOT_ENABLED`. A healthy empty book is represented by empty arrays after the market opens; such a response is never synthesized from external market data. A public trade does not contain private account or order IDs.
+[JSON Schema 2020-12](independent-v1.schemas.json) defines envelopes and response payloads. `Availability`, `Markets` and `OrderBook` are implemented. The catalog's `state: AVAILABLE` means that market data can be read. Use `availability.capabilities.spot` to decide whether order entry is available. It currently returns `CLOSED` with reason `ENGINE_NOT_ENABLED`, including in sandbox. A public trade does not contain private account or order IDs.
+
+Run `INDEPENDENT_SPOT_SANDBOX=1 PORT=8787 npm run dev:fake --prefix backend` from the repository root. The sandbox origin is `http://127.0.0.1:8787`. The runner creates a fresh in-memory database with the configured `BTCUSDT` instrument and no orders. Its empty-book response is:
+
+```json
+{"ok":true,"data":{"symbol":"BTCUSDT","sequence":"0","bids":[],"asks":[],"serverTime":1795930000000}}
+```
+
+The timestamp is server time in milliseconds. An unknown sandbox symbol returns HTTP 404 with `error.code: UNKNOWN_SYMBOL`. Outside the sandbox both read routes return HTTP 503 with `error.code: FEATURE_DISABLED` and `error.details.reason: ENGINE_NOT_ENABLED`. Book levels and the cursor come from one database transaction over committed sandbox orders and outbox entries.
 
 Migration 30 creates a private SQLite command queue and a per-symbol outbox. Accepted commands replay by account and idempotency key. A changed command conflicts. A worker may commit its synchronous database writes, command result and events in a single transaction. Failed processing leaves the command pending with no committed events. Event reads are at least once and consumers deduplicate by symbol and sequence. Neither the worker nor the queue is exposed via HTTP. Ledger settlement and publishing to the WebSocket gateway remain separate integration tasks.
 

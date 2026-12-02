@@ -40,6 +40,7 @@ await new Promise<void>((resolve) => tickets.listen(0, '127.0.0.1', resolve));
 const ticketsUrl = `http://127.0.0.1:${(tickets.address() as AddressInfo).port}/tickets`;
 
 process.umask(0o077); // the dev database holds accounts and AI conversations too
+const independentSpot = process.env.INDEPENDENT_SPOT_SANDBOX === '1';
 const config = loadConfig({
   DATABASE_PATH: './data/veltrix-dev.db',
   ...process.env,
@@ -56,28 +57,36 @@ const config = loadConfig({
   COINBASE_REST_URL: venuesUrl,
   LIQUIDITY_POLL_MS: process.env.LIQUIDITY_POLL_MS ?? '2000',
   SUPPORT_WEBHOOK_URL: process.env.SUPPORT_WEBHOOK_URL ?? ticketsUrl,
+  ...(independentSpot ? { HOST: '127.0.0.1', DATABASE_PATH: ':memory:', LIVE_TRADING_ENABLED: 'false' } : {}),
 });
 // FAKE_AI=1: chat screens get answers from a local imitation (says so in every answer).
 // FAKE_AI=down: an imitation of a provider that does not answer — the app shows help-center fallbacks.
 // Without it, AI follows AI_PROVIDER as usual (none by default: the app shows "not connected").
 const fakeAiMode = process.env.FAKE_AI === '1' ? 'on' : process.env.FAKE_AI === 'down' ? 'down' : null;
 const fakeAi = fakeAiMode !== null;
-const app = createApp(config, { logger: createLogger({ level: config.logLevel }), ...(fakeAi ? { aiProvider: new FakeAiProvider({ down: fakeAiMode === 'down', delayMs: Number(process.env.FAKE_AI_DELAY_MS ?? 0) || 0 }) } : {}) });
+const app = createApp(config, {
+  logger: createLogger({ level: config.logLevel }),
+  ...(fakeAi ? { aiProvider: new FakeAiProvider({ down: fakeAiMode === 'down', delayMs: Number(process.env.FAKE_AI_DELAY_MS ?? 0) || 0 }) } : {}),
+  ...(independentSpot ? { sandboxSpot: {
+    symbol: 'BTCUSDT', base: 'BTC', quote: 'USDT', tickSize: '0.01', quantityStep: '0.001', minNotional: '1',
+  } } : {}),
+});
 const { port, host } = await app.start();
 const base = `http://${host}:${port}`;
 
 process.stdout.write(
   [
     '',
-    'VeltriX backend is running against LOCAL IMITATIONS of Bybit and CoinGecko (synthetic data, DEMO only).',
+    'Legacy DEMO routes use local Bybit and CoinGecko imitations with synthetic data.',
     `  Health:      curl ${base}/health`,
     `  Config:      curl ${base}/v1/config`,
+    ...(independentSpot ? [`  Independent sandbox markets: curl ${base}/v1/exchange/markets`] : []),
     `  Quote:       curl "${base}/v1/market/quote?symbol=ETHUSDT"`,
     `  Register:    curl -X POST -H "Content-Type: application/json" -d '{"email":"me@example.com","password":"demo-pass-1"}' ${base}/v1/auth/register`,
     `  WebSocket:   ws://${host}:${port}${config.ws.path}  then send {"op":"subscribe","channel":"quote","symbol":"BTCUSDT"}`,
     `  Database:    ${config.databasePath}`,
     fakeAi ? `  AI:          LOCAL IMITATION (FAKE_AI=${process.env.FAKE_AI}), not a real model` : '  AI:          not connected (FAKE_AI=1 turns on a local imitation for the chat screens, FAKE_AI=down a failing one)',
-    host === '127.0.0.1' ? '  For a phone on the same Wi-Fi start with: HOST=0.0.0.0 npm run dev:fake' : '',
+    host === '127.0.0.1' && !independentSpot ? '  For a phone on the same Wi-Fi start with: HOST=0.0.0.0 npm run dev:fake' : '',
     'Press Ctrl+C to stop.',
     '',
   ].join('\n'),

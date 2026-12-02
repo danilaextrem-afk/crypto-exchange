@@ -50,6 +50,9 @@ import type { PasskeyService } from '../security/webauthn/passkey-service.ts';
 import { passkeyRoutes } from './passkey-routes.ts';
 import { liveModeRoutes } from './mode-router.ts';
 import type { LiveTradingModule } from './mode-router.ts';
+import type { SpotSettlement } from '../exchange/spot-settlement.ts';
+
+const INDEPENDENT_ENGINE_DISABLED = 'ENGINE_NOT_ENABLED';
 
 export interface HttpApiOptions {
   readonly config: AppConfig;
@@ -103,6 +106,7 @@ export interface HttpApiOptions {
   readonly passkeys?: PasskeyService;
   /** LIVE trading (mounted through the mode router); optional for older tests. */
   readonly live?: LiveTradingModule;
+  readonly sandboxSpot?: Pick<SpotSettlement, 'market' | 'snapshot'>;
 }
 
 /** Said with every comparison: other venues' prices are never VeltriX liquidity. */
@@ -234,6 +238,12 @@ export type HttpHandler = ((req: IncomingMessage, res: ServerResponse) => void) 
 export function createHttpHandler(options: HttpApiOptions): HttpHandler {
   const { config, clock, logger, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist } = options;
   const requireJournal = () => requireJournalOf(options.journal);
+  const requireSandboxSpot = () => {
+    if (options.sandboxSpot === undefined) {
+      throw new AppError(ErrorCodes.FEATURE_DISABLED, 'Independent spot market data is closed', 503, { reason: INDEPENDENT_ENGINE_DISABLED });
+    }
+    return options.sandboxSpot;
+  };
   /** The futures simulator behind its admin flag: off answers 403 FEATURE_DISABLED (same shape as the AI flag). */
   const requireFutures = (reduceOnly = false): FuturesService => {
     if (options.futures === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
@@ -448,10 +458,26 @@ function symbolFilter(url: URL): string | null {
       pattern: /^\/v1\/exchange\/availability$/,
       auth: false,
       handler: () => {
-        const closed = { state: 'CLOSED', reason: 'ENGINE_NOT_ENABLED' };
+        const closed = { state: 'CLOSED', reason: INDEPENDENT_ENGINE_DISABLED };
         return ok({ version: 1, capabilities: {
           spot: closed, futures: closed, funding: closed, deposits: closed, withdrawals: closed, transfers: closed,
         } });
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/exchange\/markets$/,
+      auth: false,
+      handler: () => ok({ items: [requireSandboxSpot().market()] }),
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/exchange\/markets\/([^/]+)\/book$/,
+      auth: false,
+      handler: ({ params }) => {
+        const spot = requireSandboxSpot();
+        if (params[0] !== spot.market().symbol) throw new AppError(ErrorCodes.UNKNOWN_SYMBOL, 'Unknown independent spot market', 404);
+        return ok(spot.snapshot());
       },
     },
 
