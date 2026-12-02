@@ -30,19 +30,6 @@ interface SpotOrder {
   updatedAt: number;
 }
 
-// Share the wire projection between list and point lookup.
-const SPOT_ORDER_SELECT = `SELECT CAST(o.seq AS TEXT) AS id, o.symbol, o.side, 'LIMIT' AS type,
-         o.price AS limitPrice, o.quantity, o.filled AS filledQuantity,
-         o.resting AS remainingQuantity, o.cancelled AS cancelledQuantity,
-         c.payload ->> '$.tif' AS timeInForce,
-         CASE WHEN o.resting <> '0' AND o.filled = '0' THEN 'OPEN'
-              WHEN o.resting <> '0' THEN 'PARTIALLY_FILLED'
-              WHEN o.cancelled <> '0' THEN 'CANCELLED'
-              ELSE 'FILLED' END AS status,
-         o.created_at AS createdAt, o.updated_at AS updatedAt
-       FROM exchange_spot_orders o
-       JOIN exchange_spot_commands c ON c.seq = o.seq`;
-
 /** Entry point for the local sandbox app. Its ledger and matching engine have no external venue. */
 export class SandboxSpot {
   readonly settlement: SpotSettlement;
@@ -119,7 +106,17 @@ export class SandboxSpot {
     const { symbol } = this.settlement.market();
     const newest = before === null ? 9223372036854775807n : BigInt(before) - 1n;
     const rows = this.db.all<SpotOrder>(
-      `${SPOT_ORDER_SELECT}
+      `SELECT CAST(o.seq AS TEXT) AS id, o.symbol, o.side, 'LIMIT' AS type,
+         o.price AS limitPrice, o.quantity, o.filled AS filledQuantity,
+         o.resting AS remainingQuantity, o.cancelled AS cancelledQuantity,
+         c.payload ->> '$.tif' AS timeInForce,
+         CASE WHEN o.resting <> '0' AND o.filled = '0' THEN 'OPEN'
+              WHEN o.resting <> '0' THEN 'PARTIALLY_FILLED'
+              WHEN o.cancelled <> '0' THEN 'CANCELLED'
+              ELSE 'FILLED' END AS status,
+         o.created_at AS createdAt, o.updated_at AS updatedAt
+       FROM exchange_spot_orders o
+       JOIN exchange_spot_commands c ON c.seq = o.seq
        WHERE o.account_id = ? AND o.symbol = ? AND o.seq <= ?
          AND (? IS NULL OR status = ?)
        ORDER BY o.seq DESC LIMIT ?`,
@@ -133,8 +130,19 @@ export class SandboxSpot {
     const notFound = () => new AppError(ErrorCodes.NOT_FOUND, 'Order not found', 404);
     if (!isSpotSequence(id)) throw notFound();
     const { symbol } = this.settlement.market();
+    // Keep detail and list fields aligned; the HTTP tests compare their wire records.
     const order = this.db.get<SpotOrder>(
-      `${SPOT_ORDER_SELECT} WHERE o.account_id = ? AND o.symbol = ? AND o.seq = ?`,
+      `SELECT CAST(o.seq AS TEXT) AS id, o.symbol, o.side, 'LIMIT' AS type,
+         o.price AS limitPrice, o.quantity, o.filled AS filledQuantity,
+         o.resting AS remainingQuantity, o.cancelled AS cancelledQuantity,
+         c.payload ->> '$.tif' AS timeInForce,
+         CASE WHEN o.resting <> '0' AND o.filled = '0' THEN 'OPEN'
+              WHEN o.resting <> '0' THEN 'PARTIALLY_FILLED'
+              WHEN o.cancelled <> '0' THEN 'CANCELLED'
+              ELSE 'FILLED' END AS status,
+         o.created_at AS createdAt, o.updated_at AS updatedAt
+       FROM exchange_spot_orders o
+       JOIN exchange_spot_commands c ON c.seq = o.seq WHERE o.account_id = ? AND o.symbol = ? AND o.seq = ?`,
       userId, symbol, BigInt(id),
     );
     if (order === undefined) throw notFound();
