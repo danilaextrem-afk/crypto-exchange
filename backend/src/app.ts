@@ -463,6 +463,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
     trustProxyHops: config.trustProxyHops ?? 0,
     staleAfterMs: config.market.staleAfterMs,
     markets: hub,
+    spotMarket: sandboxSpot,
     clock,
     logger: logger.child({ component: 'ws-api' }),
   });

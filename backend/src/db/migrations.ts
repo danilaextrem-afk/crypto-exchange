@@ -1147,4 +1147,21 @@ CREATE TABLE exchange_spot_trades (
 CREATE INDEX exchange_spot_trades_market ON exchange_spot_trades(symbol, id);
 `,
   },
+  {
+    version: 33,
+    name: 'independent sandbox spot market history indexes',
+    sql: `
+CREATE INDEX exchange_spot_outbox_trades ON exchange_spot_outbox(symbol, seq) WHERE payload ->> '$.kind' = 'trade';
+CREATE INDEX exchange_spot_trades_by_time ON exchange_spot_trades(symbol, executed_at, id);
+CREATE VIEW exchange_spot_market_events AS
+SELECT symbol, seq,
+  payload ->> '$.kind' AS kind,
+  payload ->> '$.id' AS id,
+  payload ->> '$.price' AS price,
+  payload ->> '$.quantity' AS quantity,
+  payload ->> '$.takerSide' AS takerSide,
+  payload ->> '$.executedAt' AS executedAt
+FROM exchange_spot_outbox;
+`,
+  },
 ];

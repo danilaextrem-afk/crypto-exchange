@@ -24,7 +24,7 @@ import type { AlertCondition, ApiErrorBody, TicketCategory, UserSettings } from 
 import type { DemoLedger } from '../demo-trading/demo-ledger.ts';
 import type { CoinGeckoGateway } from '../market-data/coingecko-gateway.ts';
 import type { MarketHub, PairRuntime } from '../market-data/market-hub.ts';
-import { CANDLE_INTERVALS } from '../market-data/candles.ts';
+import { CANDLE_INTERVALS, intervalMs } from '../market-data/candles.ts';
 import type { CandleService } from '../market-data/candles.ts';
 import type { MarketStatsService } from '../market-data/market-stats.ts';
 import type { CandleInterval } from '../contracts/api-types.ts';
@@ -52,6 +52,7 @@ import { liveModeRoutes } from './mode-router.ts';
 import type { LiveTradingModule } from './mode-router.ts';
 import type { SandboxSpot } from '../exchange/sandbox-spot.ts';
 import { isSpotSequence } from '../exchange/spot-command-queue.ts';
+import { spotCandleStart } from '../exchange/spot-market-history.ts';
 
 const INDEPENDENT_ENGINE_DISABLED = 'ENGINE_NOT_ENABLED';
 const SPOT_REQUEST_ID = { max: 128, trim: false, pattern: /^[A-Za-z0-9._:-]+$/ };
@@ -245,6 +246,11 @@ export function createHttpHandler(options: HttpApiOptions): HttpHandler {
       throw new AppError(ErrorCodes.FEATURE_DISABLED, 'Independent spot market data is closed', 503, { reason: INDEPENDENT_ENGINE_DISABLED });
     }
     return options.sandboxSpot;
+  };
+  const requireSpotMarket = (symbol: string | undefined) => {
+    const spot = requireSandboxSpot();
+    if (symbol !== spot.settlement.market().symbol) throw new AppError(ErrorCodes.UNKNOWN_SYMBOL, 'Unknown independent spot market', 404);
+    return spot;
   };
   /** The futures simulator behind its admin flag: off answers 403 FEATURE_DISABLED (same shape as the AI flag). */
   const requireFutures = (reduceOnly = false): FuturesService => {
@@ -483,10 +489,38 @@ function symbolFilter(url: URL): string | null {
       method: 'GET',
       pattern: /^\/v1\/exchange\/markets\/([^/]+)\/book$/,
       auth: false,
-      handler: ({ params }) => {
-        const spot = requireSandboxSpot().settlement;
-        if (params[0] !== spot.market().symbol) throw new AppError(ErrorCodes.UNKNOWN_SYMBOL, 'Unknown independent spot market', 404);
-        return ok(spot.snapshot());
+      handler: ({ params }) => ok(requireSpotMarket(params[0]).settlement.snapshot()),
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/exchange\/markets\/([^/]+)\/trades$/,
+      auth: false,
+      handler: ({ params, url }) => {
+        const symbol = params[0] ?? '';
+        const spot = requireSpotMarket(symbol);
+        const before = url.searchParams.get('before');
+        if (before !== null && !isSpotSequence(before)) throw badRequest('before must be a trade cursor returned by the previous page');
+        return ok(spot.trades(symbol, before, intParam(url, 'limit', 50, 1, 200)));
+      },
+    },
+    {
+      method: 'GET',
+      pattern: /^\/v1\/exchange\/markets\/([^/]+)\/candles$/,
+      auth: false,
+      handler: ({ params, url }) => {
+        const symbol = params[0] ?? '';
+        const spot = requireSpotMarket(symbol);
+        const interval = (url.searchParams.get('interval') ?? '1m') as CandleInterval;
+        if (!CANDLE_INTERVALS.includes(interval)) throw badRequest(`interval must be one of ${CANDLE_INTERVALS.join(', ')}`);
+        const step = intervalMs(interval);
+        const endOfCurrent = spotCandleStart(now(), interval) + step;
+        const before = cursorParam(url);
+        if (before !== null && (before <= 0 || before > endOfCurrent || spotCandleStart(before, interval) !== before)) {
+          throw badRequest('before must be a UTC candle boundary at or before the end of the current interval');
+        }
+        const until = before ?? endOfCurrent;
+        const from = Math.max(0, until - step * intParam(url, 'limit', 120, 1, 200));
+        return ok(spot.candles(symbol, interval, from, until));
       },
     },
     ...(options.sandboxSpot ? [

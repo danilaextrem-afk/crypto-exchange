@@ -795,12 +795,35 @@ export interface SupportTicket {
 
 // ---------------------------------------------------------------- WebSocket (/ws, public, read-only)
 
-export type WsChannel = 'quote' | 'orderbook';
+export type WsChannel = 'quote' | 'orderbook' | 'spot_market';
+
+export interface IndependentSpotBook {
+  symbol: string;
+  sequence: string;
+  bids: { price: string; quantity: string }[];
+  asks: { price: string; quantity: string }[];
+  serverTime: number;
+}
+
+export interface IndependentSpotTrade {
+  id: string;
+  symbol: string;
+  sequence: string;
+  price: string;
+  quantity: string;
+  takerSide: 'BUY' | 'SELL';
+  executedAt: number;
+}
+
+export type IndependentSpotEvent =
+  | ({ kind: 'trade' } & IndependentSpotTrade)
+  | { kind: 'book'; symbol: string; sequence: string };
 
 /** `symbol` defaults to PublicConfig.defaultSymbol. */
 export type WsClientMessage =
   | { op: 'subscribe'; channel: 'quote'; symbol?: string }
   | { op: 'subscribe'; channel: 'orderbook'; symbol?: string; depth?: number }
+  | { op: 'subscribe'; channel: 'spot_market'; symbol: string }
   | { op: 'unsubscribe'; channel: WsChannel; symbol?: string }
   | { op: 'ping' };
 
@@ -812,6 +835,9 @@ export type WsServerMessage =
   /** The data can not be trusted right now. Hide/grey out prices and disable trading buttons. */
   | { type: 'unavailable'; channel: WsChannel; symbol: string; reason: QuoteUnavailableReason; message: string; market: MarketStatus; serverTime: number }
   | { type: 'orderbook'; seq: number; data: OrderBookView }
+  | { type: 'spot_market_snapshot'; data: IndependentSpotBook }
+  | { type: 'spot_market_book'; data: IndependentSpotBook }
+  | { type: 'spot_market_event'; previousSequence: string; data: IndependentSpotEvent }
   | { type: 'status'; data: MarketStatusView }
   | { type: 'pong'; serverTime: number }
   | { type: 'error'; code: string; message: string };

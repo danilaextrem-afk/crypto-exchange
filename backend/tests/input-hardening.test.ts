@@ -100,7 +100,7 @@ describe('hostile input on every route', () => {
       const headers: Record<string, string> = isOps(r) ? { authorization: `Bearer ${OPS}` } : user === null ? {} : user.auth;
       const label = template(r);
       // The independent read routes explicitly return service unavailable when sandbox is off.
-      const independentRead = label === 'GET /v1/exchange/markets' || label === 'GET /v1/exchange/markets/{id}/book';
+      const independentRead = /^GET \/v1\/exchange\/markets(?:\/\{id\}\/(?:book|trades|candles))?$/.test(label);
       const statusOk = (status: number, body: string) => status < 500 || (independentRead && status === 503 &&
         body === JSON.stringify({ ok: false, error: {
           code: 'FEATURE_DISABLED', message: 'Independent spot market data is closed', details: { reason: 'ENGINE_NOT_ENABLED' },

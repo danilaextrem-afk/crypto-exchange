@@ -1,10 +1,12 @@
 import { AppError, ErrorCodes } from '../common/errors.ts';
 import type { Database } from '../db/database.ts';
+import type { CandleInterval } from '../contracts/api-types.ts';
 import { SpotCommandConflict, SpotCommandQueue } from './spot-command-queue.ts';
 import type { SpotCommand } from './spot-command-queue.ts';
 import { SpotLedger } from './spot-ledger.ts';
 import { SpotSettlement } from './spot-settlement.ts';
 import type { SpotInstrument } from './spot-settlement.ts';
+import { readSpotCandles, readSpotMarketEvents, readSpotTrades } from './spot-market-history.ts';
 
 /** Entry point for the local sandbox app. Its ledger and matching engine have no external venue. */
 export class SandboxSpot {
@@ -64,6 +66,18 @@ export class SandboxSpot {
     const command = this.queue.get(userId, sequence);
     if (command === null) throw new AppError(ErrorCodes.NOT_FOUND, 'Spot command not found', 404);
     return command;
+  }
+
+  trades(symbol: string, before: string | null, limit: number) {
+    return readSpotTrades(this.db, symbol, before, limit);
+  }
+
+  candles(symbol: string, interval: CandleInterval, from: number, until: number) {
+    return readSpotCandles(this.db, symbol, interval, from, until);
+  }
+
+  marketEvents(after: string, limit: number) {
+    return readSpotMarketEvents(this.db, this.settlement.market().symbol, after, limit);
   }
 
   assertAccountCanDelete(userId: string): void {
