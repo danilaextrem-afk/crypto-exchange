@@ -16,6 +16,7 @@ const require = createRequire(join(root, 'tools/web-preview/e2e.mjs'));
 const { chromium } = require('playwright');
 const backend = resolve(process.env.VELTRIX_SANDBOX_BACKEND ?? join(root, 'backend'));
 const dist = resolve(process.env.VELTRIX_WEB_DIST ?? join(here, 'dist'));
+const width = Number(process.env.VELTRIX_SPOT_VIEWPORT_WIDTH ?? '390');
 const screenshot = resolve(process.env.VELTRIX_SPOT_SCREENSHOT ?? join(root, 'artifacts/browser/site/VeltriX-Independent-Spot-Account.png'));
 const dir = mkdtempSync(join(tmpdir(), 'veltrix-spot-web-'));
 let runner;
@@ -90,7 +91,7 @@ try {
   const errors = [];
   async function signIn(email, existingContext, existingPage) {
     const context = existingContext ?? await browser.newContext({
-      viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, locale: 'ru-RU', hasTouch: true, isMobile: true,
+      viewport: { width, height: 844 }, deviceScaleFactor: 1, locale: 'ru-RU', hasTouch: true, isMobile: true,
     });
     const page = existingPage ?? await context.newPage();
     if (!existingPage) page.on('pageerror', (err) => errors.push(err.message));
@@ -111,14 +112,14 @@ try {
   await order(orders, own[1]).waitFor();
   assert.equal(await order(orders, own[0]).count(), 0, 'Initial page did not enforce limit');
   assert.equal(await order(orders, other).count(), 0, 'Another account appeared in history');
-  await order(orders, own[5]).getByText('45000.06', { exact: true }).waitFor();
-  await order(orders, own[5]).getByText('0.012', { exact: true }).first().waitFor();
+  await order(orders, own[5]).getByText(/^45[\s\u202f]000,06$/).waitFor();
+  await order(orders, own[5]).getByText('0,012', { exact: true }).first().waitFor();
   const ledger = await responseJson(await fetch(base + accountsPath, { headers: { authorization: `Bearer ${aliceToken}` } }), 200);
   const btc = ledger.balances.find((item) => item.asset === 'BTC');
   assert.equal(btc.locked, '0.072');
   await balances.getByText('BTC', { exact: true }).waitFor();
-  await balances.getByText(btc.locked, { exact: true }).waitFor();
-  await balances.getByText(btc.available, { exact: true }).waitFor();
+  await balances.getByText(btc.locked.replace('.', ','), { exact: true }).waitFor();
+  await balances.getByText(btc.available.replace('.', ','), { exact: true }).waitFor();
 
   const pagination = a.page.waitForRequest((req) => new URL(req.url()).pathname === ordersPath &&
     new URL(req.url()).searchParams.has('before'));
@@ -131,7 +132,22 @@ try {
   const overflow = await a.page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
   assert.equal(overflow, false);
   mkdirSync(dirname(screenshot), { recursive: true });
-  await panel.scrollIntoViewIfNeeded();
+  const firstDetails = panel.getByTestId('independent-spot-order-details-' + own[5]);
+  const secondDetails = panel.getByTestId('independent-spot-order-details-' + own[4]);
+  const firstToggle = order(orders, own[5]).getByRole('button');
+  assert.equal(await firstToggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(await firstDetails.count(), 0);
+  await firstToggle.press('Enter');
+  await firstDetails.getByText('Исполнено', { exact: true }).waitFor();
+  assert.equal(await firstToggle.getAttribute('aria-expanded'), 'true');
+  await order(orders, own[4]).getByRole('button').click();
+  await secondDetails.getByText('Остаток', { exact: true }).waitFor();
+  assert.equal(await firstDetails.count(), 0);
+  await order(orders, own[4]).getByRole('button').click();
+  assert.equal(await secondDetails.count(), 0);
+  await balances.getByRole('heading', { name: 'Тестовые балансы' })
+    .evaluate((node) => node.scrollIntoView({ block: 'center' }));
+  await panel.evaluate((node) => node.scrollIntoView({ block: 'start' }));
   await a.page.screenshot({ path: screenshot });
 
   await a.page.getByRole('tab', { name: /Сервисы/ }).click();
@@ -155,7 +171,7 @@ try {
   await e.page.getByText('У вас пока нет спотовых заявок.', { exact: true }).waitFor();
   for (const id of [...own, other]) assert.equal(await order(e.page, id).count(), 0);
   assert.deepEqual(errors, []);
-  console.log('PASS: independent Spot authenticated balances, exact fields, real cursor pagination, empty history, and three-account isolation.');
+  console.log('PASS: independent Spot authenticated balances, exact fields, real cursor pagination, empty history, three-account isolation and keyboard/touch order disclosure.');
 } finally {
   await browser?.close();
   if (runner && runner.exitCode === null && runner.signalCode === null) {
