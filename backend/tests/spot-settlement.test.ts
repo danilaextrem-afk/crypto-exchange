@@ -198,3 +198,29 @@ test('buy maker and sell taker fees round down and reconcile with fills and open
   assert.deepEqual(checkIntegrity(db, () => 1000, true).violations.map(({ check }) => check).sort(),
     ['spot_fees_vs_trades', 'spot_locked_vs_orders']);
 });
+
+test('matching identical makers preserves FIFO, a later better price and multi-maker FOK', (t) => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  const worker = new SpotSettlement(db, market);
+  const queue = new SpotCommandQueue(db);
+  const ledger = new SpotLedger(db);
+  ledger.issueSandbox('makers', 'alice', 'BTC', '8');
+  ledger.issueSandbox('taker', 'bob', 'USDT', '100');
+  const place = (account: string, key: string, order: Parameters<SpotCommandQueue['enqueue']>[2]) => {
+    const { sequence } = queue.enqueue(account, key, order);
+    assert.equal(worker.processNext(), sequence);
+    return sequence;
+  };
+  const oldest = place('alice', 'first', sell);
+  const second = place('alice', 'second', sell);
+  const third = place('alice', 'third', sell);
+  place('bob', 'take-first', { ...buy, quantity: '2' });
+  const cheaper = place('alice', 'better', { ...sell, limitPrice: '9.99' });
+  place('bob', 'take-best', { ...buy, quantity: '2' });
+  place('bob', 'sweep', { ...buy, quantity: '4', tif: 'FOK' });
+  assert.deepEqual(db.all<{ maker: string }>('SELECT CAST(maker_seq AS TEXT) AS maker FROM exchange_spot_trades ORDER BY id')
+    .map(row => row.maker), [oldest, cheaper, second, third]);
+  assert.deepEqual(worker.snapshot().asks, []);
+  assert.deepEqual(ledger.reconcile(), []);
+});
