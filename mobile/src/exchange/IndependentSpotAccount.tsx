@@ -1,13 +1,15 @@
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { IndependentSpotBalance, IndependentSpotOrder, IndependentSpotOrderPage } from '../api/independentSpotAccount';
 import { api } from '../api/runtime';
 import { useAuth } from '../auth/AuthProvider';
 import { Button, LoadingState } from '../components';
-import { colors, spacing, typography } from '../theme';
-import { Card, Pill, SectionLabel } from '../ui/kit';
+import { colors, numeric, radius, sizes, spacing, typography } from '../theme';
+import { Card, Pill } from '../ui/kit';
+import { tapHaptic } from '../ui/motion';
 import { formatTime } from '../utils/format';
 
 const PAGE_SIZE = 5;
@@ -17,7 +19,7 @@ type Orders = Load<IndependentSpotOrderPage> & { loadingMore?: boolean; pageErro
 
 const statusLabels = {
   OPEN: 'Открыта',
-  PARTIALLY_FILLED: 'Частично исполнена',
+  PARTIALLY_FILLED: 'Частично',
   FILLED: 'Исполнена',
   CANCELLED: 'Отменена',
 } as const;
@@ -31,6 +33,7 @@ export function IndependentSpotAccount() {
 
 function AccountContent({ hideBalances }: { hideBalances: boolean }) {
   const [balances, setBalances] = useState<Load<IndependentSpotBalance[]>>({ kind: 'loading' });
+  const [expandedOrder, setExpandedOrder] = useState<string | null>(null);
   const [orders, setOrders] = useState<Orders>({ kind: 'loading' });
   const balanceRequest = useRef<AbortController | null>(null);
   const ordersRequest = useRef<AbortController | null>(null);
@@ -51,7 +54,10 @@ function AccountContent({ hideBalances }: { hideBalances: boolean }) {
     ordersRequest.current?.abort();
     const controller = new AbortController();
     ordersRequest.current = controller;
-    if (before === null) setOrders({ kind: 'loading' });
+    if (before === null) {
+      setExpandedOrder(null);
+      setOrders({ kind: 'loading' });
+    }
     else setOrders((last) => ({ ...last, loadingMore: true, pageError: false }));
     void api.independentSpotOrders(PAGE_SIZE, before, controller.signal).then(
       (value) => {
@@ -86,81 +92,185 @@ function AccountContent({ hideBalances }: { hideBalances: boolean }) {
 
   return (
     <View testID="independent-spot-account" style={styles.stack}>
-      <View testID="independent-spot-balances"><Card style={styles.stack}>
-        <SectionLabel>Тестовые балансы</SectionLabel>
+      <View testID="independent-spot-balances"><Card style={styles.balanceCard}>
+        <SectionHead title="Тестовые балансы" eyebrow="СЧЁТ · СПОТ"
+          onRefresh={refreshBalances} refreshLabel="Обновить балансы" busy={balances.kind === 'loading'} />
         {balances.kind === 'loading' ? <LoadingState message="Загружаем тестовые балансы…" rows={1} /> : null}
         {balances.kind === 'error' ? (
           <Text style={styles.muted} accessibilityLiveRegion="polite">Не удалось загрузить тестовые балансы.</Text>
         ) : null}
         {balances.kind === 'ready' && balances.value.length === 0 ? <Text style={styles.muted}>Нет тестовых балансов.</Text> : null}
-        {balances.kind === 'ready' ? balances.value.map((row) => (
-          <View style={styles.item} key={row.asset}>
-            <Text style={styles.strong}>{row.asset}</Text>
-            <View style={styles.columns}>
-              <Amount label="Доступно" value={hideBalances ? '••••' : row.available} />
-              <Amount label="В заявках" value={hideBalances ? '••••' : row.locked} />
+        {balances.kind === 'ready' && balances.value.length > 0 ? (
+          <View style={styles.assetGrid}>{balances.value.map((row) => (
+            <View style={styles.assetTile} key={row.asset}>
+              <View style={styles.assetHead}>
+                <View style={[styles.assetGlyph, row.asset === 'BTC' && styles.assetGlyphBtc]}>
+                  <Text style={[styles.assetGlyphText, row.asset === 'BTC' && styles.assetGlyphTextBtc]}>
+                    {row.asset === 'BTC' ? '₿' : row.asset === 'USDT' ? '₮' : row.asset.slice(0, 1)}
+                  </Text>
+                </View>
+                <Text style={styles.assetName}>{row.asset}</Text>
+              </View>
+              <Text style={styles.metricLabel}>Доступно</Text>
+              <Text style={styles.assetValue} selectable>{hideBalances ? '••••' : displayDecimal(row.available)}</Text>
+              <View style={styles.reserve}>
+                <Text style={styles.metricLabel}>В заявках</Text>
+                <Text style={styles.reserveValue} selectable>{hideBalances ? '••••' : displayDecimal(row.locked)}</Text>
+              </View>
             </View>
-          </View>
-        )) : null}
-        <Button label="Обновить балансы" variant="secondary" onPress={refreshBalances} disabled={balances.kind === 'loading'} />
+          ))}</View>
+        ) : null}
       </Card></View>
-      <View testID="independent-spot-orders"><Card style={styles.stack}>
-        <SectionLabel>Мои заявки</SectionLabel>
-        <Text style={styles.muted}>История собственного тестового спота VeltriX.</Text>
-        {orders.kind === 'loading' ? <LoadingState message="Загружаем ваши заявки…" rows={1} /> : null}
+      <View testID="independent-spot-orders"><Card style={styles.ordersCard}>
+        <SectionHead title="Мои заявки" onRefresh={() => loadOrders(null)}
+          refreshLabel="Обновить заявки" busy={orders.kind === 'loading'} />
+        {orders.kind === 'loading' ? <View style={styles.inset}><LoadingState message="Загружаем ваши заявки…" rows={1} /></View> : null}
         {orders.kind === 'error' ? (
-          <Text style={styles.muted} accessibilityLiveRegion="polite">Не удалось загрузить заявки VeltriX.</Text>
+          <Text style={[styles.inset, styles.muted]} accessibilityLiveRegion="polite">Не удалось загрузить заявки VeltriX.</Text>
         ) : null}
         {orders.kind === 'ready' && orders.value.items.length === 0 ? (
-          <Text style={styles.muted}>У вас пока нет спотовых заявок.</Text>
+          <Text style={[styles.inset, styles.muted]}>У вас пока нет спотовых заявок.</Text>
         ) : null}
-        {orders.kind === 'ready' ? orders.value.items.map((row) => <OrderRow key={row.id} order={row} />) : null}
-        {orders.pageError ? <Text style={styles.muted} accessibilityLiveRegion="polite">Не удалось загрузить следующую страницу.</Text> : null}
+        {orders.kind === 'ready' ? orders.value.items.map((row) => (
+          <OrderRow key={row.id} order={row} open={expandedOrder === row.id}
+            onToggle={() => {
+              tapHaptic();
+              setExpandedOrder((last) => last === row.id ? null : row.id);
+            }} />
+        )) : null}
+        {orders.pageError ? <Text style={[styles.inset, styles.muted]} accessibilityLiveRegion="polite">Не удалось загрузить следующую страницу.</Text> : null}
         {orders.kind === 'ready' && orders.value.nextCursor !== null ? (
-          <Button label={orders.loadingMore ? 'Загружаем…' : 'Показать ещё'} variant="secondary"
-            disabled={orders.loadingMore} onPress={() => loadOrders(orders.value.nextCursor)} />
+          <View style={styles.footer}><Button label={orders.loadingMore ? 'Загружаем…' : 'Показать ещё'} variant="secondary"
+            disabled={orders.loadingMore} onPress={() => loadOrders(orders.value.nextCursor)} /></View>
         ) : null}
-        <Button label="Обновить заявки" variant="secondary" onPress={() => loadOrders(null)} disabled={orders.kind === 'loading'} />
       </Card></View>
     </View>
   );
 }
 
-function Amount({ label, value }: { label: string; value: string }) {
-  return <View style={styles.amount}>
-    <Text style={styles.muted}>{label}</Text>
-    <Text style={[styles.strong, styles.number]} selectable>{value}</Text>
-  </View>;
-}
-
-function OrderRow({ order }: { order: IndependentSpotOrder }) {
-  const date = new Date(order.createdAt);
+function SectionHead({ title, eyebrow, onRefresh, refreshLabel, busy }: {
+  title: string; eyebrow?: string; onRefresh: () => void; refreshLabel: string; busy: boolean;
+}) {
   return (
-    <View style={styles.item} testID={`independent-spot-order-${order.id}`}>
-      <View style={styles.header}>
-        <Text style={styles.strong}>{order.symbol} · {order.side === 'BUY' ? 'Покупка' : 'Продажа'}</Text>
-        <Pill label={statusLabels[order.status]} tone={order.status === 'FILLED' ? 'positive' : 'neutral'} />
+    <View style={[styles.sectionHead, !eyebrow && styles.ordersHead]}>
+      <View style={styles.flex}>
+        {eyebrow ? <Text style={styles.eyebrow}>{eyebrow}</Text> : null}
+        <Text accessibilityRole="header" style={styles.sectionTitle}>{title}</Text>
       </View>
-      <View style={styles.columns}>
-        <Amount label="Лимитная цена" value={order.limitPrice} />
-        <Amount label="Объём" value={order.quantity} />
-        <Amount label="Исполнено" value={order.filledQuantity} />
-        <Amount label="Остаток" value={order.remainingQuantity} />
-      </View>
-      <Text style={styles.muted}>№ {order.id} · {order.timeInForce}{order.createdAt > 0
-        ? ` · ${date.toLocaleDateString('ru-RU')} ${formatTime(date)}`
-        : ' · Дата неизвестна'}</Text>
+      <Pressable accessibilityRole="button" accessibilityLabel={refreshLabel} accessibilityState={{ disabled: busy, busy }}
+        disabled={busy} onPress={() => { tapHaptic(); onRefresh(); }}
+        style={({ pressed }) => [styles.refresh, pressed && styles.refreshPressed, busy && styles.dim]}>
+        <MaterialIcons name="refresh" size={20} color={colors.accent} />
+      </Pressable>
     </View>
   );
+}
+
+function OrderRow({ order, open, onToggle }: { order: IndependentSpotOrder; open: boolean; onToggle: () => void }) {
+  const date = new Date(order.createdAt);
+  const buy = order.side === 'BUY';
+  const side = buy ? 'Покупка' : 'Продажа';
+  const status = statusLabels[order.status];
+  const pair = order.symbol === 'BTCUSDT' ? 'BTC/USDT' : order.symbol;
+  const tone = order.status === 'FILLED' ? 'positive' : order.status === 'PARTIALLY_FILLED' ? 'info' : 'neutral';
+  return (
+    <View style={styles.orderShell} testID={`independent-spot-order-${order.id}`}>
+      <Pressable accessibilityRole="button" aria-expanded={open} accessibilityState={{ expanded: open }}
+        accessibilityLabel={`${order.symbol}, ${side}, цена ${order.limitPrice}, объём ${order.quantity}, ${status}`}
+        onPress={onToggle} style={({ pressed }) => [styles.order, (pressed || open) && styles.orderActive]}>
+        <View style={[styles.sideGlyph, buy ? styles.buyGlyph : styles.sellGlyph]}>
+          <MaterialIcons name={buy ? 'south-west' : 'north-east'} size={18} color={buy ? colors.positive : colors.negative} />
+        </View>
+        <View style={styles.orderBody}>
+          <View style={styles.orderTop}>
+            <View style={styles.priceLine}><Text style={styles.price}>{displayDecimal(order.limitPrice)}</Text></View>
+            <Pill label={status} tone={tone} />
+          </View>
+          <View style={styles.orderSub}>
+            <Text style={styles.pair}>{pair} · {side}</Text>
+            <View style={styles.orderQuantity}>
+              <Text style={styles.metricLabel}>Объём</Text>
+              <Text style={styles.qty}>{displayDecimal(order.quantity)}</Text>
+            </View>
+          </View>
+        </View>
+        <MaterialIcons name={open ? 'expand-less' : 'expand-more'} size={18} color={colors.textTertiary} />
+      </Pressable>
+      {open ? (
+        <View style={styles.details} testID={`independent-spot-order-details-${order.id}`}>
+          <View style={styles.detailsMetrics}>
+            <Detail label="Исполнено" value={order.filledQuantity} />
+            <Detail label="Остаток" value={order.remainingQuantity} />
+          </View>
+          <Text style={styles.metricLabel}>№ {order.id} · {order.timeInForce}{order.createdAt > 0
+            ? ` · ${date.toLocaleDateString('ru-RU')} ${formatTime(date)}`
+            : ' · Дата неизвестна'}</Text>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function Detail({ label, value }: { label: string; value: string }) {
+  return <View style={styles.flex}><Text style={styles.metricLabel}>{label}</Text>
+    <Text style={styles.qty} selectable>{displayDecimal(value)}</Text></View>;
+}
+
+// Preserve each decimal digit from the API; never round through Number.
+function displayDecimal(value: string) {
+  const [whole, fraction] = value.split('.');
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, '\u202f');
+  return fraction === undefined ? grouped : `${grouped},${fraction}`;
 }
 
 const styles = StyleSheet.create({
-  stack: { gap: spacing.sm },
-  item: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border, paddingTop: spacing.sm, gap: spacing.xs },
-  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: spacing.xs },
-  columns: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
-  amount: { flexBasis: '44%', flexGrow: 1, flexShrink: 1 },
+  stack: { gap: spacing.md },
+  balanceCard: { padding: 14, gap: spacing.md },
+  ordersCard: { padding: 0, overflow: 'hidden' },
+  sectionHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
+  ordersHead: { paddingHorizontal: spacing.lg, paddingVertical: spacing.sm },
+  sectionTitle: { ...typography.title, color: colors.textPrimary },
+  eyebrow: { ...typography.micro, color: colors.accent },
+  flex: { flex: 1, minWidth: 0 },
+  refresh: { minWidth: sizes.touchTarget, minHeight: sizes.touchTarget, borderRadius: radius.pill,
+    backgroundColor: colors.accentSoft, alignItems: 'center', justifyContent: 'center' },
+  refreshPressed: { backgroundColor: colors.accentMuted },
+  dim: { opacity: 0.45 },
+  assetGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
+  assetTile: { flexBasis: 110, flexGrow: 1, flexShrink: 1, minWidth: 0, backgroundColor: colors.surfaceSunken,
+    borderRadius: radius.lg, borderColor: colors.hairline, borderWidth: 1, padding: spacing.md, gap: spacing.xxs },
+  assetHead: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginBottom: spacing.xs },
+  assetGlyph: { width: 25, height: 25, borderRadius: radius.pill, backgroundColor: colors.positiveMuted,
+    alignItems: 'center', justifyContent: 'center' },
+  assetGlyphBtc: { backgroundColor: colors.warningMuted },
+  assetGlyphText: { ...typography.bodyStrong, color: colors.positive },
+  assetGlyphTextBtc: { color: colors.warning },
+  assetName: { ...typography.label, color: colors.textPrimary, flexShrink: 1 },
+  assetValue: { ...typography.heading, ...numeric, color: colors.textPrimary },
+  metricLabel: { ...typography.label, color: colors.textTertiary },
+  reserve: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'baseline',
+    gap: spacing.xs, paddingTop: spacing.xs, marginTop: spacing.xs, borderTopColor: colors.hairline, borderTopWidth: 1 },
+  reserveValue: { ...typography.label, ...numeric, color: colors.textSecondary, flexShrink: 1 },
+  inset: { paddingHorizontal: spacing.lg, paddingBottom: spacing.md },
   muted: { ...typography.caption, color: colors.textSecondary },
-  strong: { ...typography.bodyStrong, color: colors.textPrimary },
-  number: { fontVariant: ['tabular-nums'] },
+  orderShell: { borderTopWidth: 1, borderTopColor: colors.hairline },
+  order: { minHeight: 66, paddingHorizontal: spacing.md, paddingVertical: spacing.sm,
+    flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  orderActive: { backgroundColor: colors.surfaceElevated },
+  sideGlyph: { width: 33, height: 33, borderRadius: radius.pill,
+    alignItems: 'center', justifyContent: 'center' },
+  buyGlyph: { backgroundColor: colors.positiveMuted },
+  sellGlyph: { backgroundColor: colors.negativeMuted },
+  orderBody: { flex: 1, minWidth: 0, gap: spacing.xxs },
+  orderTop: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: spacing.xs },
+  priceLine: { flexShrink: 1 },
+  price: { ...typography.heading, ...numeric, color: colors.textPrimary },
+  orderSub: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', justifyContent: 'space-between', gap: spacing.xs },
+  pair: { ...typography.caption, color: colors.textSecondary, flexShrink: 1 },
+  orderQuantity: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', gap: spacing.xs },
+  qty: { ...typography.tableCell, ...numeric, color: colors.textPrimary },
+  details: { marginHorizontal: spacing.lg, marginBottom: spacing.md, padding: spacing.md,
+    borderRadius: radius.md, backgroundColor: colors.surfaceSunken, gap: spacing.sm },
+  detailsMetrics: { flexDirection: 'row', gap: spacing.md },
+  footer: { paddingHorizontal: spacing.lg, paddingVertical: spacing.md, borderTopWidth: 1, borderTopColor: colors.hairline },
 });
