@@ -136,6 +136,7 @@ test('sandbox order history is durable, private, filtered and paginates by exclu
   });
 
   assert.equal((await http(stack, ordersPath)).status, 401);
+  assert.equal((await http(stack, ordersPath + '/1')).status, 401);
   const seller = await register(stack);
   const buyer = await register(stack);
   const list = async (user: TestUser, query = '') => {
@@ -144,6 +145,7 @@ test('sandbox order history is durable, private, filtered and paginates by exclu
     assert.equal(response.headers.get('cache-control'), 'no-store');
     return response.body.data;
   };
+  const getOrder = (user: TestUser, id: string) => http(stack, ordersPath + '/' + id, { headers: user.auth });
   const post = async (user: TestUser, path: string, input: unknown): Promise<string> => {
     const response = await http(stack, path, jsonPost(input, user.auth));
     assert.equal(response.status, 202);
@@ -152,6 +154,7 @@ test('sandbox order history is durable, private, filtered and paginates by exclu
   const sell = { type: 'LIMIT', symbol: 'BTCUSDT', side: 'SELL', limitPrice: '10', quantity: '0.6', timeInForce: 'GTC' };
   const first = await post(seller, ordersPath, { ...sell, clientRequestId: 'first' });
   assert.deepEqual(await list(seller), { items: [], nextCursor: null });
+  assert.equal((await getOrder(seller, first)).status, 404);
   clock.advance(100);
   const createdAt = clock.now();
   const open = {
@@ -160,6 +163,18 @@ test('sandbox order history is durable, private, filtered and paginates by exclu
     status: 'OPEN', createdAt, updatedAt: createdAt,
   };
   assert.deepEqual(await list(seller, '?status=OPEN'), { items: [open], nextCursor: null });
+  const read = await getOrder(seller, first);
+  assert.equal(read.status, 200);
+  assert.equal(read.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(read.body, { ok: true, data: open });
+  const absent = await getOrder(seller, '9223372036854775807');
+  assert.equal(absent.status, 404);
+  assert.equal(absent.body.error.code, 'NOT_FOUND');
+  for (const [user, id] of [[buyer, first], [seller, '0'], [seller, '9223372036854775808'], [seller, 'abc']] as const) {
+    const notFound = await getOrder(user, id);
+    assert.equal(notFound.status, 404);
+    assert.deepEqual(notFound.body.error, absent.body.error);
+  }
   assert.deepEqual(await list(buyer), { items: [], nextCursor: null });
   const second = await post(seller, ordersPath, { ...sell, quantity: '0.2', limitPrice: '15', timeInForce: 'POST_ONLY', clientRequestId: 'second' });
   const buy = await post(buyer, ordersPath, { ...sell, side: 'BUY', quantity: '0.2', timeInForce: 'IOC', clientRequestId: 'buy' });
@@ -183,13 +198,13 @@ test('sandbox order history is durable, private, filtered and paginates by exclu
   await stack.app.stop();
   stack = await start();
   assert.deepEqual(await list(seller, '?limit=1&before=' + second), { items: [partial], nextCursor: null });
+  assert.deepEqual((await getOrder(seller, first)).body, { ok: true, data: partial });
   stack.app.flags.set('maintenance', true, 'test');
   await post(seller, ordersPath + '/' + first + '/cancel', { clientRequestId: 'cancel' });
   clock.advance(100);
-  assert.deepEqual(await list(seller, '?status=CANCELLED'), {
-    items: [{ ...partial, status: 'CANCELLED', remainingQuantity: '0', cancelledQuantity: '0.4', updatedAt: clock.now() }],
-    nextCursor: null,
-  });
+  const cancelled = { ...partial, status: 'CANCELLED', remainingQuantity: '0', cancelledQuantity: '0.4', updatedAt: clock.now() };
+  assert.deepEqual(await list(seller, '?status=CANCELLED'), { items: [cancelled], nextCursor: null });
+  assert.deepEqual((await getOrder(seller, first)).body, { ok: true, data: cancelled });
   assert.deepEqual(await list(buyer, '?status=CANCELLED'), { items: [], nextCursor: null });
 });
 

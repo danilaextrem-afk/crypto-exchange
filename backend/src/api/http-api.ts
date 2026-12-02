@@ -554,6 +554,12 @@ function symbolFilter(url: URL): string | null {
         },
       },
       {
+        method: 'GET',
+        pattern: /^\/v1\/exchange\/spot\/orders\/([^/]+)$/,
+        auth: true,
+        handler: ({ auth, params }) => ok(requireSandboxSpot().getOrder(auth.userId, params[0] ?? '')),
+      },
+      {
         method: 'POST',
         pattern: /^\/v1\/exchange\/spot\/orders$/,
         auth: true,
