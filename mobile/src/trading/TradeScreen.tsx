@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { KeyboardAvoidingView, Modal, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useReduceMotion } from '../ui/motion';
 
 import { ApiError, describeError, newClientOrderId } from '../api/client';
@@ -44,8 +45,8 @@ function useTick(value: string | null | undefined, symbol: string | null): 'up' 
     const before = previous.current;
     previous.current = { value, symbol };
     const next = before.symbol === symbol ? tickDirection(before.value, value) : null;
-    if (next === null) return;
     setDirection(next);
+    if (next === null) return;
     const timer = setTimeout(() => setDirection(null), 900);
     return () => clearTimeout(timer);
   }, [value, symbol]);
@@ -494,12 +495,14 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
   const fullscreen =
     symbol !== null && fullChart ? (
       <Modal visible animationType={reduceMotion ? 'none' : 'slide'} onRequestClose={() => setFullChart(false)}>
-        <View style={styles.fullChart}>
-          <Text accessibilityRole="header" style={[typography.heading, styles.text]}>
-            {pair?.baseAsset}/{pair?.quoteAsset}
-          </Text>
-          <CandleChart symbol={symbol} orderLines={orderLines} height={Math.max(260, windowHeight - (desktop ? 260 : 330))} terminal={desktop} toolColumn={!desktop} onClose={() => setFullChart(false)} />
-        </View>
+        <SafeAreaView style={styles.fullChart}>
+          <ScrollView contentContainerStyle={styles.fullChartContent}>
+            <Text accessibilityRole="header" style={[typography.heading, styles.text]}>
+              {pair?.baseAsset}/{pair?.quoteAsset}
+            </Text>
+            <CandleChart symbol={symbol} orderLines={orderLines} height={Math.max(260, windowHeight - (desktop ? 260 : 330))} terminal={desktop} phoneTools={!desktop} onClose={() => setFullChart(false)} />
+          </ScrollView>
+        </SafeAreaView>
       </Modal>
     ) : null;
 
@@ -957,7 +960,7 @@ export function TradeScreen({ initialSymbol, onOpenBook, onOpenHistory, onExplai
         {viewSelector}
         {symbol !== null && terminalMode === 'pro' ? (
           <View style={styles.phoneChart}>
-            <CandleChart symbol={symbol} orderLines={orderLines} height={260} toolColumn onFullscreen={() => setFullChart(true)} />
+            <CandleChart symbol={symbol} orderLines={orderLines} height={260} phoneTools onFullscreen={() => setFullChart(true)} />
           </View>
         ) : symbol !== null ? (
           <Button compact label="График на весь экран" variant="secondary" onPress={() => setFullChart(true)} />
@@ -1082,7 +1085,8 @@ const styles = StyleSheet.create({
   stopKinds: { gap: spacing.xs },
   panelChips: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs },
   modeControl: { alignSelf: 'flex-end', width: 168, marginBottom: spacing.sm },
-  fullChart: { flex: 1, backgroundColor: colors.background, padding: spacing.lg, paddingTop: spacing.xxl, gap: spacing.sm },
+  fullChart: { flex: 1, backgroundColor: colors.background },
+  fullChartContent: { padding: spacing.lg, gap: spacing.sm },
   kindChips: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs },
   formError: { color: colors.negative, marginTop: spacing.xs },
   formTop: { marginTop: spacing.lg },

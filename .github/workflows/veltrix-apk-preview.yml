@@ -186,7 +186,9 @@ jobs:
             adb install VeltriX.apk
             mkdir -p android-smoke
             maestro test tools/android-e2e/public-smoke.yaml -e EMAIL="$SMOKE_EMAIL" -e PASSWORD="$SMOKE_PASSWORD" --format junit --output android-smoke/report.xml --test-output-dir "$GITHUB_WORKSPACE/android-smoke"
-            test "$(find android-smoke -name '*.png' | wc -l)" -ge 9
+            for screenshot in 01-welcome 02-demo-home 03-portfolio 04-session-restored 05-assets 06-native-spot 07-services-search 08-own-markets 09-watchlist 10-terminal-lite 11-terminal-full-chart 12-terminal-pro; do
+              test -n "$(find android-smoke -name "${screenshot}.png" -print -quit)" || { echo "::error::Missing screenshot ${screenshot}.png"; exit 1; }
+            done
       - name: Remove the temporary smoke-test account
         if: always() && env.SMOKE_PASSWORD != ''
         run: node tools/deploy-check/remove-smoke-account.mjs

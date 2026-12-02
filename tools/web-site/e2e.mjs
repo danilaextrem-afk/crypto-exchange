@@ -555,6 +555,19 @@ for (const [label, viewport] of [
     const tabs = await p.getByRole('tab', { name: 'Активы' }).boundingBox();
     if (tabs === null || tabs.y < viewport.height - 120) throw new Error(`tabs are not at the bottom (y=${tabs?.y})`);
     await p.screenshot({ path: join(screens, `11-terminal-${label}.png`) });
+    if (label === 'phone') {
+      await p.setViewportSize({ width: 320, height: 640 });
+      await p.getByRole('button', { name: 'График на весь экран', exact: true }).click();
+      const closeChart = p.getByRole('button', { name: 'Закрыть полноэкранный график', exact: true });
+      await closeChart.waitFor();
+      await p.screenshot({ path: join(screens, '13-full-chart-320.png') });
+      await closeChart.click();
+      await p.getByRole('tab', { name: 'Lite', exact: true }).click();
+      await p.getByRole('button', { name: 'График на весь экран', exact: true }).click();
+      await closeChart.click();
+      const narrowOverflow = await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      if (narrowOverflow > 1) throw new Error(`terminal overflows at 320px by ${narrowOverflow}px`);
+    }
   });
   await ctx.close();
 }
