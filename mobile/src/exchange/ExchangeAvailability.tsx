@@ -9,12 +9,14 @@ import { formatPercent, formatPrice, formatTime } from '../utils/format';
 import { colors, radius, spacing, typography } from '../theme';
 import { Card, ListRow, Pill, SectionLabel } from '../ui/kit';
 import { readable } from '../ui/layout';
+import { IndependentSpotMarket } from './IndependentSpotMarket';
 import { exchangeStatusLabel, useExchangeAvailability } from './useExchangeAvailability';
 
 type Icon = keyof typeof MaterialIcons.glyphMap;
 
-export function TradingAvailability({ market, onMarket, onDemo, onFuturesDemo, onOpenCoin }: {
+export function TradingAvailability({ market, initialSymbol, onMarket, onDemo, onFuturesDemo, onOpenCoin }: {
   market: 'spot' | 'futures';
+  initialSymbol?: string;
   onMarket: () => void;
   onDemo: () => void;
   onFuturesDemo?: () => void;
@@ -33,6 +35,9 @@ export function TradingAvailability({ market, onMarket, onDemo, onFuturesDemo, o
           : 'Контракты и управление фьючерсными позициями VeltriX.'}
       />
       {status.state === 'unconfirmed' ? <StatusRetry onPress={retry} /> : null}
+      {spot && status.state === 'ready' && status.availability.spot?.state === 'AVAILABLE' ? (
+        <IndependentSpotMarket initialSymbol={initialSymbol} onRefresh={retry} />
+      ) : null}
       <View style={styles.actions}>
         <Button label="Обзор рынка" variant="secondary" onPress={onMarket} />
         {spot || onFuturesDemo === undefined

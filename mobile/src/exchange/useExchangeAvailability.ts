@@ -37,6 +37,6 @@ export function exchangeStatusLabel(status: Status, capability: ExchangeCapabili
   if (status.state === 'loading') return 'Проверяем статус…';
   if (status.state === 'unconfirmed') return 'Статус недоступен';
   const entry = status.availability[capability];
-  if (entry?.state === 'AVAILABLE') return 'Требуется обновление клиента';
+  if (entry?.state === 'AVAILABLE') return capability === 'spot' ? 'Тестовый спот доступен' : 'Требуется обновление клиента';
   return entry?.state === 'CLOSED' ? 'Закрыто' : 'Статус недоступен';
 }
