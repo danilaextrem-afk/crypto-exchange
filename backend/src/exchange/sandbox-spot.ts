@@ -80,6 +80,27 @@ export class SandboxSpot {
     return readSpotMarketEvents(this.db, this.settlement.market().symbol, after, limit);
   }
 
+  executions(userId: string, before: string | null, limit: number) {
+    const { symbol, base, quote } = this.settlement.market();
+    const newest = before === null ? 9223372036854775807n : BigInt(before) - 1n;
+    const rows = this.db.all<{
+      id: string; orderId: string; symbol: string; side: 'BUY' | 'SELL'; role: 'maker' | 'taker';
+      price: string; quantity: string; fee: string; feeAsset: string; executedAt: number;
+    }>(
+      `SELECT CAST(t.id AS TEXT) AS id, CAST(o.seq AS TEXT) AS orderId, t.symbol, o.side,
+         CASE WHEN t.maker_seq = o.seq THEN 'maker' ELSE 'taker' END AS role,
+         t.price, t.quantity, CASE WHEN t.maker_seq = o.seq THEN t.maker_fee ELSE t.taker_fee END AS fee,
+         CASE WHEN o.side = 'BUY' THEN ? ELSE ? END AS feeAsset, t.executed_at AS executedAt
+       FROM exchange_spot_orders o
+       JOIN exchange_spot_trades t ON t.maker_seq = o.seq OR t.taker_seq = o.seq
+       WHERE o.account_id = ? AND t.symbol = ? AND t.id <= ?
+       ORDER BY t.id DESC LIMIT ?`,
+      base, quote, userId, symbol, newest, limit + 1,
+    );
+    const items = rows.slice(0, limit);
+    return { items, nextCursor: rows.length > limit ? items.at(-1)!.id : null };
+  }
+
   assertAccountCanDelete(userId: string): void {
     const pending = this.db.get(
       'SELECT 1 FROM exchange_spot_commands WHERE account_id = ? AND result IS NULL LIMIT 1', userId,

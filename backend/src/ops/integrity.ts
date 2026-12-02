@@ -1,5 +1,6 @@
 import { Decimal } from '../common/decimal.ts';
 import type { Database } from '../db/database.ts';
+import { checkSpotIntegrity } from '../exchange/spot-integrity.ts';
 
 /**
  * Data integrity check of the DEMO accounting (Phase 10). Read-only; safe on a live database.
@@ -35,7 +36,7 @@ function dec(value: string): Decimal | null {
   return Decimal.tryParse(value);
 }
 
-export function checkIntegrity(db: Database, now: () => number = Date.now): IntegrityReport {
+export function checkIntegrity(db: Database, now: () => number = Date.now, sandboxSpot = false): IntegrityReport {
   const started = now();
   const violations: IntegrityViolation[] = [];
   let total = 0;
@@ -105,5 +106,6 @@ export function checkIntegrity(db: Database, now: () => number = Date.now): Inte
     accounts.add(userId);
   }
 
+  if (sandboxSpot) checkSpotIntegrity(db, ({ check, userId, asset, detail }) => add(check, userId, asset, detail));
   return { ok: total === 0, checkedAccounts: accounts.size, violations, truncated: total > violations.length, durationMs: now() - started };
 }

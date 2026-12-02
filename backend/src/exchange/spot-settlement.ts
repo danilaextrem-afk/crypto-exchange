@@ -6,6 +6,7 @@ import { SpotLedger } from './spot-ledger.ts';
 import type { SpotBalance } from './spot-ledger.ts';
 import { planSpotMatch } from './spot-match.ts';
 import type { SpotSide } from './spot-match.ts';
+import { spotFee, SPOT_FEE_ACCOUNT } from './spot-fees.ts';
 
 export interface SpotInstrument {
   symbol: string;
@@ -141,23 +142,31 @@ export class SpotSettlement {
 
     let release = Decimal.parse(plan.cancelled);
     if (side === 'BUY') release = release.mul(price);
-    for (const fill of plan.fills) {
+    const feeAccount = balance(SPOT_FEE_ACCOUNT, 'AVAILABLE');
+    const fills = plan.fills.map((fill) => {
       const maker = byId.get(fill.makerId)!;
       const buyer = side === 'BUY' ? accountId : maker.accountId;
       const seller = side === 'SELL' ? accountId : maker.accountId;
       const size = Decimal.parse(fill.quantity);
       const executionPrice = Decimal.parse(fill.price);
-      move(base, balance(seller, 'LOCKED'), balance(buyer, 'AVAILABLE'), size);
-      move(quote, balance(buyer, 'LOCKED'), balance(seller, 'AVAILABLE'), size.mul(executionPrice));
+      const value = size.mul(executionPrice);
+      const buyerFee = spotFee(size, side === 'BUY' ? 'taker' : 'maker');
+      const sellerFee = spotFee(value, side === 'SELL' ? 'taker' : 'maker');
+      const baseLocked = balance(seller, 'LOCKED');
+      const quoteLocked = balance(buyer, 'LOCKED');
+      move(base, baseLocked, balance(buyer, 'AVAILABLE'), size.sub(buyerFee));
+      move(base, baseLocked, feeAccount, buyerFee);
+      move(quote, quoteLocked, balance(seller, 'AVAILABLE'), value.sub(sellerFee));
+      move(quote, quoteLocked, feeAccount, sellerFee);
       if (side === 'BUY') release = release.add(size.mul(price.sub(executionPrice)));
-    }
+      return { fill, maker, makerFee: side === 'BUY' ? sellerFee : buyerFee, takerFee: side === 'BUY' ? buyerFee : sellerFee };
+    });
     if (transfers.length > 0) {
       move(reserveAsset, locked, available, release);
       this.ledger.postBatch(`command:${id}`, transfers);
     }
 
-    for (const fill of plan.fills) {
-      const maker = byId.get(fill.makerId)!;
+    for (const { fill, maker } of fills) {
       this.db.run('UPDATE exchange_spot_orders SET resting = ?, filled = ? WHERE seq = ?',
         fill.makerRemaining, Decimal.parse(maker.filled).add(Decimal.parse(fill.quantity)).toString(), maker.id);
     }
@@ -166,10 +175,10 @@ export class SpotSettlement {
       id, symbol, accountId, side, price.toString(), quantity.toString(), plan.filled, plan.resting, plan.cancelled,
     );
     const executedAt = plan.fills.length > 0 ? this.timestamp() : 0;
-    const trades = plan.fills.map((fill) => {
+    const trades = fills.map(({ fill, makerFee, takerFee }) => {
       const trade = this.db.get<{ id: string }>(
-        'INSERT INTO exchange_spot_trades (symbol, maker_seq, taker_seq, price, quantity, executed_at) VALUES (?, ?, ?, ?, ?, ?) RETURNING CAST(id AS TEXT) AS id',
-        symbol, fill.makerId, id, fill.price, fill.quantity, executedAt,
+        'INSERT INTO exchange_spot_trades (symbol, maker_seq, taker_seq, price, quantity, executed_at, maker_fee, taker_fee) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING CAST(id AS TEXT) AS id',
+        symbol, fill.makerId, id, fill.price, fill.quantity, executedAt, makerFee.toString(), takerFee.toString(),
       )!;
       return { kind: 'trade', id: trade.id, symbol, price: fill.price, quantity: fill.quantity, takerSide: side, executedAt };
     });
