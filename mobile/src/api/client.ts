@@ -8,10 +8,10 @@
  * for the screen. A 401 UNAUTHORIZED on a signed-in call clears the stored session and calls
  * `onSessionExpired`, so the app returns to the sign-in screen instead of failing silently.
  */
-import { independentSpotSequence, parseIndependentSpotBalances, parseIndependentSpotOrders } from './independentSpotAccount';
-import type { IndependentSpotBalance, IndependentSpotOrderPage } from './independentSpotAccount';
-import { parseIndependentSpotBook, parseIndependentSpotMarkets } from './independentSpot';
-import type { IndependentSpotBook, IndependentSpotMarket } from './independentSpot';
+import { independentSpotSequence, parseIndependentSpotBalances, parseIndependentSpotOrders } from './independentSpotAccount.ts';
+import type { IndependentSpotBalance, IndependentSpotOrderPage } from './independentSpotAccount.ts';
+import { parseIndependentSpotBook, parseIndependentSpotMarkets } from './independentSpot.ts';
+import type { IndependentSpotBook, IndependentSpotMarket } from './independentSpot.ts';
 import type {
   AdminMeView,
   AdminOverview,
