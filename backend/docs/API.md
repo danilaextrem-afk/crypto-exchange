@@ -24,7 +24,7 @@
 
 ### `GET /v1/exchange/availability`
 
-Публичный статус собственных возможностей VeltriX. В `data` возвращаются `version: 1` и `capabilities` с ключами `spot`, `futures`, `funding`, `deposits`, `withdrawals`, `transfers`. Сейчас каждая возможность имеет `state: "CLOSED"` и код причины отключения. Формат закреплён в [JSON Schema](../../docs/exchange/independent-v1.schemas.json).
+Публичный статус собственных возможностей VeltriX. В `data` возвращаются `version: 1` и `capabilities` с ключами `spot`, `futures`, `funding`, `deposits`, `withdrawals`, `transfers`. Вне локального sandbox все возможности закрыты. В sandbox `spot` доступен для лимитных заявок вне режима обслуживания. Формат закреплён в [JSON Schema](../../docs/exchange/independent-v1.schemas.json).
 
 ### `GET /v1/exchange/markets`
 
@@ -33,6 +33,22 @@
 ### `GET /v1/exchange/markets/{id}/book`
 
 `id` — символ из каталога, например `BTCUSDT`. Возвращает `data.symbol`, `sequence` строкой, `bids`, `asks` и `serverTime` в миллисекундах. Пустой стакан возвращает пустые массивы с HTTP 200. Неизвестный символ в sandbox возвращает `404 UNKNOWN_SYMBOL`. Вне sandbox возвращает `503 FEATURE_DISABLED` с тем же кодом причины, что и каталог.
+
+### 🔒 `GET /v1/exchange/accounts`
+
+Только локальный sandbox. Возвращает `data.balances` с доступным и зарезервированным количеством по каждому активу независимого спота.
+
+### 🔒 `POST /v1/exchange/spot/orders`
+
+Только локальный sandbox. Тело `{ clientRequestId, symbol, type, side, limitPrice, quantity, timeInForce }`. Тип `LIMIT`, цена и количество — десятичные строки. Возвращает квитанцию очереди с HTTP 202 для ожидающей команды или HTTP 200 при повторе обработанной команды. Другие параметры с тем же ключом возвращают `409 IDEMPOTENCY_CONFLICT`.
+
+### 🔒 `POST /v1/exchange/spot/orders/{id}/cancel`
+
+Только локальный sandbox. Тело `{ clientRequestId }`. Команда отмены попадает в ту же очередь и работает в режиме обслуживания. Расчёт проверяет владельца заявки.
+
+### 🔒 `GET /v1/exchange/spot/commands/{id}`
+
+Только локальный sandbox. Возвращает `data.sequence`, `state` и `result` своей команды. Чужой или неизвестный идентификатор возвращает HTTP 404. См. формат результата в [контракте независимой биржи](../../docs/exchange/INDEPENDENT-API-V1.md).
 
 ### `GET /v1/config`
 Публичная конфигурация (`PublicConfig`): `dataMode` (`live` | `simulated` — приложение обязано показать плашку «симуляция»), `defaultSymbol`, `pairs` (id монеты CoinGecko `coinId` или `null` — связывайте страницу монеты с парой только по нему, не по тикеру; шаг цены, шаг и минимум количества, источник правил `exchange` | `config`), спред, параметры демо-торговли, доступность функций (`features.aiAssistant`, `aiSupport`, `supportTickets`, `supportEmail`), префикс шлюза `marketDataPath: "/v1/cg"`.

@@ -50,9 +50,11 @@ import type { PasskeyService } from '../security/webauthn/passkey-service.ts';
 import { passkeyRoutes } from './passkey-routes.ts';
 import { liveModeRoutes } from './mode-router.ts';
 import type { LiveTradingModule } from './mode-router.ts';
-import type { SpotSettlement } from '../exchange/spot-settlement.ts';
+import type { SandboxSpot } from '../exchange/sandbox-spot.ts';
+import { isSpotSequence } from '../exchange/spot-command-queue.ts';
 
 const INDEPENDENT_ENGINE_DISABLED = 'ENGINE_NOT_ENABLED';
+const SPOT_REQUEST_ID = { max: 128, trim: false, pattern: /^[A-Za-z0-9._:-]+$/ };
 
 export interface HttpApiOptions {
   readonly config: AppConfig;
@@ -106,7 +108,7 @@ export interface HttpApiOptions {
   readonly passkeys?: PasskeyService;
   /** LIVE trading (mounted through the mode router); optional for older tests. */
   readonly live?: LiveTradingModule;
-  readonly sandboxSpot?: Pick<SpotSettlement, 'market' | 'snapshot'>;
+  readonly sandboxSpot?: SandboxSpot;
 }
 
 /** Said with every comparison: other venues' prices are never VeltriX liquidity. */
@@ -254,6 +256,10 @@ export function createHttpHandler(options: HttpApiOptions): HttpHandler {
   const now = () => clock.now();
   const ipLimiter = new RateLimiter({ ...config.api.rateLimit, maxKeys: 50_000, now });
   const orderLimiter = new RateLimiter({ ...config.api.orderRateLimit, maxKeys: 50_000, now });
+  const throttleSpotWrite = (userId: string): void => {
+    const decision = orderLimiter.take(`user:${userId}`);
+    if (!decision.allowed) throw new AppError(ErrorCodes.RATE_LIMITED, 'Too many orders, slow down', 429, { retryAfterMs: decision.retryAfterMs });
+  };
   const authLimiter = new RateLimiter({ capacity: config.auth.rateLimit.capacity, refillPerSec: config.auth.rateLimit.perMinute / 60, maxKeys: 50_000, now });
   const cors = new Set(config.api.corsAllowedOrigins);
 
@@ -459,8 +465,11 @@ function symbolFilter(url: URL): string | null {
       auth: false,
       handler: () => {
         const closed = { state: 'CLOSED', reason: INDEPENDENT_ENGINE_DISABLED };
+        const spot = options.sandboxSpot === undefined ? closed
+          : options.flags?.isOn('maintenance') ? { state: 'CLOSED', reason: ErrorCodes.MAINTENANCE }
+            : { state: 'AVAILABLE', reason: null };
         return ok({ version: 1, capabilities: {
-          spot: closed, futures: closed, funding: closed, deposits: closed, withdrawals: closed, transfers: closed,
+          spot, futures: closed, funding: closed, deposits: closed, withdrawals: closed, transfers: closed,
         } });
       },
     },
@@ -468,18 +477,68 @@ function symbolFilter(url: URL): string | null {
       method: 'GET',
       pattern: /^\/v1\/exchange\/markets$/,
       auth: false,
-      handler: () => ok({ items: [requireSandboxSpot().market()] }),
+      handler: () => ok({ items: [requireSandboxSpot().settlement.market()] }),
     },
     {
       method: 'GET',
       pattern: /^\/v1\/exchange\/markets\/([^/]+)\/book$/,
       auth: false,
       handler: ({ params }) => {
-        const spot = requireSandboxSpot();
+        const spot = requireSandboxSpot().settlement;
         if (params[0] !== spot.market().symbol) throw new AppError(ErrorCodes.UNKNOWN_SYMBOL, 'Unknown independent spot market', 404);
         return ok(spot.snapshot());
       },
     },
+    ...(options.sandboxSpot ? [
+      {
+        method: 'GET',
+        pattern: /^\/v1\/exchange\/accounts$/,
+        auth: true,
+        handler: ({ auth }) => ok(requireSandboxSpot().balances(auth.userId)),
+      },
+      {
+        method: 'POST',
+        pattern: /^\/v1\/exchange\/spot\/orders$/,
+        auth: true,
+        handler: async ({ auth, body }) => {
+          throttleSpotWrite(auth.userId);
+          const reader = await body();
+          const key = reader.string('clientRequestId', SPOT_REQUEST_ID);
+          const symbol = reader.string('symbol', { min: 2, max: 24, pattern: /^[A-Z0-9]+$/, trim: false });
+          reader.oneOf('type', ['LIMIT']);
+          const side = reader.oneOf('side', ['BUY', 'SELL']);
+          const tif = reader.oneOf('timeInForce', ['GTC', 'IOC', 'FOK', 'POST_ONLY']);
+          const limitPrice = reader.decimal('limitPrice', { positive: true }).toString();
+          const quantity = reader.decimal('quantity', { positive: true }).toString();
+          reader.finish();
+          notInMaintenance();
+          const receipt = requireSandboxSpot().enqueue(auth.userId, key, { kind: 'place', symbol, side, tif, limitPrice, quantity });
+          return ok(receipt, receipt.state === 'PENDING' ? 202 : 200);
+        },
+      },
+      {
+        method: 'POST',
+        pattern: /^\/v1\/exchange\/spot\/orders\/([^/]+)\/cancel$/,
+        auth: true,
+        handler: async ({ auth, body, params }) => {
+          throttleSpotWrite(auth.userId);
+          const orderId = params[0] ?? '';
+          if (!isSpotSequence(orderId)) throw new AppError(ErrorCodes.NOT_FOUND, 'Order not found', 404);
+          const reader = await body();
+          const key = reader.string('clientRequestId', SPOT_REQUEST_ID);
+          reader.finish();
+          const spot = requireSandboxSpot();
+          const receipt = spot.enqueue(auth.userId, key, { kind: 'cancel', symbol: spot.settlement.market().symbol, orderId });
+          return ok(receipt, receipt.state === 'PENDING' ? 202 : 200);
+        },
+      },
+      {
+        method: 'GET',
+        pattern: /^\/v1\/exchange\/spot\/commands\/([^/]+)$/,
+        auth: true,
+        handler: ({ auth, params }) => ok(requireSandboxSpot().getCommand(auth.userId, params[0] ?? '')),
+      },
+    ] satisfies Route[] : []),
 
     // ---------------------------------------------------------------- market data (public)
     {

@@ -1,6 +1,6 @@
 import { Decimal } from '../common/decimal.ts';
 import type { Database } from '../db/database.ts';
-import { SpotCommandQueue } from './spot-command-queue.ts';
+import { isSpotSequence, SpotCommandQueue } from './spot-command-queue.ts';
 import type { SpotCommand } from './spot-command-queue.ts';
 import { SpotLedger } from './spot-ledger.ts';
 import type { SpotBalance } from './spot-ledger.ts';
@@ -184,7 +184,7 @@ export class SpotSettlement {
   }
 
   private cancel(orderId: string, accountId: string, commandId: string) {
-    if (!/^[1-9][0-9]{0,18}$/.test(orderId) || BigInt(orderId) > 9223372036854775807n) return rejected('ORDER_NOT_OPEN');
+    if (!isSpotSequence(orderId)) return rejected('ORDER_NOT_OPEN');
     const { symbol, base, quote } = this.instrument;
     const order = this.db.get<Pick<OrderRow, 'resting' | 'price' | 'side'>>(
       "SELECT resting, price, side FROM exchange_spot_orders WHERE symbol = ? AND account_id = ? AND seq = ? AND resting <> '0'",

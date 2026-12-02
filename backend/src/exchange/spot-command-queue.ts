@@ -8,6 +8,18 @@ export type SpotCommand =
 type Json = null | boolean | string | number | Json[] | { [key: string]: Json };
 type CommandRow = { sequence: string; accountId: string; payload: string; result: string | null };
 
+function receipt(row: Pick<CommandRow, 'sequence' | 'result'>) {
+  return {
+    sequence: row.sequence,
+    state: row.result === null ? 'PENDING' as const : 'PROCESSED' as const,
+    result: row.result === null ? null : JSON.parse(row.result) as Json,
+  };
+}
+
+export function isSpotSequence(value: string): boolean {
+  return /^[1-9][0-9]{0,18}$/.test(value) && BigInt(value) <= 9223372036854775807n;
+}
+
 export class SpotCommandConflict extends Error {
   constructor() {
     super('Idempotency key already used with a different spot command');
@@ -51,7 +63,6 @@ export class SpotCommandQueue {
     this.db = db;
   }
 
-  /** Called after validation by a future authenticated intake service. */
   enqueue(accountId: string, key: string, command: SpotCommand): { sequence: string; state: 'PENDING' | 'PROCESSED'; result: Json; replayed: boolean } {
     validateIntake(accountId, key, command);
     // Project known fields in a fixed order so semantically identical requests replay.
@@ -68,8 +79,17 @@ export class SpotCommandQueue {
         accountId, key,
       )!;
       if (row.payload !== payload) throw new SpotCommandConflict();
-      return { sequence: row.sequence, state: row.result === null ? 'PENDING' : 'PROCESSED', result: row.result === null ? null : JSON.parse(row.result) as Json, replayed: !inserted };
+      return { ...receipt(row), replayed: !inserted };
     });
+  }
+
+  get(accountId: string, sequence: string) {
+    if (!isSpotSequence(sequence)) return null;
+    const row = this.db.get<Pick<CommandRow, 'sequence' | 'result'>>(
+      'SELECT CAST(seq AS TEXT) AS sequence, result FROM exchange_spot_commands WHERE seq = ? AND account_id = ?',
+      sequence, accountId,
+    );
+    return row === undefined ? null : receipt(row);
   }
 
   /**

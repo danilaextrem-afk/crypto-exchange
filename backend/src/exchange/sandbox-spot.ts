@@ -1,0 +1,85 @@
+import { AppError, ErrorCodes } from '../common/errors.ts';
+import type { Database } from '../db/database.ts';
+import { SpotCommandConflict, SpotCommandQueue } from './spot-command-queue.ts';
+import type { SpotCommand } from './spot-command-queue.ts';
+import { SpotLedger } from './spot-ledger.ts';
+import { SpotSettlement } from './spot-settlement.ts';
+import type { SpotInstrument } from './spot-settlement.ts';
+
+/** Entry point for the local sandbox app. Its ledger and matching engine have no external venue. */
+export class SandboxSpot {
+  readonly settlement: SpotSettlement;
+  private readonly db: Database;
+  private readonly now: () => number;
+  private readonly queue: SpotCommandQueue;
+  private readonly ledger: SpotLedger;
+
+  constructor(db: Database, instrument: SpotInstrument, now: () => number) {
+    this.db = db;
+    this.now = now;
+    this.settlement = new SpotSettlement(db, instrument, now);
+    this.queue = new SpotCommandQueue(db);
+    this.ledger = new SpotLedger(db);
+  }
+
+  /** Called in the same transaction that creates the sandbox user's account. */
+  fund(userId: string): void {
+    const { symbol, base, quote } = this.settlement.market();
+    this.ledger.issueSandbox(`signup:${userId}:${symbol}:base`, userId, base, '1');
+    this.ledger.issueSandbox(`signup:${userId}:${symbol}:quote`, userId, quote, '10000');
+  }
+
+  balances(userId: string) {
+    const { base, quote } = this.settlement.market();
+    return this.db.transaction(() => ({
+      balances: [base, quote].map((asset) => ({
+        account: 'spot' as const,
+        asset,
+        available: this.ledger.balance({ accountId: userId, bucket: 'AVAILABLE' }, asset),
+        locked: this.ledger.balance({ accountId: userId, bucket: 'LOCKED' }, asset),
+      })),
+      serverTime: this.now(),
+    }));
+  }
+
+  enqueue(userId: string, key: string, command: SpotCommand) {
+    if (command.symbol !== this.settlement.market().symbol) {
+      throw new AppError(ErrorCodes.UNKNOWN_SYMBOL, 'Unknown independent spot market', 404);
+    }
+    try {
+      return this.db.transaction(() => {
+        // The account could have changed while HTTP was reading the request body.
+        const account = this.db.get<{ suspended_at: number | null }>('SELECT suspended_at FROM users WHERE id = ?', userId);
+        if (account === undefined) throw new AppError(ErrorCodes.UNAUTHORIZED, 'Account no longer exists', 401);
+        if (account.suspended_at !== null) throw new AppError(ErrorCodes.ACCOUNT_SUSPENDED, 'Account is suspended', 403);
+        return this.queue.enqueue(userId, key, command);
+      });
+    } catch (error) {
+      if (error instanceof SpotCommandConflict) throw new AppError(ErrorCodes.IDEMPOTENCY_CONFLICT, error.message, 409);
+      throw error;
+    }
+  }
+
+  getCommand(userId: string, sequence: string) {
+    const command = this.queue.get(userId, sequence);
+    if (command === null) throw new AppError(ErrorCodes.NOT_FOUND, 'Spot command not found', 404);
+    return command;
+  }
+
+  assertAccountCanDelete(userId: string): void {
+    const pending = this.db.get(
+      'SELECT 1 FROM exchange_spot_commands WHERE account_id = ? AND result IS NULL LIMIT 1', userId,
+    );
+    const resting = this.db.get(
+      "SELECT 1 FROM exchange_spot_orders WHERE account_id = ? AND resting <> '0' LIMIT 1", userId,
+    );
+    if (pending || resting) throw new AppError(ErrorCodes.LIMIT_REACHED, 'Resolve pending spot commands and cancel open orders first', 409);
+  }
+
+  processBatch(): void {
+    // Bound the time spent on synchronous SQLite before yielding to the HTTP server.
+    for (let count = 0; count < 16; count += 1) {
+      if (this.settlement.processNext() === null) break;
+    }
+  }
+}

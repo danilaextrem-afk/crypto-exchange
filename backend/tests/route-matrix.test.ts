@@ -117,6 +117,7 @@ describe('route table', () => {
     assert.deepEqual(routes.map(template).filter((name) => name.includes('/v1/exchange/')), [
       'GET /v1/exchange/availability', 'GET /v1/exchange/markets', 'GET /v1/exchange/markets/{id}/book',
     ]);
+    assert.equal((await http(stack, '/v1/exchange/spot/orders', jsonPost({}))).status, 404);
     for (const path of ['/v1/exchange/markets', '/v1/exchange/markets/BTCUSDT/book']) {
       const response = await http(stack, path);
       assert.equal(response.status, 503);
