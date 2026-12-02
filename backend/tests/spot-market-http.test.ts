@@ -124,6 +124,75 @@ test('sandbox registers, matches and cancels via HTTP, with persistent commands 
   assert.deepEqual(new SpotLedger(stack.app.db).reconcile(), []);
 });
 
+test('sandbox order history is durable, private, filtered and paginates by exclusive sequence', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'veltrix-spot-orders-'));
+  const env = { DATABASE_PATH: join(directory, 'sandbox.sqlite'), MARKET_DATA_MODE: 'simulated' };
+  const clock = new ManualClock();
+  const start = () => startStack('ws://127.0.0.1:1', env, undefined, { clock, sandboxSpot: instrument });
+  let stack = await start();
+  t.after(async () => {
+    await stack.app.stop();
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  assert.equal((await http(stack, ordersPath)).status, 401);
+  const seller = await register(stack);
+  const buyer = await register(stack);
+  const list = async (user: TestUser, query = '') => {
+    const response = await http(stack, ordersPath + query, { headers: user.auth });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    return response.body.data;
+  };
+  const post = async (user: TestUser, path: string, input: unknown): Promise<string> => {
+    const response = await http(stack, path, jsonPost(input, user.auth));
+    assert.equal(response.status, 202);
+    return response.body.data.sequence as string;
+  };
+  const sell = { type: 'LIMIT', symbol: 'BTCUSDT', side: 'SELL', limitPrice: '10', quantity: '0.6', timeInForce: 'GTC' };
+  const first = await post(seller, ordersPath, { ...sell, clientRequestId: 'first' });
+  assert.deepEqual(await list(seller), { items: [], nextCursor: null });
+  clock.advance(100);
+  const createdAt = clock.now();
+  const open = {
+    id: first, symbol: 'BTCUSDT', side: 'SELL', type: 'LIMIT', limitPrice: '10', quantity: '0.6',
+    filledQuantity: '0', remainingQuantity: '0.6', cancelledQuantity: '0', timeInForce: 'GTC',
+    status: 'OPEN', createdAt, updatedAt: createdAt,
+  };
+  assert.deepEqual(await list(seller, '?status=OPEN'), { items: [open], nextCursor: null });
+  assert.deepEqual(await list(buyer), { items: [], nextCursor: null });
+  const second = await post(seller, ordersPath, { ...sell, quantity: '0.2', limitPrice: '15', timeInForce: 'POST_ONLY', clientRequestId: 'second' });
+  const buy = await post(buyer, ordersPath, { ...sell, side: 'BUY', quantity: '0.2', timeInForce: 'IOC', clientRequestId: 'buy' });
+  clock.advance(100);
+  const updatedAt = clock.now();
+  const partial = { ...open, status: 'PARTIALLY_FILLED', filledQuantity: '0.2', remainingQuantity: '0.4', updatedAt };
+  assert.deepEqual(await list(seller, '?status=PARTIALLY_FILLED'), { items: [partial], nextCursor: null });
+  const filled = await list(buyer, '?status=FILLED');
+  assert.equal(filled.items.length, 1);
+  assert.equal(filled.items[0].id, buy);
+  assert.equal(filled.items[0].timeInForce, 'IOC');
+  const page = await list(seller, '?limit=1');
+  assert.equal(page.items[0].id, second);
+  assert.equal(page.items[0].timeInForce, 'POST_ONLY');
+  assert.equal(page.nextCursor, second);
+  assert.deepEqual(await list(seller, '?limit=1&before=' + page.nextCursor), { items: [partial], nextCursor: null });
+
+  for (const query of ['?before=0', '?before=9223372036854775808', '?limit=201', '?status=missing']) {
+    assert.equal((await http(stack, ordersPath + query, { headers: seller.auth })).status, 400);
+  }
+  await stack.app.stop();
+  stack = await start();
+  assert.deepEqual(await list(seller, '?limit=1&before=' + second), { items: [partial], nextCursor: null });
+  stack.app.flags.set('maintenance', true, 'test');
+  await post(seller, ordersPath + '/' + first + '/cancel', { clientRequestId: 'cancel' });
+  clock.advance(100);
+  assert.deepEqual(await list(seller, '?status=CANCELLED'), {
+    items: [{ ...partial, status: 'CANCELLED', remainingQuantity: '0', cancelledQuantity: '0.4', updatedAt: clock.now() }],
+    nextCursor: null,
+  });
+  assert.deepEqual(await list(buyer, '?status=CANCELLED'), { items: [], nextCursor: null });
+});
+
 test('spot sandbox rejects a nonlocal server, live data mode, and LIVE trading', () => {
   const local = loadConfig({ ...TEST_ENV, MARKET_DATA_MODE: 'simulated' });
   assert.throws(() => createApp({ ...local, nodeEnv: 'production' }, { sandboxSpot: instrument }),

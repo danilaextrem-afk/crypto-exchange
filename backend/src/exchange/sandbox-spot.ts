@@ -6,7 +6,29 @@ import type { SpotCommand } from './spot-command-queue.ts';
 import { SpotLedger } from './spot-ledger.ts';
 import { SpotSettlement } from './spot-settlement.ts';
 import type { SpotInstrument } from './spot-settlement.ts';
+import type { SpotSide, SpotTif } from './spot-match.ts';
 import { readSpotCandles, readSpotMarketEvents, readSpotTrades } from './spot-market-history.ts';
+
+export type SpotOrderStatus = 'OPEN' | 'PARTIALLY_FILLED' | 'FILLED' | 'CANCELLED';
+export function isSpotOrderStatus(value: string): value is SpotOrderStatus {
+  return value === 'OPEN' || value === 'PARTIALLY_FILLED' || value === 'FILLED' || value === 'CANCELLED';
+}
+
+interface SpotOrder {
+  id: string;
+  symbol: string;
+  side: SpotSide;
+  type: 'LIMIT';
+  limitPrice: string;
+  quantity: string;
+  filledQuantity: string;
+  remainingQuantity: string;
+  cancelledQuantity: string;
+  timeInForce: SpotTif;
+  status: SpotOrderStatus;
+  createdAt: number;
+  updatedAt: number;
+}
 
 /** Entry point for the local sandbox app. Its ledger and matching engine have no external venue. */
 export class SandboxSpot {
@@ -78,6 +100,30 @@ export class SandboxSpot {
 
   marketEvents(after: string, limit: number) {
     return readSpotMarketEvents(this.db, this.settlement.market().symbol, after, limit);
+  }
+
+  orders(userId: string, before: string | null, limit: number, status: SpotOrderStatus | null) {
+    const { symbol } = this.settlement.market();
+    const newest = before === null ? 9223372036854775807n : BigInt(before) - 1n;
+    const rows = this.db.all<SpotOrder>(
+      `SELECT CAST(o.seq AS TEXT) AS id, o.symbol, o.side, 'LIMIT' AS type,
+         o.price AS limitPrice, o.quantity, o.filled AS filledQuantity,
+         o.resting AS remainingQuantity, o.cancelled AS cancelledQuantity,
+         c.payload ->> '$.tif' AS timeInForce,
+         CASE WHEN o.resting <> '0' AND o.filled = '0' THEN 'OPEN'
+              WHEN o.resting <> '0' THEN 'PARTIALLY_FILLED'
+              WHEN o.cancelled <> '0' THEN 'CANCELLED'
+              ELSE 'FILLED' END AS status,
+         o.created_at AS createdAt, o.updated_at AS updatedAt
+       FROM exchange_spot_orders o
+       JOIN exchange_spot_commands c ON c.seq = o.seq
+       WHERE o.account_id = ? AND o.symbol = ? AND o.seq <= ?
+         AND (? IS NULL OR status = ?)
+       ORDER BY o.seq DESC LIMIT ?`,
+      userId, symbol, newest, status, status, limit + 1,
+    );
+    const items = rows.slice(0, limit);
+    return { items, nextCursor: rows.length > limit ? items.at(-1)!.id : null };
   }
 
   executions(userId: string, before: string | null, limit: number) {
