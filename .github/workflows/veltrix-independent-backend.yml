@@ -1,9 +1,9 @@
 name: VeltriX independent backend verification
 on:
   push:
-    branches: [dev1/independent-spot-matching, dev1/independent-spot-ledger, dev1/independent-spot-settlement, dev1/independent-combined-qa, dev1/spot-durability-intake]
+    branches: [dev1/independent-spot-matching, dev1/independent-spot-ledger, dev1/independent-spot-settlement, dev1/independent-combined-qa, dev1/spot-durability-intake, dev1/sandbox-spot-market-reads]
   pull_request:
-    branches: [dev1/independent-spot-settlement, dev1/independent-spot-ledger, dev1/independent-api-contract, dev1/release-integration-audit, veltrix-final-release, veltrix, dev2/market-watchlist]
+    branches: [dev1/independent-spot-settlement, dev1/independent-spot-ledger, dev1/independent-api-contract, dev1/release-integration-audit, veltrix-final-release, veltrix, dev2/market-watchlist, dev1/spot-durability-intake]
   workflow_dispatch:
 permissions:
   contents: read

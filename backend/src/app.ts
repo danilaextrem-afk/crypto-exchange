@@ -68,6 +68,8 @@ import { PasskeyService } from './security/webauthn/passkey-service.ts';
 import { readPasskeyConfig } from './security/webauthn/passkey-config.ts';
 import { createLiveMode } from './api/mode-router.ts';
 import type { LiveTradingDeps, LiveTradingModule } from './api/mode-router.ts';
+import { SpotSettlement } from './exchange/spot-settlement.ts';
+import type { SpotInstrument } from './exchange/spot-settlement.ts';
 
 export interface AppDeps {
   readonly clock?: Clock;
@@ -87,6 +89,8 @@ export interface AppDeps {
    * only the Null providers exist there. Providers of kind 'test' are refused when NODE_ENV=production.
    */
   readonly complianceProviders?: Partial<ComplianceProviders>;
+  /** One local sandbox instrument, supplied only by the development runner or tests. */
+  readonly sandboxSpot?: SpotInstrument;
 }
 
 export interface App {
@@ -180,11 +184,16 @@ export async function prepareDatabase(config: AppConfig, deps: Pick<AppDeps, 'lo
 
 /** Wires every module together. Nothing here talks to an exchange's trading API. */
 export function createApp(config: AppConfig, deps: AppDeps = {}): App {
+  if (deps.sandboxSpot && (config.nodeEnv === 'production' || config.host !== '127.0.0.1' ||
+      config.markets.dataMode !== 'simulated' || config.live?.enabled)) {
+    throw new Error('Independent spot sandbox requires a local simulated backend with LIVE disabled');
+  }
   const clock = deps.clock ?? systemClock;
   const logger = deps.logger ?? createLogger({ level: config.logLevel });
   const ids = deps.idFactory ? { idFactory: deps.idFactory } : {};
   const http = new OutboundHttp({ rules: outboundRules(config), timeoutMs: 10_000, maxBytes: 5 * 1024 * 1024, ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) });
   const db = openDatabase(config.databasePath);
+  const sandboxSpot = deps.sandboxSpot ? new SpotSettlement(db, deps.sandboxSpot, () => clock.now()) : undefined;
   const remoteBackup = createRemoteBackup(config, logger, http, deps.snapshotStore);
 
   const hub = new MarketHub({ config, clock, logger, http, ...(deps.wsFactory ? { wsFactory: deps.wsFactory } : {}) });
@@ -535,7 +544,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
     ...deps.live,
   });
   const httpLog = logger.child({ component: 'http-api' });
-  const api = createHttpHandler({ config, clock, logger: httpLog, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist, candles, marketStats, metrics, securityMonitor, gauges, dbPing, integrity: () => checkIntegrity(db, () => clock.now()), journal, liquidity, reconciliation, admin, flags, futures, community, compliance, passkeys, live, adminStatus: () => ({
+  const api = createHttpHandler({ config, clock, logger: httpLog, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist, candles, marketStats, metrics, securityMonitor, gauges, dbPing, integrity: () => checkIntegrity(db, () => clock.now()), journal, liquidity, reconciliation, admin, flags, futures, community, compliance, passkeys, live, sandboxSpot, adminStatus: () => ({
     markets: hub.pairs.map((p) => ({ symbol: p.symbol, status: p.market.getState().status })),
     liquidity: liquidity.enabled ? liquidity.views().map((v) => ({ symbol: v.symbol, quality: v.quality, sources: v.consensus.sources })) : [],
     books: reconciliation.lastReport === null ? null : { ok: reconciliation.lastReport.ok, checkedAt: reconciliation.lastReport.checkedAt },

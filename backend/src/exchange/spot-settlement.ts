@@ -74,6 +74,11 @@ export class SpotSettlement {
     });
   }
 
+  market() {
+    const { symbol, base, quote, tickSize, quantityStep, minNotional } = this.instrument;
+    return { symbol, base, quote, tickSize, qtyStep: quantityStep, minQty: quantityStep, minNotional, state: 'AVAILABLE' as const };
+  }
+
   /** Read a consistent book and outbox cursor for recovery or resubscription. */
   snapshot() {
     const { symbol } = this.instrument;

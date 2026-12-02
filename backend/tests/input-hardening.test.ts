@@ -82,15 +82,15 @@ async function send(r: RouteInfo, id: string, headers: Record<string, string>, b
   }
 }
 
-function judge(label: string, res: { status: number; text: string; headers: Headers }, problems: string[], statusOk: (s: number) => boolean = (s) => s < 500): void {
-  if (!statusOk(res.status)) problems.push(`${label} -> ${res.status} ${res.text.slice(0, 100)}`);
+function judge(label: string, res: { status: number; text: string; headers: Headers }, problems: string[], statusOk: (s: number, body: string) => boolean = (s) => s < 500): void {
+  if (!statusOk(res.status, res.text)) problems.push(`${label} -> ${res.status} ${res.text.slice(0, 100)}`);
   if (LEAK.test(res.text)) problems.push(`${label} leaks: ${res.text.slice(0, 120)}`);
   if (res.headers.get('location') !== null) problems.push(`${label} redirects to ${res.headers.get('location')}`);
   for (const [name, value] of res.headers) if (/x-injected|set-cookie: x=1/i.test(`${name}: ${value}`)) problems.push(`${label} header injection: ${name}`);
 }
 
 describe('hostile input on every route', () => {
-  it('path ids, query strings and JSON bodies: no 5xx, no leaks, no redirects, no prototype pollution, schema intact', async () => {
+  it('path ids, query strings and JSON bodies: expected statuses, no leaks, no redirects, no prototype pollution, schema intact', async () => {
     const tablesBefore = tableNames();
     const problems: string[] = [];
     let requests = 0;
@@ -99,18 +99,24 @@ describe('hostile input on every route', () => {
       const user = isOps(r) || !r.auth ? null : await freshUser(kind === 'admin' ? 'admin' : null);
       const headers: Record<string, string> = isOps(r) ? { authorization: `Bearer ${OPS}` } : user === null ? {} : user.auth;
       const label = template(r);
+      // The independent read routes explicitly return service unavailable when sandbox is off.
+      const independentRead = label === 'GET /v1/exchange/markets' || label === 'GET /v1/exchange/markets/{id}/book';
+      const statusOk = (status: number, body: string) => status < 500 || (independentRead && status === 503 &&
+        body === JSON.stringify({ ok: false, error: {
+          code: 'FEATURE_DISABLED', message: 'Independent spot market data is closed', details: { reason: 'ENGINE_NOT_ENABLED' },
+        } }));
       // Skip ONLY the calls that would end the throw-away session before the others ran; they are attacked last, per route.
       const ids = ['usr_' + 'a'.repeat(12), 'cpo_' + '0'.repeat(12), 'pk_' + '0'.repeat(36), ...HOSTILE_STRINGS.map((s) => encodeURIComponent(s)), '%', '%zz', '%c0%af', '..', '%2e%2e', '%2F', 'a/b'];
       if (/\{id\}/.test(label)) {
         for (const id of ids) {
           requests += 1;
-          judge(`${label} [id=${id.slice(0, 30)}]`, await send(r, id, headers, {}), problems, (s) => s < 500);
+          judge(`${label} [id=${id.slice(0, 30)}]`, await send(r, id, headers, {}), problems, statusOk);
         }
       }
       for (const s of HOSTILE_STRINGS) {
         if (r.method !== 'GET') break;
         requests += 1;
-        judge(`${label} [?q=${s.slice(0, 20)}]`, await send(r, 'xxx_00000000', headers, undefined, `?symbol=${encodeURIComponent(s)}&q=${encodeURIComponent(s)}&before=${encodeURIComponent(s)}&after=${encodeURIComponent(s)}&status=${encodeURIComponent(s)}&kind=${encodeURIComponent(s)}&limit=${encodeURIComponent(s)}&author=${encodeURIComponent(s)}&days=${encodeURIComponent(s)}`), problems);
+        judge(`${label} [?q=${s.slice(0, 20)}]`, await send(r, 'xxx_00000000', headers, undefined, `?symbol=${encodeURIComponent(s)}&q=${encodeURIComponent(s)}&before=${encodeURIComponent(s)}&after=${encodeURIComponent(s)}&status=${encodeURIComponent(s)}&kind=${encodeURIComponent(s)}&limit=${encodeURIComponent(s)}&author=${encodeURIComponent(s)}&days=${encodeURIComponent(s)}`), problems, statusOk);
       }
       if (r.method !== 'GET') {
         for (const body of BODIES) {
