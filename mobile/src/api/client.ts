@@ -8,6 +8,8 @@
  * for the screen. A 401 UNAUTHORIZED on a signed-in call clears the stored session and calls
  * `onSessionExpired`, so the app returns to the sign-in screen instead of failing silently.
  */
+import { independentSpotSequence, parseIndependentSpotBalances, parseIndependentSpotOrders } from './independentSpotAccount';
+import type { IndependentSpotBalance, IndependentSpotOrderPage } from './independentSpotAccount';
 import { parseIndependentSpotBook, parseIndependentSpotMarkets } from './independentSpot';
 import type { IndependentSpotBook, IndependentSpotMarket } from './independentSpot';
 import type {
@@ -218,6 +220,8 @@ interface CallOptions {
   readonly timeoutMs?: number;
   /** Phase 11: return the response text as is (CSV export). */
   readonly raw?: boolean;
+  /** Exact auth generation for private sandbox reads, including cookie-backed sign-ins. */
+  readonly sessionVersion?: number;
 }
 
 export interface ListQuery {
@@ -243,6 +247,7 @@ export class VeltrixApi {
   private readonly options: VeltrixApiOptions;
   private readonly fetchImpl: typeof fetch;
   private token: string | null | undefined = undefined;
+  private sessionVersion = 0;
 
   constructor(options: VeltrixApiOptions) {
     this.options = options;
@@ -418,6 +423,25 @@ export class VeltrixApi {
     const book = parseIndependentSpotBook(data, symbol);
     if (book === null) throw new ApiError('BAD_RESPONSE', 'Неверный формат стакана VeltriX.', 200);
     return book;
+  }
+
+  async independentSpotBalances(signal?: AbortSignal): Promise<IndependentSpotBalance[]> {
+    const data = await this.call<unknown>('GET', '/v1/exchange/accounts', { signal, sessionVersion: this.sessionVersion });
+    const balances = parseIndependentSpotBalances(data);
+    if (balances === null) throw new ApiError('BAD_RESPONSE', 'Неверный формат тестовых балансов VeltriX.', 200);
+    return balances;
+  }
+
+  async independentSpotOrders(limit: number, before: string | null = null, signal?: AbortSignal): Promise<IndependentSpotOrderPage> {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 200 || (before !== null && !independentSpotSequence(before))) {
+      throw new ApiError('BAD_RESPONSE', 'Неверная страница спотовых заявок.', 0);
+    }
+    const data = await this.call<unknown>('GET', `/v1/exchange/spot/orders${query({ limit, before })}`, {
+      signal, sessionVersion: this.sessionVersion,
+    });
+    const page = parseIndependentSpotOrders(data, before, limit);
+    if (page === null) throw new ApiError('BAD_RESPONSE', 'Неверный формат спотовых заявок VeltriX.', 200);
+    return page;
   }
 
   config(): Promise<PublicConfig> {
@@ -759,6 +783,7 @@ export class VeltrixApi {
   }
 
   private async storeToken(token: string | null): Promise<void> {
+    this.sessionVersion += 1;
     this.token = token;
     if (token === null) await this.options.tokens.clear();
     else await this.options.tokens.save(token);
@@ -773,12 +798,20 @@ export class VeltrixApi {
     const base = this.options.baseUrl;
     if (base === null) throw new ApiError('NOT_CONFIGURED', MESSAGES.NOT_CONFIGURED ?? 'Not configured', 0);
     const auth = options.auth ?? true;
+    const assertCurrentSession = () => {
+      if (options.sessionVersion !== undefined &&
+          (options.sessionVersion !== this.sessionVersion || options.signal?.aborted)) {
+        throw new ApiError('NETWORK', 'Request cancelled', 0);
+      }
+    };
+    assertCurrentSession();
     const headers: Record<string, string> = { accept: 'application/json' };
     if (this.options.clientName) headers['x-veltrix-client'] = this.options.clientName;
     if (options.body !== undefined) headers['content-type'] = 'application/json';
     let token: string | null = null;
     if (auth) {
       token = await this.currentToken();
+      assertCurrentSession();
       if (token === null) throw new ApiError('UNAUTHORIZED', MESSAGES.UNAUTHORIZED ?? 'Unauthorized', 401);
       // Website: the server sent "cookie" instead of the token; the browser sends the HttpOnly cookie itself.
       if (token !== WEB_COOKIE_SESSION) headers.authorization = `Bearer ${token}`;
@@ -811,6 +844,7 @@ export class VeltrixApi {
     } catch {
       throw new ApiError('BAD_RESPONSE', MESSAGES.BAD_RESPONSE ?? 'Bad response', response.status);
     }
+    assertCurrentSession();
     if (!response.ok) {
       if (isErrorBody(body)) {
         const error = new ApiError(body.error.code, body.error.message, response.status, body.error.details);
