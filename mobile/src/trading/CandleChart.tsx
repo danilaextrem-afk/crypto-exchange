@@ -83,7 +83,7 @@ const SIGNAL_COLOR = colors.indicatorA;
 const STOCH_D_COLOR = colors.indicatorB;
 const BB_COLOR = 'rgba(210, 245, 160, 0.55)';
 
-export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, terminal = false, toolColumn = false, onFullscreen, onClose }: { symbol: string; orderLines?: readonly OrderLine[]; height?: number; /** Desktop terminal: intervals and indicators in a toolbar above the chart. */ terminal?: boolean; /** Phone (design v3): round tools in a column over the left edge of the chart. */ toolColumn?: boolean; /** Phase 11: opens the chart full screen. */ onFullscreen?: () => void; /** Phase 11: this chart IS the full-screen one — a close button instead. */ onClose?: () => void }) {
+export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, terminal = false, phoneTools = false, onFullscreen, onClose }: { symbol: string; orderLines?: readonly OrderLine[]; height?: number; /** Desktop terminal: intervals and indicators in a toolbar above the chart. */ terminal?: boolean; /** Phone (design v3): round tools above the plot. */ phoneTools?: boolean; /** Phase 11: opens the chart full screen. */ onFullscreen?: () => void; /** Phase 11: this chart IS the full-screen one — a close button instead. */ onClose?: () => void }) {
   const [interval, setPeriod] = useState<CandleInterval>('1h');
   const [indicatorsOn, setIndicatorsOn] = useState<Record<string, boolean>>({ ...DEFAULT_INDICATORS });
   const [params, setParams] = useState(DEFAULT_PARAMS);
@@ -387,8 +387,28 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, te
           </View>
         ) : null}
       </View>
-      {toolColumn ? null : indicatorBar}
+      {phoneTools ? null : indicatorBar}
 
+      {phoneTools ? (
+        <View style={styles.phoneTools}>
+          <RoundTool
+            icon="show-chart"
+            active={INDICATORS.some((i) => indicatorsOn[i.id])}
+            hint={INDICATORS.some((i) => indicatorsOn[i.id]) ? 'Скрыть индикаторы MA' : 'Показать индикаторы MA 7 и MA 25'}
+            onPress={() => {
+              const anyOn = INDICATORS.some((i) => indicatorsOn[i.id]);
+              setIndicatorsOn((on) => (anyOn ? { ...on, ma7: false, ma25: false, ema20: false } : { ...on, ma7: true, ma25: true, ema20: false }));
+            }}
+          />
+          <RoundTool icon="multiline-chart" active={indicatorsOn.rsi === true || indicatorsOn.bb === true} hint={indicatorsOn.rsi === true || indicatorsOn.bb === true ? 'Скрыть RSI и полосы Боллинджера' : 'Показать RSI 14 и полосы Боллинджера'} onPress={() => setIndicatorsOn((on) => (on.rsi === true || on.bb === true ? { ...on, rsi: false, bb: false } : { ...on, rsi: true, bb: true }))} />
+          <RoundTool icon="tune" hint="Настройки индикаторов: MACD, Стохастик, VWAP, периоды" onPress={() => setSettingsOpen(true)} />
+          <RoundTool icon="edit" active={drawOpen} hint={drawOpen ? 'Скрыть инструменты рисования' : 'Показать инструменты рисования'} onPress={() => toggleDraw()} />
+          <RoundTool icon="add" hint="Приблизить график" onPress={() => zoom(1.4)} />
+          <RoundTool icon="remove" hint="Отдалить график" onPress={() => zoom(1 / 1.4)} />
+          {onFullscreen !== undefined ? <RoundTool icon="fullscreen" hint="График на весь экран" onPress={onFullscreen} /> : null}
+          {onClose !== undefined ? <RoundTool icon="close" hint="Закрыть полноэкранный график" onPress={onClose} /> : null}
+        </View>
+      ) : null}
       <View ref={chartRef} style={[styles.chart, { height }]} onLayout={(e) => setWidth(e.nativeEvent.layout.width)} {...responder.panHandlers} accessibilityRole="image" accessibilityHint="Проведите, чтобы листать историю; сведите или разведите пальцы для масштаба; удерживайте, чтобы увидеть цены свечи">
         {layout === null ? (
           <View style={styles.placeholder}>
@@ -496,26 +516,7 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, te
           onModeChange={setDrawMode}
           onLimit={() => setDrawNote(`Достигнут предел: ${MAX_DRAWINGS_PER_PAIR} рисунков для пары. Удалите лишние.`)}
         />
-        {toolColumn ? (
-          <View style={styles.column} pointerEvents="box-none">
-            <RoundTool
-              icon="show-chart"
-              active={INDICATORS.some((i) => indicatorsOn[i.id])}
-              hint={INDICATORS.some((i) => indicatorsOn[i.id]) ? 'Скрыть индикаторы MA' : 'Показать индикаторы MA 7 и MA 25'}
-              onPress={() => {
-                const anyOn = INDICATORS.some((i) => indicatorsOn[i.id]);
-                setIndicatorsOn((on) => (anyOn ? { ...on, ma7: false, ma25: false, ema20: false } : { ...on, ma7: true, ma25: true, ema20: false }));
-              }}
-            />
-            <RoundTool icon="multiline-chart" active={indicatorsOn.rsi === true || indicatorsOn.bb === true} hint={indicatorsOn.rsi === true || indicatorsOn.bb === true ? 'Скрыть RSI и полосы Боллинджера' : 'Показать RSI 14 и полосы Боллинджера'} onPress={() => setIndicatorsOn((on) => (on.rsi === true || on.bb === true ? { ...on, rsi: false, bb: false } : { ...on, rsi: true, bb: true }))} />
-            <RoundTool icon="tune" hint="Настройки индикаторов: MACD, Стохастик, VWAP, периоды" onPress={() => setSettingsOpen(true)} />
-            <RoundTool icon="edit" active={drawOpen} hint={drawOpen ? 'Скрыть инструменты рисования' : 'Показать инструменты рисования'} onPress={() => toggleDraw()} />
-            <RoundTool icon="add" hint="Приблизить график" onPress={() => zoom(1.4)} />
-            <RoundTool icon="remove" hint="Отдалить график" onPress={() => zoom(1 / 1.4)} />
-            {onFullscreen !== undefined ? <RoundTool icon="fullscreen" hint="График на весь экран" onPress={onFullscreen} /> : null}
-            {onClose !== undefined ? <RoundTool icon="close" hint="Закрыть полноэкранный график" onPress={onClose} /> : null}
-          </View>
-        ) : null}
+
       </View>
 
       {drawOpen ? (
@@ -593,10 +594,10 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, te
             <Segmented options={INTERVALS} value={interval} onChange={setPeriod} accessibilityLabel="Период свечи" />
           </View>
           {/* Gestures have button alternatives (HIG: don't make a gesture the only way). */}
-          {toolColumn && !scrolledBack ? null : (
+          {phoneTools && !scrolledBack ? null : (
             <View style={styles.tools}>
-              {toolColumn ? null : <ToolButton label="−" hint="Отдалить график" onPress={() => zoom(1 / 1.4)} />}
-              {toolColumn ? null : <ToolButton label="+" hint="Приблизить график" onPress={() => zoom(1.4)} />}
+              {phoneTools ? null : <ToolButton label="−" hint="Отдалить график" onPress={() => zoom(1 / 1.4)} />}
+              {phoneTools ? null : <ToolButton label="+" hint="Приблизить график" onPress={() => zoom(1.4)} />}
               <View style={styles.flex} />
               {scrolledBack ? <ToolButton label="К последним →" hint="Вернуться к последним свечам" onPress={() => setView((v) => ({ ...v, offset: 0 }))} wide /> : null}
             </View>
@@ -636,7 +637,7 @@ function ToolButton({ label, hint, onPress, wide = false, small = false }: { lab
   );
 }
 
-/** Round tool over the chart (phone): lime when its mode is on. */
+/** Round tool above the chart (phone): lime when its mode is on. */
 function RoundTool({ icon, hint, onPress, active = false }: { icon: keyof typeof MaterialIcons.glyphMap; hint: string; onPress: () => void; active?: boolean }) {
   return (
     <Pressable accessibilityRole="button" accessibilityLabel={hint} accessibilityState={{ selected: active }} onPress={onPress} hitSlop={4} style={({ pressed }) => [styles.round, active && styles.roundActive, pressed && styles.toolPressed]}>
@@ -685,8 +686,8 @@ const styles = StyleSheet.create({
   tools: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   tool: { minWidth: 44, minHeight: 44, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, alignItems: 'center', justifyContent: 'center' },
   toolWide: { paddingHorizontal: spacing.md },
-  column: { position: 'absolute', left: spacing.sm, top: spacing.sm, gap: spacing.sm },
-  round: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(37, 43, 43, 0.92)' },
+  phoneTools: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, paddingVertical: spacing.xs },
+  round: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surfaceElevated },
   roundActive: { backgroundColor: colors.sheet },
   toolSmall: { minWidth: 32, minHeight: 32, borderRadius: radius.pill, borderColor: colors.hairlineStrong },
   toolbar: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, flexWrap: 'wrap' },

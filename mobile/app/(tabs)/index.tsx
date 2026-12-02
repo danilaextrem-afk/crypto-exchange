@@ -6,18 +6,15 @@ import { useNotificationsBadge } from '../../src/notifications/NotificationsProv
 import { useFavorites } from '../../src/providers/FavoritesProvider';
 import { DemoSummaryCard } from '../../src/trading/DemoSummaryCard';
 import { HomeHero } from '../../src/dashboard/HomeHero';
-import { colors } from '../../src/theme';
 import { IconButton } from '../../src/ui/kit';
-import { useLayout } from '../../src/ui/layout';
 
 /** «Главная»: demo account summary + the stage 12 market dashboard. */
 export default function HomeRoute() {
   const router = useRouter();
   const { favoriteIds } = useFavorites();
   const { unreadCount } = useNotificationsBadge();
-  const { desktop } = useLayout();
   return (
-    <Screen tint={desktop ? undefined : colors.sheet}>
+    <Screen>
       <DashboardScreen
         phoneHero={
           <HomeHero

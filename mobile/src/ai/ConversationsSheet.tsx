@@ -5,6 +5,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import type { AiConversation } from '../api/contracts';
 import { Button } from '../components';
+import { useReduceMotion } from '../ui/motion';
+import { SwipeSheet } from '../ui/SwipeSheet';
 import { colors, radius, sizes, spacing, typography } from '../theme';
 import { IconButton } from '../ui/kit';
 import { dayGroup } from './chatState';
@@ -16,12 +18,12 @@ export function ConversationsSheet({ visible, onClose, chat, title }: { visible:
   const insets = useSafeAreaInsets();
   const close = onClose;
 
+  const reduceMotion = useReduceMotion();
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={close}>
+    <Modal visible={visible} transparent animationType={reduceMotion ? 'none' : 'slide'} onRequestClose={close}>
       <View style={styles.wrap}>
         <Pressable style={styles.backdrop} accessibilityRole="button" accessibilityLabel="Закрыть список диалогов" onPress={close} />
-        <View style={[styles.sheet, { paddingBottom: Math.max(insets.bottom, spacing.lg) }]}>
-          <View style={styles.grabber} />
+        <SwipeSheet style={[styles.sheet, { paddingBottom: Math.max(insets.bottom, spacing.lg) }]} onDismiss={close}>
           <View style={styles.head}>
             <View style={styles.headText}>
               <Mono color={colors.textSecondary}>{title}</Mono>
@@ -40,7 +42,7 @@ export function ConversationsSheet({ visible, onClose, chat, title }: { visible:
           />
           {chat.notice !== null ? <Text style={[typography.caption, styles.notice]}>{chat.notice}</Text> : null}
           <ConversationList chat={chat} onPicked={close} />
-        </View>
+        </SwipeSheet>
       </View>
     </Modal>
   );
@@ -139,7 +141,6 @@ const styles = StyleSheet.create({
   wrap: { flex: 1, justifyContent: 'flex-end' },
   backdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: colors.overlay },
   sheet: { maxHeight: '86%', backgroundColor: colors.surface, borderTopLeftRadius: radius.xxl, borderTopRightRadius: radius.xxl, borderWidth: 1, borderColor: colors.hairline, paddingHorizontal: sizes.screenPadding, paddingTop: spacing.sm, gap: spacing.md },
-  grabber: { alignSelf: 'center', width: 40, height: 4, borderRadius: 2, backgroundColor: colors.borderStrong },
   head: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   headText: { gap: spacing.xs },
   primary: { color: colors.textPrimary },

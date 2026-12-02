@@ -22,9 +22,9 @@ export function PeriodSelector({ value, onChange }: PeriodSelectorProps) {
             accessibilityLabel={`Период ${period}`}
             accessibilityState={{ selected: active }}
             onPress={() => onChange(period)}
-            style={[styles.item, { backgroundColor: active ? colors.sheet : 'transparent' }]}
+            style={[styles.item, { backgroundColor: active ? colors.surfaceHigh : 'transparent' }]}
           >
-            <Text style={[typography.bodyStrong, { color: active ? colors.onSheet : colors.textSecondary }]}>
+            <Text style={[typography.bodyStrong, { color: active ? colors.textPrimary : colors.textSecondary }]}>
               {period}
             </Text>
           </Pressable>

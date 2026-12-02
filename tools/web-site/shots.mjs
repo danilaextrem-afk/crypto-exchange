@@ -6,16 +6,16 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..', '..');
 const label = process.argv[2] ?? 'current';
-const out = join(root, 'docs', 'design', label);
-const dist = join(here, 'dist');
-const PORT = 8091;
+const out = process.env.SHOTS_OUTPUT ? resolve(process.env.SHOTS_OUTPUT, label) : join(root, 'docs', 'design', label);
+const dist = process.env.SHOTS_WEB_DIST ? resolve(process.env.SHOTS_WEB_DIST) : join(here, 'dist');
+const PORT = Number(process.env.SHOTS_PORT ?? 8091);
 const BASE = `http://127.0.0.1:${PORT}`;
 const WIDTHS = (process.env.WIDTHS ?? '360,390,768,1024,1280,1440').split(',').map(Number);
 const ONLY = process.env.ONLY ? process.env.ONLY.split(',') : null;
@@ -44,7 +44,7 @@ await new Promise((resolve, reject) => {
 
 const require = createRequire(join(root, 'tools', 'web-preview', 'e2e.mjs'));
 const { chromium } = require('playwright');
-const browser = await chromium.launch();
+const browser = await chromium.launch(process.env.E2E_BROWSER_PATH ? { executablePath: process.env.E2E_BROWSER_PATH, args: ['--no-sandbox'] } : {});
 
 // One account with some history: a market buy, an open limit order, a favourite, an alert.
 const api = async (ctx, path, body) => {
@@ -99,6 +99,19 @@ const pages = [
   ['assistant', '/assistant', true],
   ['support', '/support', true],
   ['about', '/about', true],
+  ['futures', '/futures', true],
+  ['services', '/services', true],
+  ['notifications', '/notifications', true],
+  ['analytics', '/analytics', true],
+  ['journal', '/journal', true],
+  ['coin', '/coin/bitcoin', true],
+  ['favorites', '/favorites', true],
+  ['compare', '/compare', true],
+  ['converter', '/converter', true],
+  ['alerts', '/price-alerts', true],
+  ['education', '/education', true],
+  ['community', '/community', true],
+  ['admin', '/admin', true],
 ].filter(([name]) => ONLY === null || ONLY.includes(name));
 
 const rows = ['| Страница | ' + WIDTHS.map((w) => `${w}px`).join(' | ') + ' |', '|---|' + WIDTHS.map(() => '---').join('|') + '|'];
@@ -151,4 +164,4 @@ await browser.close();
 backend.kill();
 writeFileSync(join(out, 'report.md'), `# VeltriX — снимки «${label}»\n\nСобрано ${new Date().toISOString()} с настоящей веб-сборки (expo export -p web) на имитации Bybit.\nГоризонтальная прокрутка страницы: ok — нет, ⚠ — есть.\n\n${rows.join('\n')}\n\n${errors.length ? `Ошибки страниц:\n${errors.map((e) => `- ${e}`).join('\n')}\n` : 'Ошибок JavaScript на страницах нет.\n'}`);
 console.log(errors.length ? errors.join('\n') : 'no page errors');
-process.exit((overflowFound && process.env.STRICT) || errors.some((e) => e.includes('not a real answer')) ? 1 : 0);
+process.exit((overflowFound && process.env.STRICT) || errors.length > 0 ? 1 : 0);

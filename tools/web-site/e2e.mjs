@@ -193,6 +193,10 @@ await step('desktop layout: sidebar with five primary sections and a two-column 
   await text('КАПИТАЛИЗАЦИЯ РЫНКА').waitFor({ timeout: 15_000 });
   await page.waitForTimeout(800);
   await shot('02-dashboard-desktop');
+  const history = page.getByRole('tablist', { name: 'Период истории стоимости' });
+  const reply = page.waitForResponse((response) => response.url().includes('/portfolio/history') && response.url().includes('days=7') && response.ok());
+  await history.getByRole('tab', { name: '7 дней' }).click();
+  await reply;
 });
 
 await step('search finds settings and assets while financial products remain closed', async () => {
@@ -318,6 +322,16 @@ await step('terminal on desktop: chart, order book and order panel side by side'
   if (chart === null || book === null || !(chart.x > book.x + 300)) throw new Error(`order panel is not to the right of the market: form x=${chart?.x}, book x=${book?.x}`);
   await page.waitForTimeout(800);
   await shot('03-terminal-desktop');
+});
+
+await step('terminal Lite keeps the order form and opens the full chart; Pro restores the order book', async () => {
+  const selector = page.getByRole('tablist', { name: 'Режим терминала' });
+  await selector.getByRole('tab', { name: 'Lite' }).click();
+  await page.getByText('Новая заявка', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'График на весь экран', exact: true }).click();
+  await page.getByRole('button', { name: 'Закрыть полноэкранный график', exact: true }).click();
+  await selector.getByRole('tab', { name: 'Pro' }).click();
+  await page.getByText('Стакан', { exact: true }).first().waitFor();
 });
 
 await step('market order with the site dialog (react-native-web has no Alert) → filled, balance changes', async () => {
@@ -541,6 +555,19 @@ for (const [label, viewport] of [
     const tabs = await p.getByRole('tab', { name: 'Активы' }).boundingBox();
     if (tabs === null || tabs.y < viewport.height - 120) throw new Error(`tabs are not at the bottom (y=${tabs?.y})`);
     await p.screenshot({ path: join(screens, `11-terminal-${label}.png`) });
+    if (label === 'phone') {
+      await p.setViewportSize({ width: 320, height: 640 });
+      await p.getByRole('button', { name: 'График на весь экран', exact: true }).click();
+      const closeChart = p.getByRole('button', { name: 'Закрыть полноэкранный график', exact: true });
+      await closeChart.waitFor();
+      await p.screenshot({ path: join(screens, '13-full-chart-320.png') });
+      await closeChart.click();
+      await p.getByRole('tab', { name: 'Lite', exact: true }).click();
+      await p.getByRole('button', { name: 'График на весь экран', exact: true }).click();
+      await closeChart.click();
+      const narrowOverflow = await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      if (narrowOverflow > 1) throw new Error(`terminal overflows at 320px by ${narrowOverflow}px`);
+    }
   });
   await ctx.close();
 }

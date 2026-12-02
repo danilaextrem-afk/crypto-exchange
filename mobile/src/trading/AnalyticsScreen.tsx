@@ -5,8 +5,8 @@ import type { PairPerformance, TradingPerformance } from '../api/contracts';
 import { api } from '../api/runtime';
 import { Button, EmptyState, ErrorState, LoadingState } from '../components';
 import { colors, numeric, radius, spacing, typography } from '../theme';
-import { Card, Chip, KeyValue, LimeSheet, Panel, SectionLabel, Stat, sheetInk } from '../ui/kit';
-import { readable, useLayout } from '../ui/layout';
+import { Card, Chip, KeyValue, FeatureCard, Panel, SectionLabel, Stat } from '../ui/kit';
+import { readable } from '../ui/layout';
 import { performanceQuestion } from './analyticsModel';
 import { formatAsset, formatDateTime, formatDecimal, formatSigned, formatUsdt, signOf } from './format';
 import { useRemote } from './hooks';
@@ -58,25 +58,23 @@ function FeeBars({ data }: { data: TradingPerformance['feesByDay'] }) {
 export function AnalyticsScreen({ onAsk, onOpenJournal, onOpenTrade }: { onAsk: (question: string) => void; onOpenJournal: () => void; onOpenTrade: () => void }) {
   const [days, setDays] = useState<(typeof DAYS)[number]>(30);
   const perf = useRemote(() => api.performance(days), [days]);
-  const { desktop } = useLayout();
 
   if (perf.data === null && perf.loading) return <LoadingState message="Считаем результаты по журналу сервера…" />;
   if (perf.data === null) return <ErrorState title="Аналитика недоступна" message={perf.error?.message ?? 'Ошибка'} onRetry={() => void perf.reload()} />;
   const p = perf.data;
   const t = p.totals;
-  const ink = sheetInk(desktop);
 
   const hero = (
-    <LimeSheet dark={desktop} style={styles.hero}>
-      <Text style={[typography.label, { color: ink.muted }]}>Результат DEMO-торговли</Text>
-      <Text style={[styles.heroValue, numeric, { color: ink.ink }]} accessibilityLabel={`Общий результат ${formatSigned(t.totalPnl ?? t.realizedPnl)} USDT`}>
+    <FeatureCard style={styles.hero}>
+      <Text style={[typography.label, { color: colors.textSecondary }]}>Результат DEMO-торговли</Text>
+      <Text style={[styles.heroValue, numeric, { color: colors.textPrimary }]} accessibilityLabel={`Общий результат ${formatSigned(t.totalPnl ?? t.realizedPnl)} USDT`}>
         {formatSigned(t.totalPnl ?? t.realizedPnl)} USDT
       </Text>
       <View style={styles.heroRow}>
-        <Text style={[typography.caption, { color: ink.muted }]}>реализованный {formatSigned(t.realizedPnl)}</Text>
-        <Text style={[typography.caption, { color: ink.muted }]}>нереализованный {t.unrealizedPnl === null ? 'нет цены' : formatSigned(t.unrealizedPnl)}</Text>
+        <Text style={[typography.caption, { color: colors.textSecondary }]}>реализованный {formatSigned(t.realizedPnl)}</Text>
+        <Text style={[typography.caption, { color: colors.textSecondary }]}>нереализованный {t.unrealizedPnl === null ? 'нет цены' : formatSigned(t.unrealizedPnl)}</Text>
       </View>
-    </LimeSheet>
+    </FeatureCard>
   );
 
   if (t.orders === 0) {

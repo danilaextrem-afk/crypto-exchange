@@ -5,7 +5,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { useAuth } from '../auth/AuthProvider';
 import { useNotificationsBadge } from '../notifications/NotificationsProvider';
-import { colors, elevation, radius, spacing, typography } from '../theme';
+import { colors, radius, spacing, typography } from '../theme';
 import { BrandMark } from './Brand';
 import { useLayout } from './layout';
 
@@ -111,7 +111,7 @@ const styles = StyleSheet.create({
   shell: { flex: 1, flexDirection: 'row', backgroundColor: colors.backgroundDeep },
   main: { flex: 1, minWidth: 0 },
   flex: { flex: 1 },
-  bar: { width: 236, paddingVertical: spacing.lg, paddingHorizontal: spacing.md, gap: spacing.xs, backgroundColor: colors.backgroundDeep, borderRightWidth: StyleSheet.hairlineWidth, borderRightColor: colors.hairlineStrong },
+  bar: { width: 236, paddingVertical: spacing.lg, paddingHorizontal: spacing.md, gap: spacing.xs, backgroundColor: colors.surfaceSunken, borderRightWidth: StyleSheet.hairlineWidth, borderRightColor: colors.hairlineStrong },
   rail: { width: 76, paddingHorizontal: spacing.sm, alignItems: 'center' },
   brand: { paddingHorizontal: spacing.sm, paddingBottom: spacing.md },
   brandRail: { paddingHorizontal: 0 },
@@ -121,7 +121,7 @@ const styles = StyleSheet.create({
   itemActive: { backgroundColor: colors.accentSoft, borderColor: 'rgba(198, 255, 0, 0.18)' },
   itemHover: { backgroundColor: colors.surface },
   itemText: { flexShrink: 1 },
-  activeTick: { position: 'absolute', left: -spacing.md + 2, top: 11, bottom: 11, width: 3, borderRadius: 2, backgroundColor: colors.accent, boxShadow: elevation.glowSoft },
+  activeTick: { position: 'absolute', left: -spacing.md + 2, top: 11, bottom: 11, width: 3, borderRadius: 2, backgroundColor: colors.accent },
   badge: { marginLeft: 'auto', minWidth: 20, height: 20, borderRadius: 10, paddingHorizontal: 6, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' },
   badgeRail: { position: 'absolute', top: 4, right: 8, marginLeft: 0, minWidth: 16, height: 16, paddingHorizontal: 3 },
   badgeText: { fontSize: 11, fontWeight: '800', color: colors.textOnAccent },

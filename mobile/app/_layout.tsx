@@ -1,7 +1,7 @@
 import { Stack, useRouter, useSegments } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Platform, StyleSheet, Text, View } from 'react-native';
 
 import { AuthProvider, useAuth } from '../src/auth/AuthProvider';
 import { AppLockProvider } from '../src/security/AppLock';
@@ -12,6 +12,7 @@ import { MarketsProvider } from '../src/providers/MarketsProvider';
 import { colors, spacing, typography } from '../src/theme';
 import { DesktopShell } from '../src/ui/AppShell';
 import { DialogHost } from '../src/ui/dialog';
+import { useReduceMotion } from '../src/ui/motion';
 
 /** Sends signed-out users to the welcome screen and signed-in users away from it. */
 function AuthGate() {
@@ -51,6 +52,8 @@ function AuthGate() {
  * (auth) = welcome / login / register; (tabs) = bottom navigation; the rest open above the tabs.
  */
 export default function RootLayout() {
+  const reduceMotion = useReduceMotion();
+  const animation = reduceMotion ? 'none' : Platform.OS === 'ios' ? 'default' : 'fade';
   return (
     <AppLockProvider>
     <AuthProvider>
@@ -60,7 +63,7 @@ export default function RootLayout() {
             <StatusBar style="light" />
             <DialogHost />
             <DesktopShell>
-            <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.background }, animation: 'fade' }}>
+            <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.background }, animation }}>
               <Stack.Screen name="(auth)" />
               <Stack.Screen name="(tabs)" />
               <Stack.Screen name="coin/[id]" />

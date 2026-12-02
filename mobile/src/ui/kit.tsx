@@ -4,24 +4,15 @@ import { Animated, Pressable, StyleProp, StyleSheet, Switch, Text, TextInput, Te
 
 import { colors, numeric, radius, sizes, spacing, typography } from '../theme';
 import { useLayout } from './layout';
-import { useReduceMotion } from './motion';
-
-/**
- * VeltriX UI kit — design system v3 «Lime Sheet» on every screen.
- * Deep black ground; the main thing of a screen sits on a soft-lime sheet with black type; lists and
- * forms sit on large rounded graphite panels; the chosen value of a switch is a lime capsule.
- * No glow, no glass. Labels are the uppercase voice; numbers are tabular.
- */
+import { tapHaptic, useReduceMotion } from './motion';
 
 export function Card({ children, style, accent = false }: { children: ReactNode; style?: StyleProp<ViewStyle>; accent?: boolean }) {
   return <View style={[styles.card, accent && styles.cardAccent, style]}>{children}</View>;
 }
 
-/** Section caption with the lime tick: "▍ ПОЗИЦИИ". */
 export function SectionLabel({ children, right }: { children: string; right?: ReactNode }) {
   return (
     <View style={styles.sectionRow}>
-      <View style={styles.tick} />
       <Text style={[typography.label, styles.sectionText]}>{children}</Text>
       {right ? <View style={styles.sectionRight}>{right}</View> : null}
     </View>
@@ -100,11 +91,8 @@ export function Pill({ label, tone = 'neutral' }: { label: string; tone?: 'neutr
 }
 
 export function Segmented<T extends string>({ options, value, onChange, accessibilityLabel }: { options: readonly { value: T; label: string }[]; value: T; onChange: (value: T) => void; accessibilityLabel?: string }) {
-  // Phone (v3 «Lime Sheet»): the chosen value is a lime pill. Computer (v2): a raised graphite segment —
-  // the website stays dark until the owner approves a lime proposal.
-  const { desktop } = useLayout();
   return (
-    <View style={[styles.segmented, desktop && styles.segmentedDesk]} accessibilityRole="tablist" accessibilityLabel={accessibilityLabel}>
+    <View style={styles.segmented} accessibilityRole="tablist" accessibilityLabel={accessibilityLabel}>
       {options.map((option) => {
         const active = option.value === value;
         return (
@@ -113,11 +101,14 @@ export function Segmented<T extends string>({ options, value, onChange, accessib
             accessibilityRole="tab"
             accessibilityState={{ selected: active }}
             aria-selected={active}
-            onPress={() => onChange(option.value)}
+            onPress={() => {
+              if (!active) tapHaptic();
+              onChange(option.value);
+            }}
             hitSlop={{ top: 2, bottom: 2 }}
-            style={[styles.segment, active && (desktop ? styles.segmentActiveDesk : styles.segmentActive)]}
+            style={({ pressed }) => [styles.segment, active && styles.segmentActive, pressed && styles.rowPressed]}
           >
-            <Text style={[typography.caption, styles.segmentText, { color: active ? (desktop ? colors.textPrimary : colors.onSheet) : colors.textSecondary }]}>{option.label}</Text>
+            <Text style={[typography.caption, styles.segmentText, { color: active ? colors.textPrimary : colors.textSecondary }]}>{option.label}</Text>
           </Pressable>
         );
       })}
@@ -307,7 +298,7 @@ export function Tabs<T extends string>({ options, value, onChange, accessibility
     <View style={desktop ? styles.tabs : styles.tabsCapsule} accessibilityRole="tablist" accessibilityLabel={accessibilityLabel}>
       {options.map((option) => {
         const active = option.value === value;
-        const count = option.count !== undefined ? <Text style={{ color: desktop ? (active ? colors.accent : colors.textTertiary) : active ? colors.onSheetMuted : colors.textTertiary }}>{`  ${option.count}`}</Text> : null;
+        const count = option.count !== undefined ? <Text style={{ color: active ? colors.accent : colors.textTertiary }}>{`  ${option.count}`}</Text> : null;
         return (
           <Pressable
             key={option.value}
@@ -317,7 +308,7 @@ export function Tabs<T extends string>({ options, value, onChange, accessibility
             onPress={() => onChange(option.value)}
             style={({ hovered }: { pressed: boolean; hovered?: boolean }) => [desktop ? styles.tab : styles.tabCapsule, !desktop && active && styles.tabCapsuleActive, hovered && !active && styles.tabHover]}
           >
-            <Text style={[typography.caption, styles.tabText, { color: active ? (desktop ? colors.textPrimary : colors.onSheet) : desktop ? colors.textTertiary : colors.textSecondary }]}>
+            <Text style={[typography.caption, styles.tabText, { color: active ? colors.textPrimary : colors.textSecondary }]}>
               {option.label}
               {count}
             </Text>
@@ -341,7 +332,7 @@ export function Chip({ label, selected = false, onPress, accessibilityLabel, dot
       style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [styles.chip, selected && styles.chipSelected, (pressed || hovered) && !selected && styles.chipHover]}
     >
       {dot !== undefined ? <View style={[styles.chipDot, { backgroundColor: dot }]} /> : null}
-      <Text style={[typography.caption, styles.chipText, { color: selected ? colors.onSheet : colors.textSecondary }]}>{label}</Text>
+      <Text style={[typography.caption, styles.chipText, { color: selected ? colors.textPrimary : colors.textSecondary }]}>{label}</Text>
     </Pressable>
   );
 }
@@ -361,39 +352,29 @@ export function Stat({ label, value, tone = 'default', align = 'left' }: { label
   );
 }
 
-/**
- * Lime sheet (design v3): the soft-lime plate with black type that carries the main number of a
- * screen — the balance, the price of the pair. Large radius, no border; one per screen.
- */
-export function LimeSheet({ children, style, dark = false }: { children: ReactNode; style?: StyleProp<ViewStyle>; /** Computer (v2): the same block as a dark accent card. */ dark?: boolean }) {
-  return <View style={[dark ? [styles.card, styles.cardAccent, styles.sheetDark] : styles.limeSheet, style]}>{children}</View>;
+/** Featured balance, quote or product summary. */
+export function FeatureCard({ children, style }: { children: ReactNode; style?: StyleProp<ViewStyle> }) {
+  return <View style={[styles.card, styles.featureCard, style]}>{children}</View>;
 }
 
-/** Text colours for content of a LimeSheet: black on lime (phone), light on graphite (computer). */
-export function sheetInk(dark: boolean): { ink: string; muted: string; line: string } {
-  return dark ? { ink: colors.textPrimary, muted: colors.textSecondary, line: colors.borderStrong } : { ink: colors.onSheet, muted: colors.onSheetMuted, line: colors.onSheetLine };
-}
-
-/** Black sheet under a lime one: lists and forms sit on pure black with a big top radius. */
 export function BlackSheet({ children, style }: { children: ReactNode; style?: StyleProp<ViewStyle> }) {
   return <View style={[styles.blackSheet, style]}>{children}</View>;
 }
 
-/** Black pill on a lime sheet: «PnL +901,50», «▲ 3,42%». */
-export function InkPill({ label, accessibilityLabel, dark = false }: { label: string; accessibilityLabel?: string; dark?: boolean }) {
+export function MetricPill({ label, accessibilityLabel }: { label: string; accessibilityLabel?: string }) {
   return (
-    <View style={[styles.inkPill, dark && styles.inkPillDark]} accessibilityLabel={accessibilityLabel}>
-      <Text style={[typography.caption, numeric, styles.inkPillText, dark && styles.inkPillTextDark]}>{label}</Text>
+    <View style={styles.metricPill} accessibilityLabel={accessibilityLabel}>
+      <Text style={[typography.caption, numeric, styles.metricText]}>{label}</Text>
     </View>
   );
 }
 
-/** Round outlined button on a lime sheet, with a caption under it. */
+/** Round shortcut with a caption. */
 export function RoundAction({ icon, label, onPress }: { icon: keyof typeof MaterialIcons.glyphMap; label: string; onPress?: () => void }) {
   return (
     <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={onPress === undefined} onPress={onPress} style={({ pressed }) => [styles.roundAction, pressed && styles.roundPressed]}>
       <View style={styles.roundCircle}>
-        <MaterialIcons name={icon} size={22} color={colors.onSheet} />
+        <MaterialIcons name={icon} size={22} color={colors.textPrimary} />
       </View>
       <Text style={[typography.caption, styles.roundLabel]} numberOfLines={1}>
         {label}
@@ -447,17 +428,14 @@ export function CheckRow({ label, subtitle, checked, onChange, disabled = false 
 const styles = StyleSheet.create({
   checkBox: { width: 26, height: 26, borderRadius: 8, borderWidth: 1.5, borderColor: colors.borderStrong, backgroundColor: colors.surfaceHigh, alignItems: 'center', justifyContent: 'center' },
   checkBoxOn: { backgroundColor: colors.sheet, borderColor: colors.sheet },
-  limeSheet: { backgroundColor: colors.sheet, borderRadius: radius.xxl, padding: spacing.xl, gap: spacing.sm },
+  featureCard: { borderRadius: radius.xxl, padding: spacing.xl, gap: spacing.sm },
   blackSheet: { backgroundColor: colors.blackSheet, borderRadius: radius.xxl, padding: spacing.lg, borderWidth: 1, borderColor: colors.hairline },
-  inkPill: { alignSelf: 'flex-start', backgroundColor: colors.onSheet, borderRadius: radius.pill, paddingHorizontal: spacing.md, paddingVertical: 5 },
-  inkPillText: { color: colors.sheet, fontWeight: '700' },
-  inkPillDark: { backgroundColor: colors.surfaceHigh },
-  inkPillTextDark: { color: colors.textPrimary },
-  sheetDark: { borderRadius: radius.xl, gap: spacing.sm },
+  metricPill: { alignSelf: 'flex-start', backgroundColor: colors.surfaceHigh, borderRadius: radius.pill, paddingHorizontal: spacing.md, paddingVertical: 5 },
+  metricText: { color: colors.textPrimary, fontWeight: '600' },
   roundAction: { alignItems: 'center', gap: spacing.xs, flex: 1, minWidth: 0 },
   roundPressed: { transform: [{ scale: 0.95 }] },
-  roundCircle: { width: 52, height: 52, borderRadius: 26, borderWidth: 1.5, borderColor: colors.onSheetLine, alignItems: 'center', justifyContent: 'center' },
-  roundLabel: { color: colors.onSheet, fontWeight: '600', fontSize: 12, letterSpacing: -0.2 },
+  roundCircle: { width: 52, height: 52, borderRadius: 26, borderWidth: 1.5, borderColor: colors.hairlineStrong, alignItems: 'center', justifyContent: 'center' },
+  roundLabel: { color: colors.textPrimary, fontWeight: '600', fontSize: 12, letterSpacing: -0.2 },
   card: { backgroundColor: colors.surface, borderRadius: radius.xl, borderWidth: 1, borderColor: colors.hairline, padding: spacing.lg },
   cardAccent: { borderColor: colors.sheetBorder },
   panel: { backgroundColor: colors.surface, borderRadius: radius.xl, borderWidth: 1, borderColor: colors.hairline, overflow: 'hidden' },
@@ -473,33 +451,28 @@ const styles = StyleSheet.create({
   tabs: { flexDirection: 'row', gap: spacing.lg, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.hairlineStrong },
   tabsCapsule: { flexDirection: 'row', gap: 2, backgroundColor: colors.blackSheet, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.hairlineStrong, padding: 4 },
   tabCapsule: { flex: 1, minHeight: 36, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.md },
-  tabCapsuleActive: { backgroundColor: colors.sheet },
+  tabCapsuleActive: { backgroundColor: colors.surfaceHigh },
   tab: { paddingTop: spacing.sm, minHeight: 40, justifyContent: 'space-between' },
   tabHover: { opacity: 0.85 },
   tabText: { fontWeight: '700' },
   tabLine: { height: 2, marginTop: spacing.sm, borderRadius: 1, backgroundColor: 'transparent' },
   tabLineActive: { backgroundColor: colors.accent },
   chip: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 32, paddingHorizontal: spacing.md, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.hairlineStrong, backgroundColor: colors.surfaceElevated },
-  chipSelected: { borderColor: colors.sheet, backgroundColor: colors.sheet },
+  chipSelected: { borderColor: colors.accentBorder, backgroundColor: colors.accentSoft },
   chipHover: { backgroundColor: colors.surfaceElevated },
   chipDot: { width: 8, height: 2, borderRadius: 1 },
   chipText: { fontWeight: '700' },
   stat: { gap: 3, minWidth: 0 },
   statRight: { alignItems: 'flex-end' },
   sectionRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginTop: spacing.xl, marginBottom: spacing.md },
-  tick: { width: 3, height: 12, borderRadius: 2, backgroundColor: colors.accent },
-  sectionText: { color: colors.textSecondary },
+  sectionText: { color: colors.textPrimary, fontSize: 13 },
   sectionRight: { marginLeft: 'auto' },
   dot: { width: 8, height: 8, borderRadius: 4 },
   freshness: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
   pill: { alignSelf: 'flex-start', borderRadius: radius.pill, paddingHorizontal: spacing.sm, paddingVertical: 3 },
   segmented: { flexDirection: 'row', backgroundColor: colors.blackSheet, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.hairlineStrong, padding: 4 },
   segment: { flex: 1, minHeight: 40, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.sm },
-  // Selection is a raised neutral segment, as in iOS: lime stays the colour of the main action.
-  // v3: the chosen value is a soft lime pill with black type (owner's reference).
-  segmentActive: { backgroundColor: colors.sheet },
-  segmentedDesk: { backgroundColor: colors.surfaceSunken, padding: 3 },
-  segmentActiveDesk: { backgroundColor: colors.surfaceHigh, borderWidth: 1, borderColor: colors.borderStrong, boxShadow: '0 1px 0 0 rgba(255, 255, 255, 0.06) inset, 0 4px 12px -4px rgba(0, 0, 0, 0.6)' },
+  segmentActive: { backgroundColor: colors.surfaceHigh, borderWidth: 1, borderColor: colors.hairlineStrong },
   segmentText: { fontWeight: '700' },
   field: { marginBottom: spacing.lg },
   fieldLabel: { color: colors.textSecondary, marginBottom: spacing.sm },

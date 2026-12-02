@@ -22,7 +22,7 @@ interface ButtonProps {
 }
 
 const LOOK: Record<ButtonVariant, { bg: string; border: string; fg: string; pressed: string }> = {
-  primary: { bg: colors.sheet, border: colors.sheet, fg: colors.onSheet, pressed: colors.sheetPressed },
+  primary: { bg: colors.accent, border: colors.accent, fg: colors.textOnAccent, pressed: colors.accentPressed },
   secondary: { bg: colors.surfaceElevated, border: colors.hairlineStrong, fg: colors.textPrimary, pressed: colors.surfaceHigh },
   ghost: { bg: 'transparent', border: 'transparent', fg: colors.textPrimary, pressed: colors.surfaceElevated },
   danger: { bg: colors.dangerSheet, border: colors.dangerBorder, fg: colors.negative, pressed: 'rgba(255, 95, 87, 0.22)' },
@@ -33,7 +33,7 @@ const SPRING = { damping: 18, stiffness: 220, mass: 1, useNativeDriver: true } a
 /** Compact buttons are 36 pt tall; the touch area is extended to 44 pt (HIG → Accessibility → Buttons and controls). */
 const COMPACT_SLOP = { top: 4, bottom: 4, left: 0, right: 0 };
 
-/** Primary = soft-lime sheet pill with black type: the one action that matters on a screen. */
+
 export function Button({ label, onPress, variant = 'primary', disabled = false, loading = false, compact = false, style, accessibilityLabel, accessibilityHint, testID }: ButtonProps) {
   const isDisabled = disabled || loading;
   const look = LOOK[variant];

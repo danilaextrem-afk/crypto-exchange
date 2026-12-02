@@ -93,7 +93,6 @@ function Form({ title, subtitle, children, onBack }: { title: string; subtitle: 
       <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <ScrollView contentContainerStyle={styles.split} keyboardShouldPersistTaps="handled">
           <View style={styles.side}>
-            <View pointerEvents="none" style={styles.sideGlow} />
             <Wordmark />
             <View style={styles.sideBody}>
               <Text style={[typography.micro, { color: colors.accent }]}>Криптобиржа · DEMO</Text>
@@ -305,7 +304,6 @@ const styles = StyleSheet.create({
   switch: { alignSelf: 'center', marginTop: spacing.xl, padding: spacing.sm },
   split: { flexGrow: 1, flexDirection: 'row', minHeight: '100%' },
   side: { flex: 1, padding: spacing.xxl, justifyContent: 'space-between', gap: spacing.xl, backgroundColor: colors.backgroundDeep, borderRightWidth: StyleSheet.hairlineWidth, borderRightColor: colors.hairlineStrong, overflow: 'hidden' },
-  sideGlow: { position: 'absolute', bottom: -200, left: -100, width: 520, height: 520, borderRadius: 520, backgroundColor: 'rgba(198, 255, 0, 0.04)', boxShadow: '0 0 200px 80px rgba(198, 255, 0, 0.07)' },
   sideBody: { gap: spacing.lg, maxWidth: 520 },
   sideTitle: { color: colors.textPrimary, fontSize: 44, lineHeight: 50, fontWeight: '800', letterSpacing: -1.4 },
   sidePoint: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.md },

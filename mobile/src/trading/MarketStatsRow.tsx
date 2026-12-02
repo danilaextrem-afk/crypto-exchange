@@ -39,7 +39,7 @@ export function MarketStatsRow({ symbol, baseAsset, onSheet = false }: { symbol:
       accessible
       accessibilityLabel={`За 24 часа на Bybit: изменение ${up ? 'плюс' : 'минус'} ${Math.abs(change)}%, максимум ${t.high24h}, минимум ${t.low24h}, объём ${t.volume24h} ${baseAsset}${t.stale ? '. Данные устарели' : ''}`}
     >
-      <Cell label="24ч" value={`${up ? '▲ +' : '▼ '}${formatDecimal(t.changePercent24h, 2, 2)}%`} color={onSheet ? colors.onSheet : up ? colors.positive : colors.negative} onSheet={onSheet} />
+      <Cell label="24ч" value={`${up ? '▲ +' : '▼ '}${formatDecimal(t.changePercent24h, 2, 2)}%`} color={up ? colors.positive : colors.negative} onSheet={onSheet} />
       <Cell label="Макс" value={formatDecimal(t.high24h, 2, 2)} onSheet={onSheet} />
       <Cell label="Мин" value={formatDecimal(t.low24h, 2, 2)} onSheet={onSheet} />
       <Cell label={`Объём ${baseAsset}`} value={compactAmount(t.volume24h)} onSheet={onSheet} />
@@ -54,7 +54,7 @@ function Cell({ label, value, color, onSheet = false }: { label: string; value: 
       <Text style={[typography.caption, onSheet ? styles.sheetMuted : styles.muted]} numberOfLines={1}>
         {label}
       </Text>
-      <Text style={[typography.caption, numeric, styles.value, { color: color ?? (onSheet ? colors.onSheet : colors.textPrimary) }]} numberOfLines={1}>
+      <Text style={[typography.caption, numeric, styles.value, { color: color ?? (colors.textPrimary) }]} numberOfLines={1}>
         {value}
       </Text>
     </View>
@@ -66,6 +66,6 @@ const styles = StyleSheet.create({
   cell: { flex: 1, gap: 2 },
   value: { fontWeight: '600' },
   muted: { color: colors.textTertiary },
-  sheetMuted: { color: colors.onSheetMuted },
+  sheetMuted: { color: colors.textSecondary },
   stale: { color: colors.warning },
 });
