@@ -4,7 +4,7 @@ on:
     branches: [veltrix-final-release, dev1/independent-combined-qa, dev2/premium-design-system]
     paths: ['.github/workflows/veltrix-apk-preview.yml']
   pull_request:
-    branches: [veltrix-final-release, dev2/release-bootstrap-qa, dev2/independent-exchange-app, dev1/independent-spot-settlement, dev1/independent-combined-qa, dev2/market-watchlist, dev2/independent-release-qa]
+    branches: [veltrix-final-release, dev2/release-bootstrap-qa, dev2/independent-exchange-app, dev1/independent-spot-settlement, dev1/independent-combined-qa, dev2/market-watchlist, dev2/independent-release-qa, dev2/premium-design-system, dev2/dot-frontend/independent-spot-account]
     paths: ['mobile/**', 'backend/**', 'tools/**', '.github/workflows/veltrix-apk-preview.yml']
   workflow_dispatch:
 permissions:
@@ -46,6 +46,7 @@ jobs:
           npm audit --prefix mobile --omit=dev || true
 
   web:
+    if: github.base_ref != 'dev2/dot-frontend/independent-spot-account'
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -185,10 +186,14 @@ jobs:
             adb shell settings put secure anr_show_background 0
             adb install VeltriX.apk
             mkdir -p android-smoke
+            cp tools/android-e2e/public-smoke.yaml android-smoke/
             maestro test tools/android-e2e/public-smoke.yaml -e EMAIL="$SMOKE_EMAIL" -e PASSWORD="$SMOKE_PASSWORD" --format junit --output android-smoke/report.xml --test-output-dir "$GITHUB_WORKSPACE/android-smoke"
-            for screenshot in 01-welcome 02-demo-home 03-portfolio 04-session-restored 05-assets 06-native-spot 07-services-search 08-own-markets 09-watchlist 10-terminal-lite 11-terminal-full-chart 12-terminal-pro; do
-              test -n "$(find android-smoke -name "${screenshot}.png" -print -quit)" || { echo "::error::Missing screenshot ${screenshot}.png"; exit 1; }
-            done
+      - name: Require all Android smoke screenshots
+        # The emulator action runs each script line as a separate shell command.
+        run: |
+          for screenshot in 01-welcome 02-demo-home 03-portfolio 04-session-restored 05-assets 06-native-spot 07-services-search 08-own-markets 09-watchlist 10-terminal-lite 11-terminal-full-chart 12-terminal-pro; do
+            test -n "$(find android-smoke -name "${screenshot}.png" -print -quit)" || { echo "::error::Missing screenshot ${screenshot}.png"; exit 1; }
+          done
       - name: Remove the temporary smoke-test account
         if: always() && env.SMOKE_PASSWORD != ''
         run: node tools/deploy-check/remove-smoke-account.mjs
