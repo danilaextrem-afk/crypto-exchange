@@ -34,6 +34,14 @@
 
 `id` — символ из каталога, например `BTCUSDT`. Возвращает `data.symbol`, `sequence` строкой, `bids`, `asks` и `serverTime` в миллисекундах. Пустой стакан возвращает пустые массивы с HTTP 200. Неизвестный символ в sandbox возвращает `404 UNKNOWN_SYMBOL`. Вне sandbox возвращает `503 FEATURE_DISABLED` с тем же кодом причины, что и каталог.
 
+### `GET /v1/exchange/markets/{id}/trades`
+
+Собственные исполнения sandbox от новых к старым. Возвращает `data.items` и `data.nextCursor`. Передайте `before` из предыдущего ответа для продолжения. `limit` от 1 до 200, по умолчанию 50. Цены, количества, ID сделок и последовательности передаются строками.
+
+### `GET /v1/exchange/markets/{id}/candles`
+
+Свечи из собственных исполнений sandbox, от старых к новым. `interval` по умолчанию `1m`. `limit` задаёт число интервалов окна от 1 до 200, по умолчанию 120. `before` задаёт исключающую верхнюю границу окна на сетке UTC. Возвращает `{ symbol, interval, from, until, candles }`. В пустых интервалах свечей нет.
+
 ### 🔒 `GET /v1/exchange/accounts`
 
 Только локальный sandbox. Возвращает `data.balances` с доступным и зарезервированным количеством по каждому активу независимого спота.
@@ -628,6 +636,7 @@ Phase 12. Только с `OPS_TOKEN` (как остальные `/v1/ops/*`). �
 |---|---|
 | `{"op":"subscribe","channel":"quote","symbol":"BTCUSDT"}` | котировки пары |
 | `{"op":"subscribe","channel":"orderbook","symbol":"ETHUSDT","depth":10}` | стакан, `depth` 1…`WS_MAX_BOOK_DEPTH` |
+| `{"op":"subscribe","channel":"spot_market","symbol":"BTCUSDT"}` | собственный стакан и события спота в sandbox. Символ обязателен |
 | `{"op":"unsubscribe","channel":"quote","symbol":"BTCUSDT"}` | отписка |
 | `{"op":"ping"}` | проверка связи |
 
@@ -640,11 +649,16 @@ Phase 12. Только с `OPS_TOKEN` (как остальные `/v1/ops/*`). �
 | `subscribed` / `unsubscribed` | подтверждение подписки (с `symbol`) |
 | `quote` | котировка пары, не чаще `WS_BROADCAST_INTERVAL_MS`; `seq` растёт |
 | `orderbook` | стакан пары |
+| `spot_market_snapshot` | снимок независимого стакана при подписке |
+| `spot_market_book` | актуальные уровни независимого стакана после изменения |
+| `spot_market_event` | подтверждённая сделка или событие изменения независимого стакана |
 | `unavailable` | данным пары нельзя доверять (`reason`, `market`): скрыть цены и заблокировать торговлю |
 | `pong` | ответ на `ping` |
 | `error` | ошибка клиента: `INVALID_JSON`, `INVALID_MESSAGE`, `UNKNOWN_OPERATION`, `UNKNOWN_SYMBOL`, `INVALID_DEPTH`, `TOO_MANY_SUBSCRIPTIONS`, `RATE_LIMITED` |
 
 Правила: устаревшие данные никогда не транслируются — при устаревании подписчики получают `unavailable`; после 5 ошибочных сообщений соединение закрывается с кодом 1008; медленные клиенты отключаются, когда очередь превышает `WS_MAX_BUFFERED_BYTES`.
+
+Для `spot_market` сервер передаёт свежие уровни стакана после событий `book`. При переподключении или пропуске последовательности повторите подписку. Подробности в [контракте независимой биржи](../../docs/exchange/INDEPENDENT-API-V1.md).
 
 ## LIVE-торговля через биржу-партнёра 🔒 (по умолчанию закрыта)
 

@@ -61,6 +61,10 @@ export class Database {
     return this.statement(sql).all(...params) as T[];
   }
 
+  iterate<T extends object = Row>(sql: string, ...params: SqlValue[]): IterableIterator<T> {
+    return this.statement(sql).iterate(...params) as IterableIterator<T>;
+  }
+
   exec(sql: string): void {
     this.db.exec(sql);
   }
