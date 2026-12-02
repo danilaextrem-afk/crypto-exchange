@@ -39,7 +39,7 @@ export default function TradeRoute() {
           onOpenCoin={(id) => router.push({ pathname: '/coin/[id]', params: { id } })}
         />
       ) : (
-        <TradingAvailability onOpenCoin={(id) => router.push({ pathname: '/coin/[id]', params: { id } })} market={mode} onMarket={() => router.navigate('/markets')} onDemo={() => select('demo')} onFuturesDemo={futuresDemo ? () => router.push('/futures') : undefined} />
+        <TradingAvailability onOpenCoin={(id) => router.push({ pathname: '/coin/[id]', params: { id } })} market={mode} initialSymbol={symbol} onMarket={() => router.navigate('/markets')} onDemo={() => select('demo')} onFuturesDemo={futuresDemo ? () => router.push('/futures') : undefined} />
       )}
     </Screen>
   );

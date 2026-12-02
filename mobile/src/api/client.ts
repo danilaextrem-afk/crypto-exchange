@@ -8,6 +8,8 @@
  * for the screen. A 401 UNAUTHORIZED on a signed-in call clears the stored session and calls
  * `onSessionExpired`, so the app returns to the sign-in screen instead of failing silently.
  */
+import { parseIndependentSpotBook, parseIndependentSpotMarkets } from './independentSpot';
+import type { IndependentSpotBook, IndependentSpotMarket } from './independentSpot';
 import type {
   AdminMeView,
   AdminOverview,
@@ -402,6 +404,20 @@ export class VeltrixApi {
     const availability = parseExchangeAvailability(data);
     if (availability === null) throw new ApiError('BAD_RESPONSE', 'Неверный формат статуса рынков VeltriX.', 200);
     return availability;
+  }
+
+  async independentSpotMarkets(signal?: AbortSignal): Promise<IndependentSpotMarket[]> {
+    const data = await this.call<unknown>('GET', '/v1/exchange/markets', { auth: false, signal });
+    const markets = parseIndependentSpotMarkets(data);
+    if (markets === null) throw new ApiError('BAD_RESPONSE', 'Неверный формат списка рынков VeltriX.', 200);
+    return markets;
+  }
+
+  async independentSpotBook(symbol: string, signal?: AbortSignal): Promise<IndependentSpotBook> {
+    const data = await this.call<unknown>('GET', `/v1/exchange/markets/${encodeURIComponent(symbol)}/book`, { auth: false, signal });
+    const book = parseIndependentSpotBook(data, symbol);
+    if (book === null) throw new ApiError('BAD_RESPONSE', 'Неверный формат стакана VeltriX.', 200);
+    return book;
   }
 
   config(): Promise<PublicConfig> {
