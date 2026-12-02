@@ -1,6 +1,6 @@
 # Independent VeltriX exchange API — proposed v1
 
-Status for DEV #2 (#13, #18): the local independent sandbox exposes availability, market catalog, book, trades, candles and a WebSocket stream, along with authenticated spot balances, limit placement, cancellation, command status order listing and private executions. Single-order lookup remains a proposal.
+Status for DEV #2 (#13, #18): the local independent sandbox exposes availability, market catalog, book, trades, candles and a WebSocket stream, along with authenticated spot balances, limit placement, cancellation, command status, order listing and lookup, and private executions.
 
 ## Namespace and availability
 
@@ -15,8 +15,9 @@ Proposed /v1/exchange/* is exclusively VeltriX-owned execution. Never fall back 
 - GET /v1/exchange/accounts: authenticated sandbox balances for the two assets in the spot instrument. Available and reserved amounts come from the independent sandbox ledger.
 - POST /v1/exchange/spot/orders: authenticated. Submit `{ clientRequestId, symbol, type: "LIMIT", side, limitPrice, quantity, timeInForce }`. The supported time-in-force values are GTC, IOC, FOK and POST_ONLY. Price and quantity are positive decimal strings.
 - POST /v1/exchange/spot/orders/{id}/cancel: authenticated. Submit `{ clientRequestId }`. The worker cancels only the caller's own resting order. During maintenance the server refuses new placements and accepts cancellations.
-- GET /v1/exchange/spot/commands/{id}: authenticated receipt for the caller's own command. The ID is the receipt's `sequence`. A successful placement's `result.orderId` is the ID used for cancellation. Single-order lookup (GET /v1/exchange/spot/orders/{id}) is planned.
+- GET /v1/exchange/spot/commands/{id}: authenticated receipt for the caller's own command. The ID is the receipt's `sequence`. A successful placement's `result.orderId` is the ID used for cancellation.
 - GET /v1/exchange/spot/orders: authenticated committed orders for the caller only, newest first by order sequence. `limit` is 1–200 (default 50); use `data.nextCursor` as the exclusive `before` cursor and keep the status filter unchanged between pages. Optional `status` is `OPEN`, `PARTIALLY_FILLED` (still resting), `FILLED` or `CANCELLED` (may have executions). Rejected requests and pending placements remain visible through their command receipts only. The order model uses exact decimal strings; `createdAt` and `updatedAt` are UTC milliseconds of committed settlement changes. For orders already stored before migration 35, unknown timestamps are `0`; a later fill or cancellation records its actual update time. A page is a current view of mutable order status, not a frozen snapshot.
+- GET /v1/exchange/spot/orders/{id}: authenticated read of a committed order for the caller. Returns the same order fields as a list item, directly as `data` (`OrderLookup` envelope). IDs are exact positive signed-64-bit integer strings, with no leading zeroes. A malformed, unknown, uncommitted or foreign order ID returns the same HTTP 404 `NOT_FOUND`; pending and rejected placements remain available through their command receipts. Reads stay available during sandbox maintenance.
 - GET /v1/exchange/spot/executions: authenticated, caller's executions only, newest first. `limit` 1–200 (default 50). Use `data.nextCursor` as exclusive `before` on the next page. Each record includes `id`, `orderId`, `symbol`, `side`, `role` (`maker` or `taker`), gross `price` and `quantity`, recorded `fee`, `feeAsset` and `executedAt` in UTC milliseconds. IDs, prices, quantities and fees are strings.
 - Funding, withdrawals, transfers and derivatives: reserved for later reviewed contracts; no write routes until custody, compliance and risk approvals.
 
@@ -35,7 +36,7 @@ Required before activation: deterministic replay, conservation and concurrent id
 
 ## Client wire contract and persistence
 
-[JSON Schema 2020-12](independent-v1.schemas.json) defines envelopes and response payloads. `Availability`, `Markets`, `OrderBook`, `Trades`, `Candles`, `Balances`, `SpotCommandReceipt`, `Orders` and `Executions` are implemented. The catalog's `state: AVAILABLE` means that market data can be read. Use `availability.capabilities.spot` to decide whether order entry is available. It returns `CLOSED` with reason `ENGINE_NOT_ENABLED` outside the sandbox or `MAINTENANCE` during sandbox maintenance.
+[JSON Schema 2020-12](independent-v1.schemas.json) defines envelopes and response payloads. `Availability`, `Markets`, `OrderBook`, `Trades`, `Candles`, `Balances`, `SpotCommandReceipt`, `Orders`, `OrderLookup` and `Executions` are implemented. The catalog's `state: AVAILABLE` means that market data can be read. Use `availability.capabilities.spot` to decide whether order entry is available. It returns `CLOSED` with reason `ENGINE_NOT_ENABLED` outside the sandbox or `MAINTENANCE` during sandbox maintenance.
 
 Run `INDEPENDENT_SPOT_SANDBOX=1 PORT=8787 npm run dev:fake --prefix backend` from the repository root. The sandbox origin is `http://127.0.0.1:8787`. Its database is `backend/data/veltrix-independent-sandbox.db` and persists across restarts. Each new user receives 1 test BTC and 10,000 test USDT from the sandbox issuance account in the registration transaction. A newly initialized empty book returns:
 

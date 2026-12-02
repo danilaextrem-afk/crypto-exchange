@@ -526,6 +526,22 @@
       ],
       "additionalProperties": false
     },
+    "OrderLookup": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "$ref": "#/$defs/Order"
+        }
+      },
+      "required": [
+        "ok",
+        "data"
+      ],
+      "additionalProperties": false
+    },
     "Orders": {
       "type": "object",
       "properties": {
