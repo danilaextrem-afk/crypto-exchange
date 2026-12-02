@@ -9,6 +9,7 @@ import { formatPercent, formatPrice, formatTime } from '../utils/format';
 import { colors, radius, spacing, typography } from '../theme';
 import { Card, ListRow, Pill, SectionLabel } from '../ui/kit';
 import { readable } from '../ui/layout';
+import { IndependentSpotAccount } from './IndependentSpotAccount';
 import { IndependentSpotMarket } from './IndependentSpotMarket';
 import { exchangeStatusLabel, useExchangeAvailability } from './useExchangeAvailability';
 
@@ -36,7 +37,10 @@ export function TradingAvailability({ market, initialSymbol, onMarket, onDemo, o
       />
       {status.state === 'unconfirmed' ? <StatusRetry onPress={retry} /> : null}
       {spot && status.state === 'ready' && status.availability.spot?.state === 'AVAILABLE' ? (
-        <IndependentSpotMarket initialSymbol={initialSymbol} onRefresh={retry} />
+        <>
+          <IndependentSpotMarket initialSymbol={initialSymbol} onRefresh={retry} />
+          <IndependentSpotAccount />
+        </>
       ) : null}
       <View style={styles.actions}>
         <Button label="Обзор рынка" variant="secondary" onPress={onMarket} />
