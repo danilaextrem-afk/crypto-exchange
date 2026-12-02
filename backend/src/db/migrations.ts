@@ -1174,4 +1174,12 @@ CREATE INDEX exchange_spot_orders_account ON exchange_spot_orders(account_id, se
 CREATE INDEX exchange_spot_trades_taker ON exchange_spot_trades(taker_seq, id);
 `,
   },
+  {
+    version: 35,
+    name: 'independent sandbox spot order history timestamps',
+    sql: `
+ALTER TABLE exchange_spot_orders ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0 CHECK(created_at >= 0);
+ALTER TABLE exchange_spot_orders ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0 CHECK(updated_at >= created_at);
+`,
+  },
 ];

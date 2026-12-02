@@ -118,6 +118,7 @@ describe('route table', () => {
       'GET /v1/exchange/availability', 'GET /v1/exchange/markets', 'GET /v1/exchange/markets/{id}/book',
       'GET /v1/exchange/markets/{id}/trades', 'GET /v1/exchange/markets/{id}/candles',
     ]);
+    assert.equal((await http(stack, '/v1/exchange/spot/orders')).status, 404);
     assert.equal((await http(stack, '/v1/exchange/spot/orders', jsonPost({}))).status, 404);
     for (const path of ['/v1/exchange/markets', ...['book', 'trades', 'candles'].map((route) => '/v1/exchange/markets/BTCUSDT/' + route)]) {
       const response = await http(stack, path);

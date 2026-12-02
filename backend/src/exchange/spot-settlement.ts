@@ -166,15 +166,15 @@ export class SpotSettlement {
       this.ledger.postBatch(`command:${id}`, transfers);
     }
 
+    const executedAt = this.timestamp();
     for (const { fill, maker } of fills) {
-      this.db.run('UPDATE exchange_spot_orders SET resting = ?, filled = ? WHERE seq = ?',
-        fill.makerRemaining, Decimal.parse(maker.filled).add(Decimal.parse(fill.quantity)).toString(), maker.id);
+      this.db.run('UPDATE exchange_spot_orders SET resting = ?, filled = ?, updated_at = MAX(updated_at, ?) WHERE seq = ?',
+        fill.makerRemaining, Decimal.parse(maker.filled).add(Decimal.parse(fill.quantity)).toString(), executedAt, maker.id);
     }
     this.db.run(
-      'INSERT INTO exchange_spot_orders (seq, symbol, account_id, side, price, quantity, filled, resting, cancelled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      id, symbol, accountId, side, price.toString(), quantity.toString(), plan.filled, plan.resting, plan.cancelled,
+      'INSERT INTO exchange_spot_orders (seq, symbol, account_id, side, price, quantity, filled, resting, cancelled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      id, symbol, accountId, side, price.toString(), quantity.toString(), plan.filled, plan.resting, plan.cancelled, executedAt, executedAt,
     );
-    const executedAt = plan.fills.length > 0 ? this.timestamp() : 0;
     const trades = fills.map(({ fill, makerFee, takerFee }) => {
       const trade = this.db.get<{ id: string }>(
         'INSERT INTO exchange_spot_trades (symbol, maker_seq, taker_seq, price, quantity, executed_at, maker_fee, taker_fee) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING CAST(id AS TEXT) AS id',
@@ -206,7 +206,7 @@ export class SpotSettlement {
       asset: order.side === 'BUY' ? quote : base, amount: refund.toString(),
       from: balance(accountId, 'LOCKED'), to: balance(accountId, 'AVAILABLE'),
     }]);
-    this.db.run("UPDATE exchange_spot_orders SET cancelled = resting, resting = '0' WHERE seq = ?", orderId);
+    this.db.run("UPDATE exchange_spot_orders SET cancelled = resting, resting = '0', updated_at = MAX(updated_at, ?) WHERE seq = ?", this.timestamp(), orderId);
     return { result: { orderId, cancelled: order.resting, reason: 'CANCELLED' }, events: [{ kind: 'book' }] };
   }
 }

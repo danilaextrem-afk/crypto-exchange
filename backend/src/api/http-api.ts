@@ -50,6 +50,7 @@ import type { PasskeyService } from '../security/webauthn/passkey-service.ts';
 import { passkeyRoutes } from './passkey-routes.ts';
 import { liveModeRoutes } from './mode-router.ts';
 import type { LiveTradingModule } from './mode-router.ts';
+import { isSpotOrderStatus } from '../exchange/sandbox-spot.ts';
 import type { SandboxSpot } from '../exchange/sandbox-spot.ts';
 import { isSpotSequence } from '../exchange/spot-command-queue.ts';
 import { spotCandleStart } from '../exchange/spot-market-history.ts';
@@ -538,6 +539,18 @@ function symbolFilter(url: URL): string | null {
           const before = url.searchParams.get('before');
           if (before !== null && !isSpotSequence(before)) throw badRequest('before must be an execution cursor returned by the previous page');
           return ok(requireSandboxSpot().executions(auth.userId, before, intParam(url, 'limit', 50, 1, 200)));
+        },
+      },
+      {
+        method: 'GET',
+        pattern: /^\/v1\/exchange\/spot\/orders$/,
+        auth: true,
+        handler: ({ auth, url }) => {
+          const before = url.searchParams.get('before');
+          if (before !== null && !isSpotSequence(before)) throw badRequest('before must be an order cursor returned by the previous page');
+          const status = url.searchParams.get('status');
+          if (status !== null && !isSpotOrderStatus(status)) throw badRequest('Unknown spot order status');
+          return ok(requireSandboxSpot().orders(auth.userId, before, intParam(url, 'limit', 50, 1, 200), status));
         },
       },
       {
