@@ -109,6 +109,26 @@ export class SpotSettlement {
     );
   }
 
+  private matchingOrders(side: SpotSide, quantity: Decimal, incomingId: string): OrderRow[] {
+    const symbol = this.instrument.symbol;
+    const first = this.db.get<OrderRow>(
+      "SELECT CAST(seq AS TEXT) AS id, account_id AS accountId, side, price, filled, resting FROM exchange_spot_orders WHERE symbol = ? AND resting <> '0' ORDER BY seq LIMIT 1",
+      symbol,
+    );
+    if (!first) return [];
+    // For identical resting makers the oldest alone decides a same-side placement
+    // or an opposite order small enough to fit. The planner still validates it.
+    if (first.side !== side && Decimal.parse(first.resting).lt(quantity)) return this.openOrders();
+    const different = this.db.get(
+      `SELECT 1 FROM exchange_spot_orders WHERE symbol = ? AND resting <> '0'
+       AND (account_id <> ? OR side <> ? OR price <> ? OR resting <> ? OR seq = ?) LIMIT 1`,
+      symbol, first.accountId, first.side, first.price, first.resting, BigInt(incomingId),
+    );
+    // Sequence is the SQLite integer primary key. Validating the oldest proves
+    // positivity for the entire run. A collision or mixed book takes the full path.
+    return different ? this.openOrders() : [first];
+  }
+
   private place(command: PlaceCommand, accountId: string, id: string) {
     const { side, tif } = command;
     const price = Decimal.tryParse(command.limitPrice);
@@ -121,7 +141,7 @@ export class SpotSettlement {
     const notional = price.mul(quantity);
     if (notional.lt(this.minNotional) || Decimal.tryParse(notional.toString()) === null) return rejected('INVALID_ORDER');
 
-    const book = this.openOrders();
+    const book = this.matchingOrders(side, quantity, id);
     const byId = new Map(book.map((order) => [order.id, order]));
     const plan = planSpotMatch({ id, accountId, side, quantity: quantity.toString(), limitPrice: price.toString(), tif },
       book.map((order) => ({ ...order, sequence: BigInt(order.id), remaining: order.resting })));
