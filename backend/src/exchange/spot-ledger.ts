@@ -36,7 +36,7 @@ export class SpotLedger {
     return this.read(account, asset).toString();
   }
 
-  /** Internal fixture funding. No HTTP route or custody balance uses this method. */
+  /** Fixture funding used by tests and the local sandbox registration hook. */
   issueSandbox(reference: string, accountId: string, asset: string, amount: string): void {
     this.post(reference, [{
       asset, amount,

@@ -4,20 +4,24 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createApp } from '../src/app.ts';
+import { ManualClock } from '../src/common/clock.ts';
 import { loadConfig } from '../src/config/config.ts';
-import { SpotCommandQueue } from '../src/exchange/spot-command-queue.ts';
 import { SpotLedger } from '../src/exchange/spot-ledger.ts';
-import { SpotSettlement } from '../src/exchange/spot-settlement.ts';
-import { http, jsonPost, startStack, TEST_ENV } from './e2e-support.ts';
+import { http, jsonPost, register, startStack, TEST_ENV } from './e2e-support.ts';
+import type { TestUser } from './e2e-support.ts';
 
 const instrument = { symbol: 'BTCUSDT', base: 'BTC', quote: 'USDT', tickSize: '0.01', quantityStep: '0.001', minNotional: '1' };
 const marketsPath = '/v1/exchange/markets';
 const bookPath = marketsPath + '/BTCUSDT/book';
+const ordersPath = '/v1/exchange/spot/orders';
+const commandPath = (sequence: string) => '/v1/exchange/spot/commands/' + sequence;
+const accountsPath = '/v1/exchange/accounts';
 
-test('sandbox market reads only committed own orders, including after restarting the HTTP server', async (t) => {
+test('sandbox registers, matches and cancels via HTTP, with persistent commands and owner-only results', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'veltrix-spot-http-'));
   const env = { DATABASE_PATH: join(directory, 'sandbox.sqlite'), MARKET_DATA_MODE: 'simulated' };
-  const start = () => startStack('ws://127.0.0.1:1', env, undefined, { sandboxSpot: instrument });
+  const clock = new ManualClock();
+  const start = () => startStack('ws://127.0.0.1:1', env, undefined, { clock, sandboxSpot: instrument });
   let stack = await start();
   t.after(async () => {
     await stack.app.stop();
@@ -40,27 +44,72 @@ test('sandbox market reads only committed own orders, including after restarting
   assert.equal(unknown.status, 404);
   assert.equal(unknown.body.error.code, 'UNKNOWN_SYMBOL');
   const availability = await http(stack, '/v1/exchange/availability');
-  assert.deepEqual(availability.body.data.capabilities.spot, { state: 'CLOSED', reason: 'ENGINE_NOT_ENABLED' });
-  assert.equal((await http(stack, '/v1/exchange/spot/orders', jsonPost({}))).status, 404);
+  assert.deepEqual(availability.body.data.capabilities.spot, { state: 'AVAILABLE', reason: null });
+  assert.equal(availability.body.data.capabilities.withdrawals.state, 'CLOSED');
+  assert.equal((await http(stack, ordersPath, jsonPost({}))).status, 401);
+  assert.equal((await http(stack, accountsPath)).status, 401);
 
-  const db = stack.app.db;
-  const ledger = new SpotLedger(db);
-  const queue = new SpotCommandQueue(db);
-  const worker = new SpotSettlement(db, instrument);
-  ledger.issueSandbox('fixture:BTC', 'maker', 'BTC', '2');
-  const pending = queue.enqueue('maker', 'offer', {
-    kind: 'place', side: 'SELL', symbol: 'BTCUSDT', limitPrice: '10', quantity: '2', tif: 'GTC',
-  });
+  const seller = await register(stack);
+  const buyer = await register(stack);
+  const place = (input: unknown, user: TestUser) => http(stack, ordersPath, jsonPost(input, user.auth));
+  const command = (sequence: string, user: TestUser) => http(stack, commandPath(sequence), { headers: user.auth });
+  const balances = async (user: TestUser) => {
+    const response = await http(stack, accountsPath, { headers: user.auth });
+    assert.equal(response.status, 200);
+    return response.body.data.balances;
+  };
+  const balance = (asset: string, available: string, locked: string) => ({ account: 'spot', asset, available, locked });
+  const sell = { type: 'LIMIT', symbol: 'BTCUSDT', side: 'SELL', limitPrice: '10', quantity: '0.6', timeInForce: 'GTC', clientRequestId: 'sell' };
+  assert.deepEqual(await balances(seller), [balance('BTC', '1', '0'), balance('USDT', '10000', '0')]);
+  assert.equal((await place({ ...sell, quantity: 0.6 }, seller)).status, 400);
+  const submissions = await Promise.all([place(sell, seller), place({ ...sell, quantity: '0.60' }, seller)]);
+  assert.ok(submissions.every((response) => response.status === 202));
+  const orderId = submissions[0]!.body.data.sequence as string;
+  assert.deepEqual(submissions.map((r) => r.body.data.sequence), [orderId, orderId]);
+  assert.deepEqual(submissions.map((r) => r.body.data.replayed).sort(), [false, true]);
+  assert.equal((await place({ ...sell, quantity: '0.5' }, seller)).status, 409);
+  assert.equal((await command(orderId, buyer)).status, 404);
+  assert.deepEqual((await command(orderId, seller)).body.data, { sequence: orderId, state: 'PENDING', result: null });
   assert.equal((await http(stack, bookPath)).body.data.sequence, '0');
-  assert.equal(worker.processNext(), pending.sequence);
 
   await stack.app.stop();
   stack = await start();
+  assert.equal((await command(orderId, seller)).body.data.state, 'PENDING');
+  clock.advance(100);
   const restored = await http(stack, bookPath);
   assert.equal(restored.status, 200);
   assert.deepEqual(restored.body, { ok: true, data: {
-    symbol: 'BTCUSDT', sequence: '1', bids: [], asks: [{ price: '10', quantity: '2' }], serverTime: restored.body.data.serverTime,
+    symbol: 'BTCUSDT', sequence: '1', bids: [], asks: [{ price: '10', quantity: '0.6' }], serverTime: clock.now(),
   } });
+  assert.equal((await place(sell, seller)).status, 200);
+  assert.equal((await http(stack, '/v1/me/delete', jsonPost({ password: seller.password }, seller.auth))).status, 409);
+
+  const cancel = (user: TestUser, clientRequestId: string) => http(stack, `${ordersPath}/${orderId}/cancel`, jsonPost({ clientRequestId }, user.auth));
+  const foreignCancel = await cancel(buyer, 'foreign-cancel');
+  assert.equal(foreignCancel.status, 202);
+  const buy = await place({ ...sell, clientRequestId: 'buy', side: 'BUY', quantity: '0.2', limitPrice: '12' }, buyer);
+  assert.equal(buy.status, 202);
+  clock.advance(100);
+  assert.deepEqual((await command(foreignCancel.body.data.sequence, buyer)).body.data.result, { reason: 'ORDER_NOT_OPEN' });
+  assert.deepEqual((await command(buy.body.data.sequence, buyer)).body.data.result, {
+    orderId: buy.body.data.sequence, filled: '0.2', resting: '0', cancelled: '0', reason: 'COMPLETE',
+  });
+  assert.deepEqual(await balances(seller), [balance('BTC', '0.4', '0.4'), balance('USDT', '10002', '0')]);
+  assert.deepEqual(await balances(buyer), [balance('BTC', '1.2', '0'), balance('USDT', '9998', '0')]);
+
+  stack.app.flags.set('maintenance', true, 'test');
+  assert.deepEqual((await http(stack, '/v1/exchange/availability')).body.data.capabilities.spot,
+    { state: 'CLOSED', reason: 'MAINTENANCE' });
+  assert.equal((await place({ ...sell, clientRequestId: 'during-maintenance' }, seller)).status, 503);
+  const cancellation = await cancel(seller, 'cancel');
+  assert.equal(cancellation.status, 202);
+  clock.advance(100);
+  assert.deepEqual((await command(cancellation.body.data.sequence, seller)).body.data.result,
+    { orderId, cancelled: '0.4', reason: 'CANCELLED' });
+  assert.equal((await cancel(seller, 'cancel')).status, 200);
+  assert.deepEqual(await balances(seller), [balance('BTC', '0.8', '0'), balance('USDT', '10002', '0')]);
+  assert.deepEqual((await http(stack, bookPath)).body.data.asks, []);
+  assert.deepEqual(new SpotLedger(stack.app.db).reconcile(), []);
 });
 
 test('spot sandbox rejects a nonlocal server, live data mode, and LIVE trading', () => {

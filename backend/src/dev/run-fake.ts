@@ -57,7 +57,10 @@ const config = loadConfig({
   COINBASE_REST_URL: venuesUrl,
   LIQUIDITY_POLL_MS: process.env.LIQUIDITY_POLL_MS ?? '2000',
   SUPPORT_WEBHOOK_URL: process.env.SUPPORT_WEBHOOK_URL ?? ticketsUrl,
-  ...(independentSpot ? { HOST: '127.0.0.1', DATABASE_PATH: ':memory:', LIVE_TRADING_ENABLED: 'false' } : {}),
+  ...(independentSpot ? {
+    HOST: '127.0.0.1', DATABASE_PATH: './data/veltrix-independent-sandbox.db',
+    LIVE_TRADING_ENABLED: 'false', REMOTE_BACKUP: 'off', EMAIL_VERIFICATION: 'off',
+  } : {}),
 });
 // FAKE_AI=1: chat screens get answers from a local imitation (says so in every answer).
 // FAKE_AI=down: an imitation of a provider that does not answer — the app shows help-center fallbacks.

@@ -130,6 +130,47 @@
         }
       ]
     },
+    "SpotCommandReceipt": {
+      "type": "object",
+      "properties": {
+        "ok": { "const": true },
+        "data": {
+          "type": "object",
+          "properties": {
+            "sequence": { "type": "string", "pattern": "^[1-9][0-9]{0,18}$" },
+            "state": { "enum": ["PENDING", "PROCESSED"] },
+            "replayed": { "type": "boolean" },
+            "result": {}
+          },
+          "required": ["sequence", "state", "result"],
+          "additionalProperties": false,
+          "if": { "properties": { "state": { "const": "PENDING" } } },
+          "then": { "properties": { "result": { "type": "null" } } },
+          "else": {
+            "properties": {
+              "result": {
+                "type": "object",
+                "properties": {
+                  "reason": { "type": "string", "minLength": 1 },
+                  "orderId": { "type": "string", "pattern": "^[1-9][0-9]{0,18}$" },
+                  "filled": { "$ref": "#/$defs/CommandQuantity" },
+                  "resting": { "$ref": "#/$defs/CommandQuantity" },
+                  "cancelled": { "$ref": "#/$defs/CommandQuantity" }
+                },
+                "required": ["reason"],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      },
+      "required": ["ok", "data"],
+      "additionalProperties": false
+    },
+    "CommandQuantity": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)?$"
+    },
     "Markets": {
       "type": "object",
       "properties": {

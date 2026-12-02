@@ -68,7 +68,7 @@ import { PasskeyService } from './security/webauthn/passkey-service.ts';
 import { readPasskeyConfig } from './security/webauthn/passkey-config.ts';
 import { createLiveMode } from './api/mode-router.ts';
 import type { LiveTradingDeps, LiveTradingModule } from './api/mode-router.ts';
-import { SpotSettlement } from './exchange/spot-settlement.ts';
+import { SandboxSpot } from './exchange/sandbox-spot.ts';
 import type { SpotInstrument } from './exchange/spot-settlement.ts';
 
 export interface AppDeps {
@@ -193,7 +193,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
   const ids = deps.idFactory ? { idFactory: deps.idFactory } : {};
   const http = new OutboundHttp({ rules: outboundRules(config), timeoutMs: 10_000, maxBytes: 5 * 1024 * 1024, ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) });
   const db = openDatabase(config.databasePath);
-  const sandboxSpot = deps.sandboxSpot ? new SpotSettlement(db, deps.sandboxSpot, () => clock.now()) : undefined;
+  const sandboxSpot = deps.sandboxSpot ? new SandboxSpot(db, deps.sandboxSpot, () => clock.now()) : undefined;
   const remoteBackup = createRemoteBackup(config, logger, http, deps.snapshotStore);
 
   const hub = new MarketHub({ config, clock, logger, http, ...(deps.wsFactory ? { wsFactory: deps.wsFactory } : {}) });
@@ -366,6 +366,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
     // Phase 12: a deleted account returns its DEMO funds to the system side, so the books still balance.
     onBeforeDelete: (userId) => {
       live.assertAccountCanDelete(userId);
+      sandboxSpot?.assertAccountCanDelete(userId);
       ledger.burnFunds(userId);
       // Compliance records outlive the account for their retention period; the erasure request starts the clock.
       compliance.onAccountDeleted(userId);
@@ -373,6 +374,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
     onUserCreated: (userId) => {
       admin.bootstrap();
       ledger.ensureAccount(userId);
+      sandboxSpot?.fund(userId);
       notifications.create(userId, {
         kind: 'system',
         title: 'Добро пожаловать в VeltriX',
@@ -600,6 +602,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
   let complianceTimer: unknown = null;
   let snapshotTimer: unknown = null;
   let matchTimer: unknown = null;
+  let sandboxSpotTimer: unknown = null;
   let backupTimer: unknown = null;
   let remoteTimer: unknown = null;
   let watchTimer: unknown = null;
@@ -729,6 +732,15 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
         });
       });
       const address = server.address() as AddressInfo;
+      if (sandboxSpot) {
+        sandboxSpotTimer = clock.setInterval(() => {
+          try {
+            sandboxSpot.processBatch();
+          } catch (error) {
+            logger.error('Sandbox spot settlement failed; pending command will be retried', { error });
+          }
+        }, 100);
+      }
       logger.info('VeltriX backend started (DEMO trading only)', { ...toSafeSummary(config), port: address.port });
       return { port: address.port, host: config.host };
     },
@@ -744,6 +756,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
       if (complianceTimer !== null) clock.clearInterval(complianceTimer);
       if (snapshotTimer !== null) clock.clearInterval(snapshotTimer);
       if (matchTimer !== null) clock.clearInterval(matchTimer);
+      if (sandboxSpotTimer !== null) clock.clearInterval(sandboxSpotTimer);
       if (backupTimer !== null) clock.clearInterval(backupTimer);
       if (remoteTimer !== null) clock.clearInterval(remoteTimer);
       alertMonitor.stop();
