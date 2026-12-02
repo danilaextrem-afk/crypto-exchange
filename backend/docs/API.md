@@ -28,11 +28,11 @@
 
 ### `GET /v1/exchange/markets`
 
-Публичный каталог независимых инструментов в локальном sandbox. Возвращает `data.items` с параметрами цены и количества в десятичных строках. Состояние `AVAILABLE` в каталоге разрешает чтение стакана. Вне sandbox возвращает `503 FEATURE_DISABLED` с `details.reason: "ENGINE_NOT_ENABLED"`.
+Публичный каталог независимых инструментов в локальном sandbox. Возвращает `data.items` с параметрами цены и количества в десятичных строках. Состояние `AVAILABLE` в каталоге разрешает чтение стакана. Вне sandbox возвращает `503 FEATURE_DISABLED`. Код причины и пример запуска описаны в [контракте независимой биржи](../../docs/exchange/INDEPENDENT-API-V1.md).
 
 ### `GET /v1/exchange/markets/{id}/book`
 
-`id` — символ из каталога, например `BTCUSDT`. Возвращает `data.symbol`, `sequence` строкой, `bids`, `asks` и `serverTime` в миллисекундах. Пустой стакан возвращает пустые массивы с HTTP 200. Неизвестный символ в sandbox возвращает `404 UNKNOWN_SYMBOL`. Вне sandbox возвращает `503 FEATURE_DISABLED` с `details.reason: "ENGINE_NOT_ENABLED"`.
+`id` — символ из каталога, например `BTCUSDT`. Возвращает `data.symbol`, `sequence` строкой, `bids`, `asks` и `serverTime` в миллисекундах. Пустой стакан возвращает пустые массивы с HTTP 200. Неизвестный символ в sandbox возвращает `404 UNKNOWN_SYMBOL`. Вне sandbox возвращает `503 FEATURE_DISABLED` с тем же кодом причины, что и каталог.
 
 ### `GET /v1/config`
 Публичная конфигурация (`PublicConfig`): `dataMode` (`live` | `simulated` — приложение обязано показать плашку «симуляция»), `defaultSymbol`, `pairs` (id монеты CoinGecko `coinId` или `null` — связывайте страницу монеты с парой только по нему, не по тикеру; шаг цены, шаг и минимум количества, источник правил `exchange` | `config`), спред, параметры демо-торговли, доступность функций (`features.aiAssistant`, `aiSupport`, `supportTickets`, `supportEmail`), префикс шлюза `marketDataPath: "/v1/cg"`.
