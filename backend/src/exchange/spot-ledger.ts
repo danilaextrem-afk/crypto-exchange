@@ -1,5 +1,6 @@
 import { Decimal } from '../common/decimal.ts';
 import type { Database } from '../db/database.ts';
+import { SPOT_FEE_ACCOUNT } from './spot-fees.ts';
 
 export type SpotBalance = {
   accountId: string;
@@ -38,6 +39,7 @@ export class SpotLedger {
 
   /** Fixture funding used by tests and the local sandbox registration hook. */
   issueSandbox(reference: string, accountId: string, asset: string, amount: string): void {
+    if (accountId === SPOT_FEE_ACCOUNT) throw new RangeError('Spot fees must come from settlement');
     this.post(reference, [{
       asset, amount,
       from: { accountId: '@sandbox', bucket: 'ISSUANCE' },
@@ -51,6 +53,7 @@ export class SpotLedger {
       if (!isUserBucket(from.bucket) || !isUserBucket(to.bucket)) {
         throw new RangeError('Issuance requires sandbox funding');
       }
+      if (from.accountId === SPOT_FEE_ACCOUNT) throw new RangeError('Spot fee account cannot be debited');
     }
     this.post(reference, transfers);
   }
@@ -143,6 +146,7 @@ export class SpotLedger {
 
 function validAccount(account: LedgerAccount): boolean {
   if (account.bucket === 'ISSUANCE') return account.accountId === '@sandbox';
+  if (account.accountId === SPOT_FEE_ACCOUNT) return account.bucket === 'AVAILABLE';
   return isUserBucket(account.bucket) &&
     typeof account.accountId === 'string' && account.accountId.length > 0 && account.accountId.length <= 128 &&
     !account.accountId.startsWith('@') && account.accountId.trim() === account.accountId;

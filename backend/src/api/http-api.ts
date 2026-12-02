@@ -531,6 +531,16 @@ function symbolFilter(url: URL): string | null {
         handler: ({ auth }) => ok(requireSandboxSpot().balances(auth.userId)),
       },
       {
+        method: 'GET',
+        pattern: /^\/v1\/exchange\/spot\/executions$/,
+        auth: true,
+        handler: ({ auth, url }) => {
+          const before = url.searchParams.get('before');
+          if (before !== null && !isSpotSequence(before)) throw badRequest('before must be an execution cursor returned by the previous page');
+          return ok(requireSandboxSpot().executions(auth.userId, before, intParam(url, 'limit', 50, 1, 200)));
+        },
+      },
+      {
         method: 'POST',
         pattern: /^\/v1\/exchange\/spot\/orders$/,
         auth: true,

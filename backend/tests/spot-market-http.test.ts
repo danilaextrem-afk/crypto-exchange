@@ -94,8 +94,20 @@ test('sandbox registers, matches and cancels via HTTP, with persistent commands 
   assert.deepEqual((await command(buy.body.data.sequence, buyer)).body.data.result, {
     orderId: buy.body.data.sequence, filled: '0.2', resting: '0', cancelled: '0', reason: 'COMPLETE',
   });
-  assert.deepEqual(await balances(seller), [balance('BTC', '0.4', '0.4'), balance('USDT', '10002', '0')]);
-  assert.deepEqual(await balances(buyer), [balance('BTC', '1.2', '0'), balance('USDT', '9998', '0')]);
+  assert.deepEqual(await balances(seller), [balance('BTC', '0.4', '0.4'), balance('USDT', '10001.998', '0')]);
+  assert.deepEqual(await balances(buyer), [balance('BTC', '1.1996', '0'), balance('USDT', '9998', '0')]);
+
+  const executionsPath = '/v1/exchange/spot/executions';
+  assert.equal((await http(stack, executionsPath)).status, 401);
+  const other = await register(stack);
+  assert.deepEqual((await http(stack, executionsPath, { headers: other.auth })).body.data, { items: [], nextCursor: null });
+  const shared = { id: '1', symbol: 'BTCUSDT', price: '10', quantity: '0.2', executedAt: clock.now() };
+  assert.deepEqual((await http(stack, executionsPath, { headers: seller.auth })).body.data, {
+    items: [{ ...shared, orderId, side: 'SELL', role: 'maker', fee: '0.002', feeAsset: 'USDT' }], nextCursor: null,
+  });
+  assert.deepEqual((await http(stack, executionsPath, { headers: buyer.auth })).body.data, {
+    items: [{ ...shared, orderId: buy.body.data.sequence, side: 'BUY', role: 'taker', fee: '0.0004', feeAsset: 'BTC' }], nextCursor: null,
+  });
 
   stack.app.flags.set('maintenance', true, 'test');
   assert.deepEqual((await http(stack, '/v1/exchange/availability')).body.data.capabilities.spot,
@@ -107,7 +119,7 @@ test('sandbox registers, matches and cancels via HTTP, with persistent commands 
   assert.deepEqual((await command(cancellation.body.data.sequence, seller)).body.data.result,
     { orderId, cancelled: '0.4', reason: 'CANCELLED' });
   assert.equal((await cancel(seller, 'cancel')).status, 200);
-  assert.deepEqual(await balances(seller), [balance('BTC', '0.8', '0'), balance('USDT', '10002', '0')]);
+  assert.deepEqual(await balances(seller), [balance('BTC', '0.8', '0'), balance('USDT', '10001.998', '0')]);
   assert.deepEqual((await http(stack, bookPath)).body.data.asks, []);
   assert.deepEqual(new SpotLedger(stack.app.db).reconcile(), []);
 });

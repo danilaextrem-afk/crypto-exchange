@@ -3,10 +3,13 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { Decimal } from '../src/common/decimal.ts';
 import { openDatabase } from '../src/db/database.ts';
 import { SpotCommandQueue } from '../src/exchange/spot-command-queue.ts';
+import { SPOT_FEE_ACCOUNT } from '../src/exchange/spot-fees.ts';
 import { SpotLedger } from '../src/exchange/spot-ledger.ts';
 import { SpotSettlement } from '../src/exchange/spot-settlement.ts';
+import { checkIntegrity } from '../src/ops/integrity.ts';
 
 const market = { symbol: 'BTCUSDT', base: 'BTC', quote: 'USDT', tickSize: '0.01', quantityStep: '0.001', minNotional: '1' };
 const sell = { kind: 'place', symbol: market.symbol, side: 'SELL', limitPrice: '10', quantity: '2', tif: 'GTC' } as const;
@@ -36,9 +39,11 @@ test('sandbox spot settles at maker price, restores depth on restart and refunds
     assert.equal(worker.processNext(), taker.sequence);
     assert.deepEqual(queue.enqueue('bob', 'bid', buy).result, { orderId: taker.sequence, filled: '2',
       resting: '1', cancelled: '0', reason: 'RESTING' });
-    assert.equal(ledger.balance({ accountId: 'alice', bucket: 'AVAILABLE' }, 'USDT'), '20');
+    assert.equal(ledger.balance({ accountId: 'alice', bucket: 'AVAILABLE' }, 'USDT'), '19.98');
     assert.equal(ledger.balance({ accountId: 'bob', bucket: 'AVAILABLE' }, 'USDT'), '8');
-    assert.equal(ledger.balance({ accountId: 'bob', bucket: 'AVAILABLE' }, 'BTC'), '2');
+    assert.equal(ledger.balance({ accountId: 'bob', bucket: 'AVAILABLE' }, 'BTC'), '1.996');
+    assert.equal(ledger.balance({ accountId: SPOT_FEE_ACCOUNT, bucket: 'AVAILABLE' }, 'USDT'), '0.02');
+    assert.equal(ledger.balance({ accountId: SPOT_FEE_ACCOUNT, bucket: 'AVAILABLE' }, 'BTC'), '0.004');
     assert.deepEqual(worker.snapshot(), { symbol: market.symbol, sequence: '3', serverTime: 1000, asks: [],
       bids: [{ price: '12', quantity: '1' }] });
     assert.deepEqual(queue.readEvents(market.symbol, '1'), [
@@ -81,6 +86,8 @@ test('sandbox spot rejects malformed or underfunded orders and never publishes a
   assert.match(JSON.stringify(submit('post-only', { ...buy, tif: 'POST_ONLY' })), /POST_ONLY_WOULD_TRADE/);
   assert.deepEqual(queue.readEvents(market.symbol, '1'), []);
   assert.equal(ledger.balance({ accountId: 'alice', bucket: 'LOCKED' }, 'BTC'), '2');
+  assert.equal(ledger.balance({ accountId: SPOT_FEE_ACCOUNT, bucket: 'AVAILABLE' }, 'BTC'), '0');
+  assert.equal(ledger.balance({ accountId: SPOT_FEE_ACCOUNT, bucket: 'AVAILABLE' }, 'USDT'), '0');
   assert.deepEqual(ledger.reconcile(), []);
 });
 
@@ -127,6 +134,8 @@ test('a failure after posting settlement rolls back fills, private trades, ledge
   assert.match(JSON.stringify(queue.enqueue('bob', 'bid', command).result), /IOC_REMAINDER/);
   assert.equal(ledger.balance({ accountId: 'bob', bucket: 'AVAILABLE' }, 'USDT'), '16');
   assert.equal(db.get<{ id: number }>('SELECT id FROM exchange_spot_trades')?.id, 1);
+  assert.equal(ledger.balance({ accountId: SPOT_FEE_ACCOUNT, bucket: 'AVAILABLE' }, 'BTC'), '0.004');
+  assert.equal(ledger.balance({ accountId: SPOT_FEE_ACCOUNT, bucket: 'AVAILABLE' }, 'USDT'), '0.02');
   assert.deepEqual(ledger.reconcile(), []);
 });
 
@@ -155,9 +164,37 @@ test('sandbox settlement conserves both assets over varied exact limit prices an
     transferredBase += Math.min(quantity, makerQuantity);
     transferredQuoteCents += Math.min(quantity, makerQuantity) * askCents;
   }
-  const totalQuote = (transferredQuoteCents / 100).toFixed(2);
-  assert.equal(Number(ledger.balance({ accountId: 'alice', bucket: 'AVAILABLE' }, 'USDT')).toFixed(2), totalQuote);
-  assert.equal(ledger.balance({ accountId: 'bob', bucket: 'AVAILABLE' }, 'BTC'), String(transferredBase));
+  const withFees = (userId: string, asset: string) => Decimal.parse(ledger.balance({ accountId: userId, bucket: 'AVAILABLE' }, asset))
+    .add(Decimal.parse(ledger.balance({ accountId: SPOT_FEE_ACCOUNT, bucket: 'AVAILABLE' }, asset))).toString();
+  assert.equal(withFees('alice', 'USDT'), Decimal.fromInt(transferredQuoteCents).percentOf(Decimal.ONE).toString());
+  assert.equal(withFees('bob', 'BTC'), String(transferredBase));
   assert.deepEqual(worker.snapshot().asks, []);
   assert.deepEqual(ledger.reconcile(), []);
+});
+
+test('buy maker and sell taker fees round down and reconcile with fills and open reserves', (t) => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  const ledger = new SpotLedger(db);
+  const queue = new SpotCommandQueue(db);
+  const worker = new SpotSettlement(db, { ...market, quantityStep: '0.00000001' }, () => 1000);
+  ledger.issueSandbox('buyer', 'bob', 'USDT', '10');
+  ledger.issueSandbox('seller', 'alice', 'BTC', '1');
+  queue.enqueue('bob', 'bid', { ...buy, limitPrice: '10.01', quantity: '0.2' });
+  queue.enqueue('alice', 'ask', { ...sell, limitPrice: '10.01', quantity: '0.10000003' });
+  worker.processNext();
+  worker.processNext();
+  const feeBalance = (asset: string) => ledger.balance({ accountId: SPOT_FEE_ACCOUNT, bucket: 'AVAILABLE' }, asset);
+  assert.equal(feeBalance('BTC'), '0.0001');
+  assert.equal(feeBalance('USDT'), '0.002002');
+  assert.equal(ledger.balance({ accountId: 'bob', bucket: 'AVAILABLE' }, 'BTC'), '0.09990003');
+  assert.equal(ledger.balance({ accountId: 'alice', bucket: 'AVAILABLE' }, 'USDT'), '0.9989983003');
+  assert.deepEqual({ ...db.get('SELECT maker_fee, taker_fee FROM exchange_spot_trades') },
+    { maker_fee: '0.0001', taker_fee: '0.002002' });
+  assert.equal(checkIntegrity(db, () => 1000, true).ok, true);
+
+  db.run("UPDATE exchange_spot_orders SET resting = '0.01' WHERE seq = 1");
+  db.run("UPDATE exchange_spot_trades SET taker_fee = '0' WHERE id = 1");
+  assert.deepEqual(checkIntegrity(db, () => 1000, true).violations.map(({ check }) => check).sort(),
+    ['spot_fees_vs_trades', 'spot_locked_vs_orders']);
 });

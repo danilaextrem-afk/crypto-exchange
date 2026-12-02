@@ -1,0 +1,72 @@
+import { Decimal } from '../common/decimal.ts';
+import type { Database } from '../db/database.ts';
+import type { IntegrityViolation } from '../ops/integrity.ts';
+import { SPOT_FEE_ACCOUNT } from './spot-fees.ts';
+import { SpotLedger } from './spot-ledger.ts';
+
+type Total = { accountId: string; asset: string; expected: Decimal; actual: Decimal };
+
+/** Rebuild sandbox balance expectations from the journal, open orders and stored fills. */
+export function checkSpotIntegrity(db: Database, report: (violation: IntegrityViolation) => void): void {
+  db.transaction(() => {
+    try {
+      for (const mismatch of new SpotLedger(db).reconcile()) {
+        report({ check: 'spot_journal_vs_balance', userId: mismatch.accountId, asset: mismatch.asset,
+          detail: `spot journal differs from the ${mismatch.bucket} projection` });
+      }
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      report({ check: 'spot_invalid_amount', userId: null, asset: null, detail: 'spot journal or balance contains an invalid amount' });
+    }
+
+    const totals = new Map<string, Total>();
+    const record = (accountId: string, asset: string, text: string, field: 'expected' | 'actual') => {
+      const amount = Decimal.tryParse(text);
+      if (amount === null || amount.isNegative()) {
+        report({ check: 'spot_invalid_amount', userId: accountId, asset, detail: 'spot reserve or fee amount is invalid' });
+        return;
+      }
+      const key = JSON.stringify([accountId, asset]);
+      const item = totals.get(key) ?? { accountId, asset, expected: Decimal.ZERO, actual: Decimal.ZERO };
+      item[field] = item[field].add(amount);
+      totals.set(key, item);
+    };
+
+    for (const order of db.iterate<{ accountId: string; side: 'BUY' | 'SELL'; price: string; resting: string; base: string; quote: string }>(
+      `SELECT o.account_id AS accountId, o.side, o.price, o.resting,
+         i.rules ->> '$.base' AS base, i.rules ->> '$.quote' AS quote
+       FROM exchange_spot_orders o JOIN exchange_spot_instruments i ON i.symbol = o.symbol WHERE o.resting <> '0'`,
+    )) {
+      const price = Decimal.tryParse(order.price);
+      const resting = Decimal.tryParse(order.resting);
+      const asset = order.side === 'BUY' ? order.quote : order.base;
+      if (!price?.isPositive() || !resting?.isPositive()) {
+        report({ check: 'spot_invalid_amount', userId: order.accountId, asset, detail: 'open spot order contains an invalid price or quantity' });
+        continue;
+      }
+      record(order.accountId, asset, (order.side === 'BUY' ? price.mul(resting) : resting).toString(), 'expected');
+    }
+    for (const fill of db.iterate<{ side: 'BUY' | 'SELL'; makerFee: string; takerFee: string; base: string; quote: string }>(
+      `SELECT o.side, t.maker_fee AS makerFee, t.taker_fee AS takerFee,
+         i.rules ->> '$.base' AS base, i.rules ->> '$.quote' AS quote
+       FROM exchange_spot_trades t JOIN exchange_spot_instruments i ON i.symbol = t.symbol
+       JOIN exchange_spot_orders o ON o.seq = t.taker_seq
+       WHERE t.maker_fee <> '0' OR t.taker_fee <> '0'`,
+    )) {
+      record(SPOT_FEE_ACCOUNT, fill.base, fill.side === 'BUY' ? fill.takerFee : fill.makerFee, 'expected');
+      record(SPOT_FEE_ACCOUNT, fill.quote, fill.side === 'BUY' ? fill.makerFee : fill.takerFee, 'expected');
+    }
+    for (const balance of db.iterate<{ accountId: string; asset: string; amount: string }>(
+      "SELECT account_id AS accountId, asset, amount FROM exchange_spot_balances WHERE bucket = 'LOCKED' OR (account_id = ? AND bucket = 'AVAILABLE')",
+      SPOT_FEE_ACCOUNT,
+    )) {
+      record(balance.accountId, balance.asset, balance.amount, 'actual');
+    }
+    for (const { accountId, asset, expected, actual } of totals.values()) {
+      if (actual.eq(expected)) continue;
+      const fees = accountId === SPOT_FEE_ACCOUNT;
+      report({ check: fees ? 'spot_fees_vs_trades' : 'spot_locked_vs_orders', userId: accountId, asset,
+        detail: fees ? 'spot fee account differs from recorded trade fees' : 'spot locked funds differ from open orders' });
+    }
+  });
+}

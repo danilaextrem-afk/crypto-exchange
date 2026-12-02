@@ -1164,4 +1164,14 @@ SELECT symbol, seq,
 FROM exchange_spot_outbox;
 `,
   },
+  {
+    version: 34,
+    name: 'independent sandbox spot trade fees',
+    sql: `
+ALTER TABLE exchange_spot_trades ADD COLUMN maker_fee TEXT NOT NULL DEFAULT '0';
+ALTER TABLE exchange_spot_trades ADD COLUMN taker_fee TEXT NOT NULL DEFAULT '0';
+CREATE INDEX exchange_spot_orders_account ON exchange_spot_orders(account_id, seq);
+CREATE INDEX exchange_spot_trades_taker ON exchange_spot_trades(taker_seq, id);
+`,
+  },
 ];

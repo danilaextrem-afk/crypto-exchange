@@ -547,7 +547,8 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
     ...deps.live,
   });
   const httpLog = logger.child({ component: 'http-api' });
-  const api = createHttpHandler({ config, clock, logger: httpLog, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist, candles, marketStats, metrics, securityMonitor, gauges, dbPing, integrity: () => checkIntegrity(db, () => clock.now()), journal, liquidity, reconciliation, admin, flags, futures, community, compliance, passkeys, live, sandboxSpot, adminStatus: () => ({
+  const integrity = () => checkIntegrity(db, () => clock.now(), sandboxSpot !== undefined);
+  const api = createHttpHandler({ config, clock, logger: httpLog, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist, candles, marketStats, metrics, securityMonitor, gauges, dbPing, integrity, journal, liquidity, reconciliation, admin, flags, futures, community, compliance, passkeys, live, sandboxSpot, adminStatus: () => ({
     markets: hub.pairs.map((p) => ({ symbol: p.symbol, status: p.market.getState().status })),
     liquidity: liquidity.enabled ? liquidity.views().map((v) => ({ symbol: v.symbol, quality: v.quality, sources: v.consensus.sources })) : [],
     books: reconciliation.lastReport === null ? null : { ok: reconciliation.lastReport.ok, checkedAt: reconciliation.lastReport.checkedAt },
@@ -670,7 +671,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
           futures.pruneRequests();
           passkeys.purge();
           db.exec('PRAGMA optimize');
-          const report = checkIntegrity(db, () => clock.now());
+          const report = integrity();
           if (!report.ok) void incidents.notify({ kind: 'integrity', severity: 'critical', message: `Accounting integrity check FAILED: ${report.violations.length}${report.truncated ? '+' : ''} violation(s), first: ${report.violations[0]?.check ?? 'unknown'}. GET /v1/ops/integrity for details.` });
         } catch (error) {
           logger.warn('Housekeeping failed', { error });

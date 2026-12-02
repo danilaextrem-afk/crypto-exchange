@@ -51,6 +51,13 @@ test('independent history, exact candles and WebSocket follow the same committed
   assert.deepEqual(second.body.data, { items: [{
     id: '1', sequence: '3', symbol: 'BTCUSDT', price: '10.01', quantity: '0.201', takerSide: 'BUY', executedAt: start + 100,
   }], nextCursor: null });
+  const executions = '/v1/exchange/spot/executions?limit=1';
+  const firstExecution = await http(stack, executions, { headers: buyer.auth });
+  assert.equal(firstExecution.body.data.nextCursor, '2');
+  assert.equal(firstExecution.body.data.items[0].fee, '0.000604');
+  const secondExecution = await http(stack, executions + '&before=2', { headers: buyer.auth });
+  assert.equal(secondExecution.body.data.nextCursor, null);
+  assert.equal(secondExecution.body.data.items[0].fee, '0.000402');
   assert.deepEqual(ws.messages.filter((m) => m.type === 'spot_market_event').map((m) => [m.previousSequence, m.data.sequence]),
     [['0', '1'], ['1', '2'], ['2', '3'], ['3', '4'], ['4', '5']]);
   assert.deepEqual((await ws.next('spot_market_event', 0, 3_000, (event) => event.data.sequence === '4')).data,

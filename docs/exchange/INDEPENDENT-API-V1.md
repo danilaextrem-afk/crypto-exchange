@@ -1,6 +1,6 @@
 # Independent VeltriX exchange API — proposed v1
 
-Status for DEV #2 (#13, #18): the local independent sandbox exposes availability, market catalog, book, trades, candles and a WebSocket stream, along with authenticated spot balances, limit placement, cancellation and command status. Order listing and private executions remain proposals.
+Status for DEV #2 (#13, #18): the local independent sandbox exposes availability, market catalog, book, trades, candles and a WebSocket stream, along with authenticated spot balances, limit placement, cancellation, command status and private executions. Order listing remains a proposal.
 
 ## Namespace and availability
 
@@ -16,7 +16,7 @@ Proposed /v1/exchange/* is exclusively VeltriX-owned execution. Never fall back 
 - POST /v1/exchange/spot/orders: authenticated. Submit `{ clientRequestId, symbol, type: "LIMIT", side, limitPrice, quantity, timeInForce }`. The supported time-in-force values are GTC, IOC, FOK and POST_ONLY. Price and quantity are positive decimal strings.
 - POST /v1/exchange/spot/orders/{id}/cancel: authenticated. Submit `{ clientRequestId }`. The worker cancels only the caller's own resting order. During maintenance the server refuses new placements and accepts cancellations.
 - GET /v1/exchange/spot/commands/{id}: authenticated receipt for the caller's own command. The ID is the receipt's `sequence`. A successful placement's `result.orderId` is the ID used for cancellation. Planned order listing and lookup are GET /v1/exchange/spot/orders and /{id}.
-- GET /v1/exchange/spot/executions: authenticated, owner-only, stable cursor, execution ID, side, maker/taker, price, quantity, fee and feeAsset from ledger.
+- GET /v1/exchange/spot/executions: authenticated, caller's executions only, newest first. `limit` 1–200 (default 50). Use `data.nextCursor` as exclusive `before` on the next page. Each record includes `id`, `orderId`, `symbol`, `side`, `role` (`maker` or `taker`), gross `price` and `quantity`, recorded `fee`, `feeAsset` and `executedAt` in UTC milliseconds. IDs, prices, quantities and fees are strings.
 - Funding, withdrawals, transfers and derivatives: reserved for later reviewed contracts; no write routes until custody, compliance and risk approvals.
 
 The sandbox uses the existing success/error envelope. The authenticated exchange routes are mounted only on the opt-in loopback origin. The public market data routes return HTTP 503 when closed.
@@ -25,7 +25,9 @@ The sandbox uses the existing success/error envelope. The authenticated exchange
 
 The isolated planSpotMatch primitive uses exact Decimal arithmetic, best price then persisted FIFO sequence, maker price, limit crossing, partial fills, IOC/FOK/post-only and cancel-taker self-trade prevention. It receives a consistent single-market resting book. Its output is a plan, not a committed trade. This implementation scans and sorts the input; no throughput claim is made.
 
-The sandbox worker consumes commands in per-market order. It validates tick, lot and minimum notional, reserves funds and commits order changes, balanced ledger postings, trade IDs and outbox events atomically. Failed transactions publish nothing. Restart reloads the durable state and pending commands. Fee policy is pending.
+The sandbox worker consumes commands in per-market order. It validates tick, lot and minimum notional, reserves funds and commits order changes, balanced ledger postings, trade IDs and outbox events atomically. Failed transactions publish nothing. Restart reloads the durable state and pending commands.
+
+The sandbox fee schedule is 0.1% maker and 0.2% taker, rounded down to eight decimal places on each fill. The buyer pays in the base asset and the seller pays in the quote asset. The settlement splits each received amount between the account's net credit and the spot fee account. Reservations are based on the gross order amount. Cancelled or unfilled quantity incurs no fee. For example, a taker buying 0.2 BTC against a maker at 10 USDT receives 0.1996 BTC and pays 0.0004 BTC in fees. The maker receives 1.998 USDT and pays 0.002 USDT in fees. Public prices, trade sizes and candle volumes use gross executions.
 
 Required before activation: deterministic replay, conservation and concurrent idempotency tests, recovery after interrupted settlement, self-trade/risk limits, market data gap recovery, performance at measured depth, independent security review, actual liquidity plan, custody and jurisdiction/compliance approvals. Production remains CLOSED until independently verified and authorized.
 
@@ -72,7 +74,9 @@ Migration 30 creates a private SQLite command queue and a per-symbol outbox. Acc
 
 Migration 31 creates separate journal and balance tables. Every journal line stores a debit and a credit of the same exact amount in one asset. A batch reference is idempotent against its ordered, canonical postings. The journal and both balance legs update inside the same SQLite transaction. An insufficient balance aborts the entire batch.
 
-Reservations move funds between AVAILABLE and LOCKED. Sandbox fixture funding posts against its own issuance account. The settlement worker uses the command sequence as a journal reference and posts inside the command/outbox transaction. Reconciliation rebuilds all balances from the journal and reports mismatches. Periodic reconciliation and fees require further wiring.
+Reservations move funds between AVAILABLE and LOCKED. Sandbox fixture funding posts against its own issuance account. The settlement worker uses the command sequence as a journal reference and posts inside the command/outbox transaction. Migration 34 adds stored maker and taker fees. Migrated fills read as zero fee because they settled before fees were collected. Existing open orders retain their gross reserves and incur fees on subsequent fills.
+
+The existing operator integrity endpoint, startup check and six-hour housekeeping include spot reconciliation in the sandbox. The checks compare ledger projections against the journal, locked balances against open orders, and the spot fee account against fees recorded on executions. This check reports discrepancies and leaves correction to the operator.
 
 ### Sandbox settlement worker
 
@@ -84,7 +88,7 @@ outbox entries and the returned command outcome share one transaction. A failed 
 the command pending. The worker can reopen the same database and read a depth snapshot with the
 current outbox cursor. Trade events use a separate trade ID and exclude private order and account IDs.
 
-The local sandbox starts the worker with the HTTP server and drains pending commands in bounded batches. It scans the resting book for each placement. Fees and custody remain pending.
+The local sandbox starts the worker with the HTTP server and drains pending commands in bounded batches. It scans the resting book for each placement. Custody remains pending.
 
 Run the single-writer, on-disk SQLite workload with
 `node --experimental-strip-types --disable-warning=ExperimentalWarning backend/scripts/bench-independent-spot.ts 1000`
