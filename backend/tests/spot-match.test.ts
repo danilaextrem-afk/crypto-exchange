@@ -60,3 +60,22 @@ describe('independent spot matching', () => {
     assert.throws(() => planSpotMatch(taker(), [ask('a', 1n, '10', '1'), { ...ask('b', 2n, '10', '1'), side: 'BUY' }]), RangeError);
   });
 });
+
+it('a single sufficient maker wins on exact price then FIFO, including an own maker', () => {
+  const lower = '9007199254740993.000000000000000001';
+  const higher = '9007199254740993.000000000000000002';
+  for (const side of ['BUY', 'SELL'] as const) {
+    const price = side === 'BUY' ? lower : higher;
+    const other = side === 'BUY' ? higher : lower;
+    const book = [ask('worse', 1n, other, '2'), ask('later', 3n, price, '2'), ask('first', 2n, price, '2')]
+      .map((order): RestingSpotOrder => ({ ...order, side: side === 'BUY' ? 'SELL' : 'BUY' }));
+    const incoming = taker({ side, quantity: '0.25', limitPrice: other });
+    assert.deepEqual(planSpotMatch(incoming, book).fills, [
+      { makerId: 'first', takerId: 't', price, quantity: '0.25', makerRemaining: '1.75' },
+    ]);
+    const own = book.map(order => order.id === 'first' ? { ...order, accountId: 'buyer' } : order);
+    const prevented = planSpotMatch(incoming, own);
+    assert.equal(prevented.reason, 'SELF_TRADE_PREVENTED');
+    assert.deepEqual(prevented.fills, []);
+  }
+});
