@@ -54,7 +54,12 @@ export function verifySpotBackupSchema(archive: DatabaseSync): void {
   if (spotMigrations.length !== LAST_SPOT_MIGRATION - FIRST_SPOT_MIGRATION + 1) {
     throw new Error('This build has no complete independent Spot migration contract');
   }
-  for (const migration of spotMigrations) {
+  // Legacy v35 snapshots are supported. If either half of the optional v36
+  // enqueue-time migration is present, verify the marker and column together.
+  const enqueueTime = MIGRATIONS.find(({ version }) => version === 36)!;
+  const hasTimestamp = columns(archive, 'exchange_spot_commands').some(c => c.name === 'enqueued_at');
+  const requiredMigrations = applied.get(36) || hasTimestamp ? [...spotMigrations, enqueueTime] : spotMigrations;
+  for (const migration of requiredMigrations) {
     if (applied.get(migration.version)?.name !== migration.name) {
       incompatible('missing or mismatched migration ' + migration.version);
     }
@@ -64,7 +69,7 @@ export function verifySpotBackupSchema(archive: DatabaseSync): void {
   // is never migrated, attached as a writer, or passed to the matching worker.
   const reference = new DatabaseSync(':memory:');
   try {
-    for (const migration of spotMigrations) reference.exec(migration.sql);
+    for (const migration of requiredMigrations) reference.exec(migration.sql);
     const actualObjects = new Map(schemaObjects(archive).map((obj) => [obj.name, obj]));
     const strictTable = archive.prepare(
       "SELECT strict FROM pragma_table_list WHERE schema = 'main' AND name = ? AND type = 'table'",

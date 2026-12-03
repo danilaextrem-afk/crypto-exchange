@@ -15,7 +15,7 @@ import { pathToFileURL } from 'node:url';
 
 const usage = 'Usage: node --experimental-strip-types --disable-warning=ExperimentalWarning scripts/spot-queue-health.ts --db <offline-sqlite-snapshot>';
 
-function noSidecars(path: string): void {
+export function noSidecars(path: string): void {
   for (const suffix of ['-wal', '-shm', '-journal']) {
     try {
       lstatSync(path + suffix);
@@ -27,7 +27,7 @@ function noSidecars(path: string): void {
   }
 }
 
-function pendingInSnapshot(input: string) {
+export function pendingInSnapshot(input: string) {
   const path = realpathSync(input);
   const before = statSync(path, { bigint: true });
   if (!before.isFile() || before.size === 0n) throw new Error('Not a snapshot file');
@@ -104,4 +104,4 @@ function main(args: string[]): number {
   }
 }
 
-process.exitCode = main(process.argv.slice(2));
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) process.exitCode = main(process.argv.slice(2));

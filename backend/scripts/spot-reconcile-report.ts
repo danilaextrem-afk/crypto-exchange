@@ -15,7 +15,7 @@ class InputError extends Error {
   }
 }
 
-function offlinePath(args: readonly string[]): string {
+export function offlinePath(args: readonly string[]): string {
   const input = args[1];
   if (args.length !== 2 || args[0] !== '--offline-copy' || !input || !isAbsolute(input)) {
     throw new InputError('expected_absolute_offline_copy');
@@ -45,7 +45,7 @@ function offlinePath(args: readonly string[]): string {
   return nativePath;
 }
 
-function reconcile(path: string) {
+export function reconcile(path: string) {
   const uri = pathToFileURL(path);
   uri.searchParams.set('mode', 'ro');
   uri.searchParams.set('immutable', '1');
@@ -137,12 +137,14 @@ function reconcile(path: string) {
   }
 }
 
-try {
-  const result = reconcile(offlinePath(process.argv.slice(2)));
-  process.stdout.write(JSON.stringify(result) + '\n');
-  process.exitCode = result.ok ? 0 : 1;
-} catch (error) {
-  // Do not leak absolute paths, account IDs, SQL case values or SQLite exception text.
-  process.stdout.write(JSON.stringify({ ok: false, error: error instanceof InputError ? error.code : 'unreadable_offline_copy' }) + '\n');
-  process.exitCode = 2;
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  try {
+    const result = reconcile(offlinePath(process.argv.slice(2)));
+    process.stdout.write(JSON.stringify(result) + '\n');
+    process.exitCode = result.ok ? 0 : 1;
+  } catch (error) {
+    // Do not leak absolute paths, account IDs, SQL case values or SQLite exception text.
+    process.stdout.write(JSON.stringify({ ok: false, error: error instanceof InputError ? error.code : 'unreadable_offline_copy' }) + '\n');
+    process.exitCode = 2;
+  }
 }
