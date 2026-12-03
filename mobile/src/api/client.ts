@@ -430,11 +430,11 @@ export class VeltrixApi {
     return /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/.test(this.options.baseUrl ?? '');
   }
 
-  private async spotReceipt(path: string, signal: AbortSignal, body?: SpotLimit) {
+  private async spotReceipt(path: string, signal: AbortSignal, body?: Record<string, unknown>) {
     if (!this.sandboxOrderEntryEnabled) throw new ApiError('NOT_CONFIGURED', 'Требуется локальный sandbox.', 0);
     const data = await this.call<{ sequence?: unknown; state?: unknown; result?: { reason?: unknown; orderId?: unknown } | null }>(
       body ? 'POST' : 'GET', path, { signal, sessionVersion: this.sessionVersion,
-        ...(body ? { body: { ...body, type: 'LIMIT', timeInForce: 'GTC' } } : {}) });
+        ...(body ? { body } : {}) });
     if (data && independentSpotSequence(data.sequence)) {
       if (data.state === 'PENDING' && data.result === null) return { state: 'PENDING', sequence: data.sequence } as const;
       if (data.state === 'PROCESSED' && typeof data.result?.reason === 'string' &&
@@ -446,7 +446,12 @@ export class VeltrixApi {
   }
 
   submitSandboxLimit(order: SpotLimit, signal: AbortSignal) {
-    return this.spotReceipt('/v1/exchange/spot/orders', signal, order);
+    return this.spotReceipt('/v1/exchange/spot/orders', signal, { ...order, type: 'LIMIT', timeInForce: 'GTC' });
+  }
+
+  async cancelSandboxOrder(orderId: string, clientRequestId: string, signal: AbortSignal) {
+    if (!independentSpotSequence(orderId)) throw new ApiError('BAD_RESPONSE', 'Неверный номер заявки.', 0);
+    return this.spotReceipt('/v1/exchange/spot/orders/' + orderId + '/cancel', signal, { clientRequestId });
   }
 
   async sandboxCommand(sequence: string, signal: AbortSignal) {

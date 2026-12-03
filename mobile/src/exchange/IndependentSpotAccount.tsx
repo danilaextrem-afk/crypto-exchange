@@ -1,9 +1,10 @@
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useFocusEffect } from 'expo-router';
-import { useCallback, useRef, useState } from 'react';
+import { useEffect, useCallback, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { IndependentSpotBalance, IndependentSpotOrder, IndependentSpotOrderPage } from '../api/independentSpotAccount';
+import { newClientOrderId, ApiError } from '../api/client';
 import { api } from '../api/runtime';
 import { useAuth } from '../auth/AuthProvider';
 import { Button, LoadingState } from '../components';
@@ -28,10 +29,11 @@ export function IndependentSpotAccount() {
   const { state } = useAuth();
   if (state.status !== 'signedIn') return null;
   // Never reuse private UI state across accounts, even when both use the same cookie marker.
-  return <AccountContent key={state.user.id} hideBalances={state.settings.hideBalances} />;
+  return <AccountContent key={state.user.id} owner={state.user.id} hideBalances={state.settings.hideBalances} />;
 }
 
-function AccountContent({ hideBalances }: { hideBalances: boolean }) {
+function AccountContent({ hideBalances, owner }: { hideBalances: boolean; owner: string }) {
+  const [notice, setNotice] = useState('');
   const [balances, setBalances] = useState<Load<IndependentSpotBalance[]>>({ kind: 'loading' });
   const [expandedOrder, setExpandedOrder] = useState<string | null>(null);
   const [orders, setOrders] = useState<Orders>({ kind: 'loading' });
@@ -124,6 +126,7 @@ function AccountContent({ hideBalances }: { hideBalances: boolean }) {
       <View testID="independent-spot-orders"><Card style={styles.ordersCard}>
         <SectionHead title="Мои заявки" onRefresh={() => loadOrders(null)}
           refreshLabel="Обновить заявки" busy={orders.kind === 'loading'} />
+        {notice ? <Text accessibilityLiveRegion="polite" style={styles.muted}>{notice}</Text> : null}
         {orders.kind === 'loading' ? <View style={styles.inset}><LoadingState message="Загружаем ваши заявки…" rows={1} /></View> : null}
         {orders.kind === 'error' ? (
           <Text style={[styles.inset, styles.muted]} accessibilityLiveRegion="polite">Не удалось загрузить заявки VeltriX.</Text>
@@ -132,7 +135,8 @@ function AccountContent({ hideBalances }: { hideBalances: boolean }) {
           <Text style={[styles.inset, styles.muted]}>У вас пока нет спотовых заявок.</Text>
         ) : null}
         {orders.kind === 'ready' ? orders.value.items.map((row) => (
-          <OrderRow key={row.id} order={row} open={expandedOrder === row.id}
+          <OrderRow key={row.id} order={row} open={expandedOrder === row.id} owner={owner}
+            onResult={(message) => { setNotice(message); refreshBalances(); loadOrders(null); }}
             onToggle={() => {
               tapHaptic();
               setExpandedOrder((last) => last === row.id ? null : row.id);
@@ -166,7 +170,9 @@ function SectionHead({ title, eyebrow, onRefresh, refreshLabel, busy }: {
   );
 }
 
-function OrderRow({ order, open, onToggle }: { order: IndependentSpotOrder; open: boolean; onToggle: () => void }) {
+function OrderRow({ order, open, onToggle, owner, onResult }: {
+  order: IndependentSpotOrder; open: boolean; onToggle: () => void; owner: string; onResult: (message: string) => void;
+}) {
   const date = new Date(order.createdAt);
   const buy = order.side === 'BUY';
   const side = buy ? 'Покупка' : 'Продажа';
@@ -198,6 +204,9 @@ function OrderRow({ order, open, onToggle }: { order: IndependentSpotOrder; open
       </Pressable>
       {open ? (
         <View style={styles.details} testID={`independent-spot-order-details-${order.id}`}>
+          {api.sandboxOrderEntryEnabled && (order.status === 'OPEN' || order.status === 'PARTIALLY_FILLED') ? (
+            <CancelOrder order={order} owner={owner} onResult={onResult} />
+          ) : null}
           <View style={styles.detailsMetrics}>
             <Detail label="Исполнено" value={order.filledQuantity} />
             <Detail label="Остаток" value={order.remainingQuantity} />
@@ -209,6 +218,68 @@ function OrderRow({ order, open, onToggle }: { order: IndependentSpotOrder; open
       ) : null}
     </View>
   );
+}
+
+// Keep an uncertain cancellation attached to the same owner and order across navigation.
+const cancellationKeys = new Map<string, string>();
+
+function CancelOrder({ order, owner, onResult }: {
+  order: IndependentSpotOrder; owner: string; onResult: (message: string) => void;
+}) {
+  const key = JSON.stringify([owner, order.id]);
+  const [confirm, setConfirm] = useState(false);
+  const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+  const retry = cancellationKeys.has(key);
+
+  async function send() {
+    if (request.current || (!confirm && !retry)) return;
+    const controller = new AbortController();
+    request.current = controller;
+    const id = cancellationKeys.get(key) ?? newClientOrderId();
+    cancellationKeys.set(key, id);
+    setBusy(true);
+    setMessage('Отмена отправляется…');
+    try {
+      let receipt = await api.cancelSandboxOrder(order.id, id, controller.signal);
+      for (let i = 0; receipt.state === 'PENDING' && i < 12; i++) {
+        setMessage('Отмена ожидает обработки…');
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        receipt = await api.sandboxCommand(receipt.sequence, controller.signal);
+      }
+      if (controller.signal.aborted) return;
+      if (receipt.state === 'PENDING') { setMessage('Отмена в очереди. Проверьте результат.'); return; }
+      if (receipt.reason === 'CANCELLED' && receipt.orderId !== order.id) {
+        setMessage('Номер заявки в ответе не совпал. Проверьте результат.'); return;
+      }
+      cancellationKeys.delete(key);
+      onResult(receipt.reason === 'CANCELLED' ? 'Тестовая заявка № ' + order.id + ' отменена.'
+        : receipt.reason === 'ORDER_NOT_OPEN' ? 'Заявка уже закрыта.' : 'Отмена отклонена: ' + receipt.reason);
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      if (error instanceof ApiError && [400, 403, 404, 422].includes(error.status)) {
+        cancellationKeys.delete(key);
+        setConfirm(false);
+        setMessage(error.message);
+      } else {
+        setMessage('Результат отмены не подтверждён. Повтор использует прежний номер запроса.');
+      }
+    } finally {
+      if (!controller.signal.aborted) setBusy(false);
+      request.current = null;
+    }
+  }
+
+  return <View style={styles.stack}>
+    {confirm || retry ? <>
+      <Text style={styles.muted}>Отменить остаток {displayDecimal(order.remainingQuantity)} по тестовой заявке № {order.id}?</Text>
+      <Button label={retry ? 'Проверить отмену' : 'Подтвердить отмену'} variant="danger" loading={busy} onPress={() => void send()} />
+      {!retry ? <Button label="Оставить заявку" variant="secondary" onPress={() => setConfirm(false)} /> : null}
+    </> : <Button label="Отменить тестовую заявку" variant="secondary" onPress={() => setConfirm(true)} />}
+    {message ? <Text accessibilityLiveRegion="polite" style={styles.muted}>{message}</Text> : null}
+  </View>;
 }
 
 function Detail({ label, value }: { label: string; value: string }) {

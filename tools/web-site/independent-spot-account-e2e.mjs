@@ -134,16 +134,16 @@ try {
   mkdirSync(dirname(screenshot), { recursive: true });
   const firstDetails = panel.getByTestId('independent-spot-order-details-' + own[5]);
   const secondDetails = panel.getByTestId('independent-spot-order-details-' + own[4]);
-  const firstToggle = order(orders, own[5]).getByRole('button');
+  const firstToggle = order(orders, own[5]).getByRole('button', { name: /^BTCUSDT,/ });
   assert.equal(await firstToggle.getAttribute('aria-expanded'), 'false');
   assert.equal(await firstDetails.count(), 0);
   await firstToggle.press('Enter');
   await firstDetails.getByText('Исполнено', { exact: true }).waitFor();
   assert.equal(await firstToggle.getAttribute('aria-expanded'), 'true');
-  await order(orders, own[4]).getByRole('button').click();
+  await order(orders, own[4]).getByRole('button', { name: /^BTCUSDT,/ }).click();
   await secondDetails.getByText('Остаток', { exact: true }).waitFor();
   assert.equal(await firstDetails.count(), 0);
-  await order(orders, own[4]).getByRole('button').click();
+  await order(orders, own[4]).getByRole('button', { name: /^BTCUSDT,/ }).click();
   assert.equal(await secondDetails.count(), 0);
   await balances.getByRole('heading', { name: 'Тестовые балансы' })
     .evaluate((node) => node.scrollIntoView({ block: 'center' }));
@@ -218,6 +218,34 @@ try {
   assert.equal(bobHistory.items.filter((row) => row.side === 'SELL' && row.limitPrice === '51000.03' && row.quantity === '0.007').length, 1);
   await bobOrders.scrollIntoViewIfNeeded();
   await b.page.screenshot({ path: join(dirname(screenshot), 'VeltriX-Sandbox-Sell.png') });
+  const cancelRequests = [];
+  await b.page.route('**/v1/exchange/spot/orders/*/cancel', async (route) => {
+    cancelRequests.push([route.request().url(), route.request().postDataJSON()]);
+    if (cancelRequests.length === 1) {
+      assert.equal((await route.fetch()).status(), 202);
+      return route.abort('failed');
+    }
+    return route.continue();
+  });
+  await bobOrders.getByRole('button', { name: privateSell }).click();
+  const cancel = bobOrders.getByRole('button', { name: 'Отменить тестовую заявку' });
+  await cancel.click();
+  await bobOrders.getByRole('button', { name: 'Оставить заявку' }).click();
+  assert.equal(cancelRequests.length, 0);
+  await cancel.click();
+  await bobOrders.getByRole('button', { name: 'Подтвердить отмену' }).click();
+  await bobOrders.getByText(/Результат отмены не подтверждён/).waitFor();
+  await bobOrders.getByRole('button', { name: 'Проверить отмену' }).click();
+  await bobOrders.getByRole('button', { name: /51000.03.*Отменена/ }).waitFor();
+  assert.equal(cancelRequests.length, 2);
+  assert.deepEqual(cancelRequests[0], cancelRequests[1]);
+  await bobBalances.getByText('0,012', { exact: true }).waitFor();
+  await bobBalances.getByText('0,988', { exact: true }).waitFor();
+  const afterCancel = (await readOwn(ordersPath, bobToken)).items.filter((row) => row.limitPrice === '51000.03');
+  assert.equal(afterCancel.length, 1);
+  assert.equal(afterCancel[0].status, 'CANCELLED');
+  assert.equal(afterCancel[0].cancelledQuantity, '0.007');
+  console.log('PASS: explicit cancellation, idempotent retry, terminal status and BTC refund.');
   await signOut(b.page);
   await signIn(alice, b.context, b.page);
   await balances.getByText('0,072', { exact: true }).waitFor();

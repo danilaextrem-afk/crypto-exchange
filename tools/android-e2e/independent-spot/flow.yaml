@@ -105,11 +105,17 @@ appId: com.veltrix.app
     timeout: 60000
 - takeScreenshot: bob-limit-history
 - scrollUntilVisible:
-    element: "Продажа"
+    element:
+      id: "sandbox-limit-side-SELL"
     direction: UP
     centerElement: true
     timeout: 60000
-- tapOn: "Продажа"
+- tapOn:
+    id: "sandbox-limit-side-SELL"
+- scrollUntilVisible:
+    element: "Лимитная цена"
+    centerElement: true
+    timeout: 30000
 - tapOn: "Лимитная цена"
 - eraseText: 32
 - inputText: "51000.03"
@@ -139,6 +145,24 @@ appId: com.veltrix.app
     text: "BTCUSDT, Продажа, цена 51000[.]03, объём 0[.]007, Открыта"
     index: 1
 - takeScreenshot: bob-sell-history
+- tapOn: "BTCUSDT, Продажа, цена 51000[.]03, объём 0[.]007, Открыта"
+- scrollUntilVisible:
+    element: "Отменить тестовую заявку"
+    centerElement: true
+    timeout: 60000
+- tapOn: "Отменить тестовую заявку"
+- tapOn: "Подтвердить отмену"
+- extendedWaitUntil:
+    visible: "BTCUSDT, Продажа, цена 51000[.]03, объём 0[.]007, Отменена"
+    timeout: 30000
+- takeScreenshot: bob-cancelled-order
+- scrollUntilVisible:
+    element: "0,988"
+    direction: UP
+    centerElement: true
+    timeout: 60000
+- assertVisible: "0,012"
+- takeScreenshot: bob-refunded-btc
 - tapOn: "Сервисы.*"
 - scrollUntilVisible:
     element: "Профиль"
@@ -180,4 +204,5 @@ appId: com.veltrix.app
     timeout: 60000
 - assertNotVisible: "BTCUSDT, Продажа, цена 51000[.]03, объём 0[.]007, Открыта"
 - assertNotVisible: "BTCUSDT, Покупка, цена 42000[.]01, объём 0[.]002, Открыта"
+- assertNotVisible: "BTCUSDT, Продажа, цена 51000[.]03, объём 0[.]007, Отменена"
 - takeScreenshot: alice-after-bob-sell
