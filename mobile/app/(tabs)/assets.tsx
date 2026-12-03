@@ -8,7 +8,10 @@ export default function AssetsRoute() {
   return (
     <Screen>
       <ScreenHeader title="Активы" />
-      <WalletAvailability onDemo={() => router.navigate('/portfolio')} />
+      <WalletAvailability
+        onSandboxSpot={() => router.navigate({ pathname: '/trade', params: { mode: 'spot' } })}
+        onDemo={() => router.navigate('/portfolio')}
+      />
     </Screen>
   );
 }
