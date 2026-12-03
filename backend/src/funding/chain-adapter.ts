@@ -29,6 +29,14 @@ export interface BroadcastResult {
   readonly txId: string;
 }
 
+/**
+ * The adapter can prove this operation was rejected before a transfer was accepted.
+ * A timeout, missing acknowledgement, or any uncertain outcome must never use this error.
+ */
+export class BroadcastRejectedError extends Error {
+  override readonly name = 'BroadcastRejectedError';
+}
+
 export interface ChainAdapter {
   readonly network: string;
   /** True only for the in-memory imitation. A real adapter must say false — and is not allowed yet. */
@@ -41,6 +49,9 @@ export interface ChainAdapter {
   isValidAddress(address: string): boolean;
   /** The current state of a transfer, or null if the chain does not know it. */
   getTransfer(txId: string): ChainTransfer | null;
-  /** Sends funds out. Must be idempotent by `operationId`: the same id never pays twice. */
+  /**
+   * Sends funds out. Must be idempotent by `operationId`: the same id never pays twice.
+   * Throw BroadcastRejectedError only for proven pre-acceptance rejection. Any other error is uncertain.
+   */
   broadcast(operationId: string, asset: string, toAddress: string, amount: Decimal): BroadcastResult;
 }
