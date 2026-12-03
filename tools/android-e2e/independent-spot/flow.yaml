@@ -206,3 +206,19 @@ appId: com.veltrix.app
 - assertNotVisible: "BTCUSDT, Покупка, цена 42000[.]01, объём 0[.]002, Открыта"
 - assertNotVisible: "BTCUSDT, Продажа, цена 51000[.]03, объём 0[.]007, Отменена"
 - takeScreenshot: alice-after-bob-sell
+- tapOn:
+    text: "Сервисы.*"
+    index: 0
+- tapOn: "Глобальный поиск"
+- inputText: "P2P"
+- assertVisible: "Недоступно"
+- tapOn: "Очистить поиск"
+- assertNotVisible: "Очистить поиск"
+- tapOn: "Глобальный поиск"
+- inputText: "convert"
+- tapOn: "Конвертер"
+- extendedWaitUntil:
+    visible: "Конвертер"
+    timeout: 30000
+- assertNotVisible: "Глобальный поиск"
+- takeScreenshot: services-open-converter

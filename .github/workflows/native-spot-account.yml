@@ -1,7 +1,7 @@
 name: Native independent Spot account QA
 on:
   pull_request:
-    branches: [dev2/dot-frontend/spot-account-design, dev2/dot-frontend/native-spot-account-e2e, dev2/dot-frontend/sandbox-limit-form, dev2/dot-frontend/sandbox-cancel-order]
+    branches: [dev2/dot-frontend/spot-account-design, dev2/dot-frontend/native-spot-account-e2e, dev2/dot-frontend/sandbox-limit-form, dev2/dot-frontend/sandbox-cancel-order, dev2/dot-frontend/spot-sandbox-arm64]
     paths: ['tools/android-e2e/independent-spot/**', '.github/workflows/native-spot-account.yml']
 permissions:
   contents: read
@@ -66,6 +66,21 @@ jobs:
           # services.gradle.org timed out at the wrapper's 10 s limit on 9 Nov: give it 2 minutes.
           sed -i 's/^networkTimeout=.*/networkTimeout=120000/' android/gradle/wrapper/gradle-wrapper.properties
           grep -q '^networkTimeout' android/gradle/wrapper/gradle-wrapper.properties || echo 'networkTimeout=120000' >> android/gradle/wrapper/gradle-wrapper.properties
+      - name: Verify the native toolchain before Gradle
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:?Android SDK is not configured}"
+          ndk="$sdk/ndk/27.1.12297006"
+          sdkmanager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          for attempt in 1 2 3; do
+            if [ -s "$ndk/source.properties" ]; then break; fi
+            if [ -d "$ndk" ]; then
+              mv -- "$ndk" "$RUNNER_TEMP/ndk-incomplete-$attempt"
+            fi
+            if "$sdkmanager" --sdk_root="$sdk" 'ndk;27.1.12297006' && [ -s "$ndk/source.properties" ]; then break; fi
+            sleep "$((attempt * 15))"
+          done
+          test -s "$ndk/source.properties"
       - name: Build test APK (${{ matrix.abi }})
         working-directory: mobile/android
         env:
