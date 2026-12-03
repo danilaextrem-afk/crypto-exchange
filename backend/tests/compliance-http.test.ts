@@ -4,6 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
+import { systemClock } from '../src/common/clock.ts';
 import { silentLogger } from '../src/common/logger.ts';
 import { FakeBybitServer } from '../src/dev/fake-bybit-server.ts';
 import { base32Decode, hotp, totpStep } from '../src/security/totp.ts';
@@ -18,13 +19,15 @@ const kyc = new InMemoryTestKycProvider();
 const screening = new InMemoryTestScreeningProvider();
 const geo = new InMemoryTestGeoIpProvider();
 const ADMIN = 'compliance.admin@example.com';
+// Keep real loopback socket timers, but pin the app and fixture to the same TOTP interval.
+const clock = { ...systemClock, now: () => Date.UTC(2026, 0, 15, 12, 0, 15) };
 
 before(async () => {
   bybit = new FakeBybitServer({ deltaIntervalMs: 100 });
   const feed = await bybit.start();
   const env = { ADMIN_EMAILS: ADMIN, REGISTRATIONS_PER_IP_PER_DAY: '1000', COMPLIANCE_LIVE_ENABLED: 'true', COMPLIANCE_ALLOWED_COUNTRIES: 'AA' };
-  stack = await startStack(feed, env, silentLogger, { complianceProviders: { kyc, screening, geoIp: geo } });
-  bare = await startStack(feed, { REGISTRATIONS_PER_IP_PER_DAY: '1000' });
+  stack = await startStack(feed, env, silentLogger, { clock, complianceProviders: { kyc, screening, geoIp: geo } });
+  bare = await startStack(feed, { REGISTRATIONS_PER_IP_PER_DAY: '1000' }, silentLogger, { clock });
   await waitLive(stack);
 });
 after(async () => {
@@ -40,13 +43,14 @@ const A = '/v1/admin/compliance';
 
 async function withMfa(user: TestUser): Promise<void> {
   const setup = await http(stack, '/v1/me/mfa/setup', jsonPost({ password: user.password }, user.auth));
+  assert.equal(setup.status, 200);
   const secret = setup.body.data.secret as string;
-  const res = await http(stack, '/v1/me/mfa/enable', jsonPost({ code: hotp(base32Decode(secret), totpStep(Date.now()) - 1) }, user.auth));
+  const res = await http(stack, '/v1/me/mfa/enable', jsonPost({ code: hotp(base32Decode(secret), totpStep(clock.now()) - 1) }, user.auth));
   assert.equal(res.status, 200);
 }
 async function staffUser(role: 'support' | 'moderator' | 'admin', mfa = true): Promise<TestUser> {
   const u = await register(stack);
-  stack.app.db.run('INSERT INTO user_roles (user_id, role, granted_by, granted_at) VALUES (?, ?, ?, ?)', u.userId, role, 'test', Date.now());
+  stack.app.db.run('INSERT INTO user_roles (user_id, role, granted_by, granted_at) VALUES (?, ?, ?, ?)', u.userId, role, 'test', clock.now());
   if (mfa) await withMfa(u);
   return u;
 }
@@ -58,11 +62,11 @@ const ADMIN_PATHS: Array<[string, string]> = [
 ];
 
 async function webhook(payload: Parameters<InMemoryTestKycProvider['delivery']>[0], options: Parameters<InMemoryTestKycProvider['delivery']>[1] = {}, contentType = 'application/json') {
-  const d = kyc.delivery(payload, options);
+  const d = kyc.delivery(payload, { timestampSeconds: Math.floor(clock.now() / 1000), ...options });
   return http(stack, `${C}/webhooks/kyc`, { method: 'POST', headers: { ...d.headers, 'content-type': contentType }, body: d.rawBody });
 }
 let seq = 0;
-const evt = () => `evt_http_${(seq += 1)}_${Date.now()}`;
+const evt = () => `evt_http_${(seq += 1)}_${clock.now()}`;
 
 describe('Compliance user routes', () => {
   it('require a session; the default status refuses every live action and reveals no AML reasons', async () => {
@@ -112,11 +116,11 @@ describe('Compliance user routes', () => {
     const user = await register(stack);
     await call('POST', `${C}/kyc/start`, user, { level: 'L1' });
     const providerRef = kyc.refOf(user.userId);
-    const payload = { eventId: evt(), providerRef, status: 'APPROVED' as const, level: 'L1' as const, country: 'AA', ageVerified: true, occurredAt: Date.now() };
+    const payload = { eventId: evt(), providerRef, status: 'APPROVED' as const, level: 'L1' as const, country: 'AA', ageVerified: true, occurredAt: clock.now() };
     const unsigned = await http(stack, `${C}/webhooks/kyc`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
     assert.equal(unsigned.status, 401);
     assert.equal((await webhook(payload, { secret: 'a-different-secret-a-different-secret-aa' })).status, 401);
-    assert.equal((await webhook({ ...payload, eventId: evt() }, { timestampSeconds: Math.floor(Date.now() / 1000) - 3600 })).status, 400);
+    assert.equal((await webhook({ ...payload, eventId: evt() }, { timestampSeconds: Math.floor(clock.now() / 1000) - 3600 })).status, 400);
     assert.equal((await webhook(payload, {}, 'text/plain')).status, 415);
     assert.equal((await call('GET', `${C}/status`, user)).body.data.kyc.status, 'PENDING');
     const ok = await webhook(payload);
