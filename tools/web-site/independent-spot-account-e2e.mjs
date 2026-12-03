@@ -150,14 +150,17 @@ try {
   await panel.evaluate((node) => node.scrollIntoView({ block: 'start' }));
   await a.page.screenshot({ path: screenshot });
 
-  await a.page.getByRole('tab', { name: /Сервисы/ }).click();
-  await a.page.getByRole('button', { name: 'Профиль', exact: true }).click();
-  await a.page.getByRole('button', { name: /Выйти/ }).first().click();
-  const confirm = a.page.getByRole('alertdialog');
-  if (await confirm.isVisible().catch(() => false)) {
-    await confirm.getByRole('button', { name: /Выйти/ }).last().click();
+  async function signOut(page) {
+    await page.getByRole('tab', { name: /Сервисы/ }).click();
+    await page.getByRole('button', { name: 'Профиль', exact: true }).click();
+    await page.getByRole('button', { name: /Выйти/ }).first().click();
+    const confirm = page.getByRole('alertdialog');
+    if (await confirm.isVisible().catch(() => false)) {
+      await confirm.getByRole('button', { name: /Выйти/ }).last().click();
+    }
+    await page.getByRole('button', { name: 'У меня есть аккаунт' }).waitFor();
   }
-  await a.page.getByRole('button', { name: 'У меня есть аккаунт' }).waitFor();
+  await signOut(a.page);
   assert.equal(await panel.count(), 0, 'Private panel remained visible after sign-out');
   assert.equal((await a.context.cookies(base)).some((c) => c.name === 'vx_session' && c.value !== ''), false);
   const b = await signIn(bob, a.context, a.page);
@@ -165,6 +168,65 @@ try {
   await order(bobOrders, other).waitFor();
   for (const id of own) assert.equal(await order(bobOrders, id).count(), 0, 'Owner isolation violated');
 
+  // Drop the first response after the sandbox has accepted the request.
+  const form = b.page.getByTestId('sandbox-limit-form');
+  await form.getByLabel('Лимитная цена').fill('42000,01');
+  await form.getByLabel('Количество в заявке').fill('0,002');
+  const requests = [];
+  await b.page.route('**/v1/exchange/spot/orders', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    requests.push(route.request().postDataJSON());
+    if (requests.length === 1) {
+      const accepted = await route.fetch();
+      assert.equal(accepted.status(), 202);
+      return route.abort('failed');
+    }
+    return route.continue();
+  });
+  await form.getByRole('button', { name: 'Отправить тестовую заявку' }).click();
+  await form.getByText(/Результат не подтверждён/).waitFor();
+  await form.getByRole('button', { name: 'Проверить результат' }).click();
+  await form.getByText(/Тестовая заявка № .* обработана/).waitFor();
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[0], requests[1]);
+  assert.equal(requests[0].limitPrice, '42000.01');
+  assert.equal(requests[0].quantity, '0.002');
+  const newOrder = bobOrders.getByRole('button', { name: /BTCUSDT, Покупка, цена 42000.01/ });
+  await newOrder.waitFor();
+  assert.equal(await newOrder.count(), 1);
+  await b.page.getByTestId('independent-spot-balances').getByText('84,00002', { exact: true }).waitFor();
+  await form.scrollIntoViewIfNeeded();
+  await b.page.screenshot({ path: join(dirname(screenshot), 'VeltriX-Test-Limit-Order.png') });
+  console.log('PASS: real sandbox accepted one limit order after response loss; balance and history refreshed.');
+  const privateSell = /BTCUSDT, Продажа, цена 51000.03, объём 0.007/;
+  await form.getByRole('button', { name: 'Продажа', exact: true }).click();
+  await form.getByLabel('Лимитная цена').fill('51000,03');
+  await form.getByLabel('Количество в заявке').fill('0,007');
+  await form.getByRole('button', { name: 'Отправить тестовую заявку' }).click();
+  await bobOrders.getByRole('button', { name: privateSell }).waitFor();
+  assert.equal(await bobOrders.getByRole('button', { name: privateSell }).count(), 1);
+  const bobBalances = b.page.getByTestId('independent-spot-balances');
+  await bobBalances.getByText('0,019', { exact: true }).waitFor();
+  await bobBalances.getByText('0,981', { exact: true }).waitFor();
+  const readOwn = async (path, token) => responseJson(await fetch(base + path, {
+    headers: { authorization: 'Bearer ' + token },
+  }), 200);
+  const bobLedger = await readOwn(accountsPath, bobToken);
+  const bobBtc = bobLedger.balances.find((row) => row.asset === 'BTC');
+  assert.deepEqual([bobBtc.locked, bobBtc.available], ['0.019', '0.981']);
+  const bobHistory = await readOwn(ordersPath, bobToken);
+  assert.equal(bobHistory.items.filter((row) => row.side === 'SELL' && row.limitPrice === '51000.03' && row.quantity === '0.007').length, 1);
+  await bobOrders.scrollIntoViewIfNeeded();
+  await b.page.screenshot({ path: join(dirname(screenshot), 'VeltriX-Sandbox-Sell.png') });
+  await signOut(b.page);
+  await signIn(alice, b.context, b.page);
+  await balances.getByText('0,072', { exact: true }).waitFor();
+  await balances.getByText('0,928', { exact: true }).waitFor();
+  await order(orders, own[5]).waitFor();
+  assert.equal(await orders.getByRole('button', { name: privateSell }).count(), 0);
+  const aliceHistory = await readOwn(ordersPath, aliceToken);
+  assert.deepEqual(aliceHistory.items.map((row) => row.id), [...own].reverse());
+  console.log('PASS: one new SELL, BTC locked 0.019, BTC available 0.981; original Alice balances and history restored.');
   const emptyEmail = 'empty-spot-account@example.com';
   await register(emptyEmail);
   const e = await signIn(emptyEmail);

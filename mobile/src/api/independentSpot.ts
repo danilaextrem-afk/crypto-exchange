@@ -1,5 +1,9 @@
 export interface IndependentSpotMarket {
   readonly symbol: string;
+  readonly tickSize: string;
+  readonly qtyStep: string;
+  readonly minQty: string;
+  readonly minNotional: string;
   readonly base: string;
   readonly quote: string;
 }
@@ -47,7 +51,8 @@ export function parseIndependentSpotMarkets(value: unknown): IndependentSpotMark
         typeof row.minNotional !== 'string' || !decimal.test(row.minNotional) ||
         seen.has(row.symbol)) return null;
     seen.add(row.symbol);
-    result.push({ symbol: row.symbol, base: row.base, quote: row.quote });
+    result.push({ symbol: row.symbol, base: row.base, quote: row.quote, tickSize: row.tickSize,
+      qtyStep: row.qtyStep, minQty: row.minQty, minNotional: row.minNotional });
   }
   return result;
 }

@@ -72,3 +72,112 @@ appId: com.veltrix.app
 - assertNotVisible: "BTCUSDT, Продажа, цена 45000[.]06, объём 0[.]012, Открыта"
 - assertNotVisible: "Исполнено"
 - takeScreenshot: bob-history
+- scrollUntilVisible:
+    element: "Лимитная цена"
+    direction: UP
+    centerElement: true
+    timeout: 60000
+- tapOn: "Лимитная цена"
+- inputText: "42000.01"
+- hideKeyboard
+- tapOn: "Количество в заявке"
+- inputText: "0.002"
+- hideKeyboard
+- scrollUntilVisible:
+    element: "Отправить тестовую заявку"
+    direction: DOWN
+    centerElement: true
+    timeout: 60000
+- tapOn: "Отправить тестовую заявку"
+- extendedWaitUntil:
+    visible: "Тестовая заявка № .* обработана."
+    timeout: 30000
+- takeScreenshot: bob-limit-submitted
+- scrollUntilVisible:
+    element: "84,00002"
+    direction: DOWN
+    centerElement: true
+    timeout: 60000
+- scrollUntilVisible:
+    element: "BTCUSDT, Покупка, цена 42000[.]01, объём 0[.]002, Открыта"
+    direction: DOWN
+    centerElement: true
+    timeout: 60000
+- takeScreenshot: bob-limit-history
+- scrollUntilVisible:
+    element: "Продажа"
+    direction: UP
+    centerElement: true
+    timeout: 60000
+- tapOn: "Продажа"
+- tapOn: "Лимитная цена"
+- eraseText: 32
+- inputText: "51000.03"
+- hideKeyboard
+- tapOn: "Количество в заявке"
+- inputText: "0.007"
+- hideKeyboard
+- scrollUntilVisible:
+    element: "Отправить тестовую заявку"
+    direction: DOWN
+    centerElement: true
+    timeout: 60000
+- tapOn: "Отправить тестовую заявку"
+- scrollUntilVisible:
+    element: "0,019"
+    direction: DOWN
+    centerElement: true
+    timeout: 60000
+- assertVisible: "0,981"
+- takeScreenshot: bob-sell-balance
+- scrollUntilVisible:
+    element: "BTCUSDT, Продажа, цена 51000[.]03, объём 0[.]007, Открыта"
+    direction: DOWN
+    centerElement: true
+    timeout: 60000
+- assertNotVisible:
+    text: "BTCUSDT, Продажа, цена 51000[.]03, объём 0[.]007, Открыта"
+    index: 1
+- takeScreenshot: bob-sell-history
+- tapOn: "Сервисы.*"
+- scrollUntilVisible:
+    element: "Профиль"
+    centerElement: true
+    timeout: 60000
+- tapOn: "Профиль"
+- scrollUntilVisible:
+    element: "Выйти.*"
+    centerElement: true
+    timeout: 60000
+- tapOn: "Выйти.*"
+- tapOn:
+    text: "Выйти"
+    optional: true
+- extendedWaitUntil:
+    visible: "У меня есть аккаунт"
+    timeout: 30000
+- tapOn: "У меня есть аккаунт"
+- tapOn: "Почта"
+- inputText: "alice@example.com"
+- tapOn: "Пароль"
+- inputText: "sandbox-test-pass-2026"
+- hideKeyboard
+- tapOn: "Войти"
+- extendedWaitUntil:
+    visible: "Торговля"
+    timeout: 60000
+- tapOn: "Торговля"
+- scrollUntilVisible:
+    element: "0,012"
+    direction: DOWN
+    centerElement: true
+    timeout: 60000
+- assertVisible: "0,988"
+- scrollUntilVisible:
+    element: "BTCUSDT, Продажа, цена 45000[.]06, объём 0[.]012, Открыта"
+    direction: DOWN
+    centerElement: true
+    timeout: 60000
+- assertNotVisible: "BTCUSDT, Продажа, цена 51000[.]03, объём 0[.]007, Открыта"
+- assertNotVisible: "BTCUSDT, Покупка, цена 42000[.]01, объём 0[.]002, Открыта"
+- takeScreenshot: alice-after-bob-sell
