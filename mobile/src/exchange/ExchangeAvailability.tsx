@@ -97,8 +97,9 @@ const ASSET_CAPABILITIES = [
   { key: 'transfers', title: 'Внутренние переводы', icon: 'swap-horiz' },
 ] as const;
 
-export function WalletAvailability({ onDemo }: { onDemo: () => void }) {
+export function WalletAvailability({ onDemo, onSandboxSpot }: { onDemo: () => void; onSandboxSpot: () => void }) {
   const { status, retry } = useExchangeAvailability();
+  const sandboxSpotAvailable = status.state === 'ready' && status.availability.spot?.state === 'AVAILABLE';
   return (
     <ScrollView contentContainerStyle={[styles.content, readable]}>
       <AvailabilityCard icon="account-balance-wallet" title="Активы VeltriX" description="Счета и операции с активами." />
@@ -108,6 +109,7 @@ export function WalletAvailability({ onDemo }: { onDemo: () => void }) {
         ))}
       </Card>
       {status.state === 'unconfirmed' ? <StatusRetry onPress={retry} /> : null}
+      {sandboxSpotAvailable ? <Button label="Открыть тестовый спотовый счёт" onPress={onSandboxSpot} /> : null}
       <Button label="Открыть демо-портфель" variant="secondary" onPress={onDemo} />
     </ScrollView>
   );
