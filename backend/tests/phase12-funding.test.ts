@@ -66,6 +66,29 @@ describe('Phase 12 funding sandbox: deposits', () => {
     assert.match(review.note ?? '', /manual review/);
   });
 
+  it('only credits observations for the recorded transfer and deposit address', () => {
+    const chain = new SandboxChain(2);
+    const address = chain.newAddress('BTC', 'deposit-identity-check');
+    const txId = chain.incoming('BTC', address, D('1'));
+    const detected = detectDeposit('deposit-identity-check', chain.getTransfer(txId)!, depositRules)!.operation;
+    chain.mine(2);
+    const confirmed = chain.getTransfer(txId)!;
+    for (const difference of [
+      { txId: 'other-transaction' },
+      { address: chain.newAddress('BTC', 'another-deposit') },
+      { asset: 'ETH' },
+    ]) {
+      const result = advanceDeposit(detected, { ...confirmed, ...difference }, chain);
+      assert.equal(result.operation.status, 'REVIEW');
+      assert.deepEqual(result.effects, []);
+    }
+    for (const confirmations of [NaN, Infinity, -1, 2.5]) {
+      assert.deepEqual(advanceDeposit(detected, { ...confirmed, confirmations }, chain).effects, []);
+    }
+    assert.deepEqual(advanceDeposit(detected, confirmed, { finality: 0 }).effects, []);
+    assert.deepEqual(advanceDeposit(detected, confirmed, chain).effects.map((e) => e.kind), ['CREDIT']);
+  });
+
   it('ignores dust and transfers the chain no longer describes the same way', () => {
     const chain = new SandboxChain(1);
     const dust = chain.incoming('BTC', chain.newAddress('BTC', 'd'), D('0.00001'));
@@ -105,6 +128,29 @@ describe('Phase 12 funding sandbox: withdrawals', () => {
     const end = applyEffects({ free: D('1'), held: D('0') }, effects);
     assert.deepEqual([end.free.toString(), end.held.toString(), end.paidOut.toString(), end.fees.toString()], ['0.5', '0', '0.4995', '0.0005']);
     assert.equal(end.free.add(end.held).add(end.paidOut).add(end.fees).toString(), '1', 'nothing created, nothing lost');
+  });
+
+  it('keeps the hold unless a confirmed withdrawal matches the sent transfer', () => {
+    const chain = new SandboxChain(2);
+    const held = requestWithdrawal(request(), withdrawalRules, chain).operation;
+    const sent = broadcastWithdrawal(held, chain).operation;
+    chain.mine(2);
+    const confirmed = chain.getTransfer(sent.txId!)!;
+    for (const difference of [
+      { txId: 'other-transaction' },
+      { asset: 'ETH' },
+      { address: chain.newAddress('BTC', 'another-recipient') },
+      { amount: held.amount },
+      { confirmations: NaN },
+      { confirmations: 2.5 },
+    ]) {
+      const result = advanceWithdrawal(sent, { ...confirmed, ...difference }, chain);
+      assert.deepEqual(result.operation, sent);
+      assert.deepEqual(result.effects, []);
+      assert.match(result.note ?? '', /funds remain held/);
+    }
+    assert.deepEqual(advanceWithdrawal(sent, confirmed, { finality: Infinity }).effects, []);
+    assert.deepEqual(advanceWithdrawal(sent, confirmed, chain).effects.map((e) => e.kind), ['SETTLE']);
   });
 
   it('a failed broadcast releases the hold in full', () => {

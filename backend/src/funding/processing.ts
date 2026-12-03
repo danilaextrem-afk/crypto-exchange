@@ -29,6 +29,7 @@ export type DepositStatus = 'DETECTED' | 'CONFIRMING' | 'CREDITED' | 'DROPPED' |
 export interface DepositOperation {
   readonly operationId: string;
   readonly txId: string;
+  readonly address: string;
   readonly asset: string;
   readonly amount: Decimal;
   readonly status: DepositStatus;
@@ -51,21 +52,23 @@ export function detectDeposit(operationId: string, transfer: ChainTransfer, rule
   if (!transfer.canonical || !transfer.amount.isPositive()) return null;
   // Dust below the minimum is recorded nowhere: crediting it would cost more than it is worth.
   if (transfer.amount.lt(rules.minAmount)) return null;
-  return { operation: { operationId, txId: transfer.txId, asset: transfer.asset, amount: transfer.amount, status: 'DETECTED', confirmations: 0 }, effects: [], note: null };
+  return { operation: { operationId, txId: transfer.txId, address: transfer.address, asset: transfer.asset, amount: transfer.amount, status: 'DETECTED', confirmations: 0 }, effects: [], note: null };
 }
 
 /** The chain was looked at again. */
 export function advanceDeposit(op: DepositOperation, transfer: ChainTransfer | null, chain: Pick<ChainAdapter, 'finality'>): Step<DepositOperation> {
   const same = (note: string | null): Step<DepositOperation> => ({ operation: op, effects: [], note });
   if (op.status === 'DROPPED' || op.status === 'REVIEW') return same(null);
+  if (transfer !== null && !matchesTransfer(transfer, op.txId, op.asset, op.address, op.amount)) {
+    return { operation: { ...op, status: 'REVIEW' }, effects: [], note: 'deposit observation differs from the recorded transfer: manual review' };
+  }
   const gone = transfer === null || !transfer.canonical;
   if (op.status === 'CREDITED') {
     // Finality was reached and the user already has the funds. A later disappearance is not undone by a robot.
     return gone ? { operation: { ...op, status: 'REVIEW' }, effects: [], note: 'the transfer disappeared from the chain AFTER it was credited: manual review' } : same(null);
   }
   if (gone) return { operation: { ...op, status: 'DROPPED', confirmations: 0 }, effects: [], note: 'the transfer was dropped by the chain before finality: nothing was credited' };
-  // The chain must still describe the same transfer: an amount that changed is never credited.
-  if (!transfer.amount.eq(op.amount) || transfer.asset !== op.asset) return { operation: { ...op, status: 'REVIEW' }, effects: [], note: 'the transfer on the chain differs from the recorded one: manual review' };
+  if (!validConfirmationCounts(transfer.confirmations, chain.finality)) return same('invalid confirmation counts: nothing was credited');
   if (transfer.confirmations < chain.finality) return { operation: { ...op, status: 'CONFIRMING', confirmations: transfer.confirmations }, effects: [], note: null };
   return { operation: { ...op, status: 'CREDITED', confirmations: transfer.confirmations }, effects: [{ kind: 'CREDIT', asset: op.asset, amount: op.amount }], note: null };
 }
@@ -130,8 +133,22 @@ export function broadcastWithdrawal(op: WithdrawalOperation, chain: Pick<ChainAd
 export function advanceWithdrawal(op: WithdrawalOperation, transfer: ChainTransfer | null, chain: Pick<ChainAdapter, 'finality'>): Step<WithdrawalOperation> {
   if (op.status !== 'BROADCAST') return { operation: op, effects: [], note: null };
   if (transfer === null || !transfer.canonical) return { operation: op, effects: [], note: 'not on the chain yet (or dropped): still held, a person decides about a re-send' };
+  if (!matchesTransfer(transfer, op.txId, op.asset, op.address, op.amount.sub(op.fee))) {
+    return { operation: op, effects: [], note: 'withdrawal observation differs from the recorded transfer: manual review; funds remain held' };
+  }
+  if (!validConfirmationCounts(transfer.confirmations, chain.finality)) {
+    return { operation: op, effects: [], note: 'invalid confirmation counts: funds remain held' };
+  }
   if (transfer.confirmations < chain.finality) return { operation: op, effects: [], note: null };
   return { operation: { ...op, status: 'COMPLETED' }, effects: [{ kind: 'SETTLE', asset: op.asset, amount: op.amount, fee: op.fee }], note: null };
+}
+
+function matchesTransfer(transfer: ChainTransfer, txId: string | null, asset: string, address: string, amount: Decimal): boolean {
+  return txId !== null && transfer.txId === txId && transfer.asset === asset && transfer.address === address && transfer.amount.eq(amount);
+}
+
+function validConfirmationCounts(confirmations: number, finality: number): boolean {
+  return Number.isSafeInteger(confirmations) && confirmations >= 0 && Number.isSafeInteger(finality) && finality > 0;
 }
 
 /** Sum of what a list of effects does to free and held funds — used by the tests to prove conservation. */
