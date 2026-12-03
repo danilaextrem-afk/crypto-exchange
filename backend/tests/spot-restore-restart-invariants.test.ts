@@ -33,7 +33,7 @@ test('restored Spot settles a queued taker against two same-price makers in orig
     const balance = (accountId: string, bucket: 'AVAILABLE' | 'LOCKED', asset: string) => ledger.balance({ accountId, bucket }, asset);
     const trades = () => db.all<{
       maker: string; taker: string; price: string; quantity: string; makerFee: string; takerFee: string;
-    }>('SELECT CAST(maker_seq AS TEXT) AS maker, CAST(taker_seq AS TEXT) AS taker, price, quantity, maker_fee AS makerFee, taker_fee AS takerFee FROM exchange_spot_trades WHERE symbol = ? ORDER BY id', market.symbol);
+    }>('SELECT CAST(maker_seq AS TEXT) AS maker, CAST(taker_seq AS TEXT) AS taker, price, quantity, maker_fee AS makerFee, taker_fee AS takerFee FROM exchange_spot_trades WHERE symbol = ? ORDER BY id', market.symbol).map((row) => ({ ...row }));
     return { db, queue, ledger, worker, balance, trades };
   };
 
