@@ -21,5 +21,27 @@ jobs:
             backend/package-lock.json
             mobile/package-lock.json
       - run: npm ci --prefix backend
-      - run: npm ci --prefix mobile
+      # A registry idle timeout can interrupt a clean install before tests start.
+      - name: Install mobile dependencies
+        shell: bash
+        run: |
+          install_log="$(mktemp)"
+          trap 'rm -f -- "$install_log"' EXIT
+
+          # Only retry this verified transient install failure, never the verify step.
+          if npm ci --prefix mobile >"$install_log" 2>&1; then
+            cat "$install_log"
+            exit 0
+          else
+            install_status=$?
+          fi
+          cat "$install_log"
+
+          if grep -Eq '^npm (error|ERR!) code EIDLETIMEOUT[[:space:]]*$' "$install_log" &&
+             grep -Eq '^npm (error|ERR!) Idle timeout reached for host `registry\.npmjs\.org:443`[[:space:]]*$' "$install_log"; then
+            echo 'npm registry idle timeout. Retrying mobile dependency install once.'
+            npm ci --prefix mobile
+          else
+            exit "$install_status"
+          fi
       - run: npm run verify --prefix backend
