@@ -4,7 +4,7 @@
  */
 import type { Decimal } from '../common/decimal.ts';
 import { BroadcastRejectedError } from './chain-adapter.ts';
-import type { BroadcastResult, ChainAdapter, ChainTransfer } from './chain-adapter.ts';
+import type { BroadcastAssociation, BroadcastResult, ChainAdapter, ChainTransfer } from './chain-adapter.ts';
 
 interface Stored {
   readonly txId: string;
@@ -43,6 +43,11 @@ export class SandboxChain implements ChainAdapter {
 
   isValidAddress(address: string): boolean {
     return /^sbx1[a-z0-9]{6,40}$/.test(address);
+  }
+
+  getBroadcastAssociation(operationId: string): BroadcastAssociation | null {
+    const txId = this.payouts.get(operationId);
+    return txId === undefined ? null : { operationId, txId };
   }
 
   getTransfer(txId: string): ChainTransfer | null {
