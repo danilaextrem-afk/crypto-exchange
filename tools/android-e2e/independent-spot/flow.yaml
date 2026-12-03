@@ -1,0 +1,74 @@
+appId: com.veltrix.app
+---
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible: "У меня есть аккаунт"
+    timeout: 90000
+- tapOn: "У меня есть аккаунт"
+- tapOn: "Почта"
+- inputText: "alice@example.com"
+- tapOn: "Пароль"
+- inputText: "sandbox-test-pass-2026"
+- hideKeyboard
+- tapOn: "Войти"
+- extendedWaitUntil:
+    visible: "Торговля"
+    timeout: 60000
+- tapOn: "Торговля"
+- scrollUntilVisible:
+    element: "0,012"
+    centerElement: true
+    timeout: 60000
+- assertVisible: "Доступно"
+- assertVisible: "В заявках"
+- assertVisible: "BTC"
+- assertVisible: "USDT"
+- takeScreenshot: alice-balances
+- scrollUntilVisible:
+    element: "BTCUSDT, Продажа, цена 45000[.]06, объём 0[.]012, Открыта"
+    centerElement: true
+    timeout: 60000
+- assertNotVisible: "Исполнено"
+- tapOn: "BTCUSDT, Продажа, цена 45000[.]06, объём 0[.]012, Открыта"
+- scrollUntilVisible:
+    element: "Остаток"
+    centerElement: true
+    timeout: 60000
+- assertVisible: "Исполнено"
+- takeScreenshot: alice-order-expanded
+- tapOn: "Сервисы.*"
+- scrollUntilVisible:
+    element: "Профиль"
+    centerElement: true
+    timeout: 60000
+- tapOn: "Профиль"
+- scrollUntilVisible:
+    element: "Выйти.*"
+    centerElement: true
+    timeout: 60000
+- tapOn: "Выйти.*"
+- tapOn:
+    text: "Выйти"
+    optional: true
+- extendedWaitUntil:
+    visible: "У меня есть аккаунт"
+    timeout: 30000
+- tapOn: "У меня есть аккаунт"
+- tapOn: "Почта"
+- inputText: "bob@example.com"
+- tapOn: "Пароль"
+- inputText: "sandbox-test-pass-2026"
+- hideKeyboard
+- tapOn: "Войти"
+- extendedWaitUntil:
+    visible: "Торговля"
+    timeout: 60000
+- tapOn: "Торговля"
+- scrollUntilVisible:
+    element: "BTCUSDT, Продажа, цена 49000[.]01, объём 0[.]012, Открыта"
+    centerElement: true
+    timeout: 60000
+- assertNotVisible: "BTCUSDT, Продажа, цена 45000[.]06, объём 0[.]012, Открыта"
+- assertNotVisible: "Исполнено"
+- takeScreenshot: bob-history
