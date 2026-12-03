@@ -1,0 +1,8 @@
+appId: com.veltrix.app
+---
+- tapOn: "Прочитать все"
+- extendedWaitUntil:
+    visible: "Не удалось отметить уведомления прочитанными."
+    timeout: 30000
+- assertVisible: "Непрочитанных: [1-9][0-9]*"
+- takeScreenshot: notifications-offline
