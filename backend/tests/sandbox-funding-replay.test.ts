@@ -7,8 +7,8 @@ import { test } from 'node:test';
 import { Decimal } from '../src/common/decimal.ts';
 import { Database } from '../src/db/database.ts';
 import type { ChainTransfer } from '../src/funding/chain-adapter.ts';
-import { advanceDeposit, applyEffects, broadcastWithdrawal, detectDeposit, requestWithdrawal } from '../src/funding/processing.ts';
-import type { DepositOperation, LedgerEffect } from '../src/funding/processing.ts';
+import { advanceDeposit, advanceWithdrawal, applyEffects, broadcastWithdrawal, detectDeposit, requestWithdrawal } from '../src/funding/processing.ts';
+import type { DepositOperation, LedgerEffect, Step, WithdrawalOperation } from '../src/funding/processing.ts';
 import { SandboxChain } from '../src/funding/sandbox-chain.ts';
 
 const D = Decimal.parse;
@@ -23,8 +23,9 @@ class FundingFixture {
         operationId TEXT PRIMARY KEY, txId TEXT NOT NULL UNIQUE, address TEXT NOT NULL, asset TEXT NOT NULL,
         amount TEXT NOT NULL, status TEXT NOT NULL, confirmations INTEGER NOT NULL
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS withdrawals (operationId TEXT PRIMARY KEY, state TEXT NOT NULL) STRICT;
       CREATE TABLE IF NOT EXISTS effects (
-        operationId TEXT NOT NULL, kind TEXT NOT NULL, amount TEXT NOT NULL, asset TEXT NOT NULL,
+        operationId TEXT NOT NULL, kind TEXT NOT NULL, amount TEXT NOT NULL, asset TEXT NOT NULL, fee TEXT,
         PRIMARY KEY(operationId, kind)
       ) STRICT;
     `);
@@ -38,8 +39,8 @@ class FundingFixture {
 
   record(id: string, effects: readonly LedgerEffect[]) {
     for (const effect of effects) {
-      assert.ok(effect.kind !== 'SETTLE', 'this fixture exercises the release path');
-      this.db.run('INSERT INTO effects VALUES (?, ?, ?, ?)', id, effect.kind, effect.amount.toString(), effect.asset);
+      this.db.run('INSERT INTO effects VALUES (?, ?, ?, ?, ?)', id, effect.kind, effect.amount.toString(), effect.asset,
+        effect.kind === 'SETTLE' ? effect.fee.toString() : null);
     }
   }
 
@@ -60,10 +61,34 @@ class FundingFixture {
     });
   }
 
+  withdrawal(id: string): WithdrawalOperation {
+    const row = this.db.get<{ state: string }>('SELECT state FROM withdrawals WHERE operationId = ?', id);
+    assert.ok(row);
+    const state: Omit<WithdrawalOperation, 'amount' | 'fee'> & { amount: string; fee: string } = JSON.parse(row.state);
+    return { ...state, amount: D(state.amount), fee: D(state.fee) };
+  }
+
+  saveWithdrawal(step: Step<WithdrawalOperation>) {
+    this.db.transaction(() => {
+      const id = step.operation.operationId;
+      this.record(id, step.effects);
+      this.db.run('INSERT INTO withdrawals VALUES (?, ?) ON CONFLICT(operationId) DO UPDATE SET state = excluded.state',
+        id, JSON.stringify(step.operation));
+    });
+  }
+
   balances(asset: string) {
-    const rows = this.db.all<{ kind: 'CREDIT' | 'HOLD' | 'RELEASE'; amount: string }>(
-      'SELECT kind, amount FROM effects WHERE asset = ? ORDER BY rowid', asset);
-    return applyEffects({ free: D('0'), held: D('0') }, rows.map(row => ({ ...row, asset, amount: D(row.amount) })));
+    const rows = this.db.all<{ kind: LedgerEffect['kind']; amount: string; fee: string | null }>(
+      'SELECT kind, amount, fee FROM effects WHERE asset = ? ORDER BY rowid', asset);
+    const effects = rows.map((row): LedgerEffect => {
+      const amount = D(row.amount);
+      if (row.kind === 'SETTLE') {
+        assert.ok(row.fee !== null);
+        return { kind: row.kind, asset, amount, fee: D(row.fee) };
+      }
+      return { kind: row.kind, asset, amount };
+    });
+    return applyEffects({ free: D('0'), held: D('0') }, effects);
   }
 }
 
@@ -114,6 +139,74 @@ test('offline deposit replay after reopen preserves identity and reconciles a fa
     assert.deepEqual(changed.effects, []);
     assert.equal(fixture.deposit(id).address, address);
     check('0.25000001', '0');
+  } finally {
+    fixture.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a persisted broadcast holds through missing observations and settles once across database reopens', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'veltrix-withdrawal-replay-'));
+  const path = join(dir, 'synthetic.sqlite');
+  let fixture = new FundingFixture(path);
+  const reopen = () => {
+    fixture.db.close();
+    fixture = new FundingFixture(path);
+  };
+  try {
+    const chain = new SandboxChain(2);
+    const asset = 'BTC';
+    const id = 'withdraw-success';
+    const depositId = 'deposit-success';
+    const funding = chain.incoming(asset, chain.newAddress(asset, depositId), D('1'));
+    chain.mine(2);
+    fixture.observe(depositId, chain.getTransfer(funding)!, chain);
+    const address = chain.newAddress(asset, id);
+    const held = requestWithdrawal({ operationId: id, asset, address, amount: D('0.25000001'),
+      freeBalance: fixture.balances(asset).free }, { minAmount: D('0.001'), maxAmount: D('1'),
+      dailyRemaining: D('1'), fee: D('0.0005') }, chain);
+    assert.equal(held.operation.status, 'HELD');
+    fixture.saveWithdrawal(held);
+    let sends = 0;
+    const sender = { broadcast: (...args: Parameters<SandboxChain['broadcast']>) => {
+      sends++;
+      return chain.broadcast(...args);
+    } };
+    const sent = broadcastWithdrawal(fixture.withdrawal(id), sender);
+    fixture.saveWithdrawal(sent);
+    const tx = sent.operation.txId;
+    assert.ok(tx);
+    reopen();
+    assert.deepEqual(fixture.withdrawal(id), { ...held.operation, status: 'BROADCAST', txId: tx });
+    const observe = (event: ChainTransfer | null) => {
+      const step = advanceWithdrawal(fixture.withdrawal(id), event, chain);
+      fixture.saveWithdrawal(step);
+      return step;
+    };
+    const check = (heldAmount: string, paid: string, fees: string) => {
+      const balance = fixture.balances(asset);
+      assert.deepEqual([balance.free, balance.held, balance.paidOut, balance.fees].map(v => v.toString()),
+        ['0.74999999', heldAmount, paid, fees]);
+      assert.equal(balance.free.add(balance.held).add(balance.paidOut).add(balance.fees).toString(), '1');
+    };
+    chain.mine();
+    for (const observation of [null, chain.getTransfer(tx)]) {
+      assert.deepEqual(observe(observation).effects, []);
+      assert.equal(fixture.withdrawal(id).status, 'BROADCAST');
+      check('0.25000001', '0', '0');
+    }
+    broadcastWithdrawal(fixture.withdrawal(id), sender);
+    assert.equal(sends, 1);
+    chain.mine();
+    const final = chain.getTransfer(tx)!;
+    assert.equal(final.amount.toString(), '0.24950001');
+    assert.equal(observe(final).operation.status, 'COMPLETED');
+    reopen();
+    assert.deepEqual(fixture.withdrawal(id), { ...sent.operation, status: 'COMPLETED' });
+    assert.deepEqual(observe(final).effects, []);
+    check('0', '0.24950001', '0.0005');
+    const journal = fixture.db.all<{ kind: string }>('SELECT kind FROM effects WHERE operationId = ? ORDER BY rowid', id);
+    assert.deepEqual(journal.map(row => row.kind), ['HOLD', 'SETTLE']);
   } finally {
     fixture.db.close();
     rmSync(dir, { recursive: true, force: true });
