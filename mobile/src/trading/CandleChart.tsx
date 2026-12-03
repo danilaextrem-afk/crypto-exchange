@@ -521,6 +521,7 @@ export function CandleChart({ symbol, orderLines = [], height = CHART_HEIGHT, te
 
       {drawOpen ? (
         <DrawingToolbar
+          key={symbol}
           mode={drawMode}
           onMode={(m) => {
             setDrawMode(m);
