@@ -1,16 +1,28 @@
 name: Native independent Spot account QA
 on:
   pull_request:
-    branches: [dev2/dot-frontend/spot-account-design, dev2/dot-frontend/native-spot-account-e2e, dev2/dot-frontend/sandbox-limit-form]
+    branches: [dev2/dot-frontend/spot-account-design, dev2/dot-frontend/native-spot-account-e2e, dev2/dot-frontend/sandbox-limit-form, dev2/dot-frontend/sandbox-cancel-order]
     paths: ['tools/android-e2e/independent-spot/**', '.github/workflows/native-spot-account.yml']
 permissions:
   contents: read
 jobs:
   build:
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: x86_64
+            artifact: native-spot-loopback-x86_64
+          - abi: arm64-v8a
+            artifact: native-spot-loopback-arm64
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -30,24 +42,51 @@ jobs:
         env:
           EXPO_PUBLIC_VELTRIX_API_URL: http://127.0.0.1:8080
         run: |
+          if [ "${{ matrix.abi }}" = arm64-v8a ]; then
+            node -e 'const fs = require("node:fs"); const config = require("./app.json"); config.expo.name = "VeltriX Sandbox"; config.expo.android.package = "com.veltrix.app.sandbox"; config.expo.scheme = "veltrix-sandbox"; fs.writeFileSync("app.json", JSON.stringify(config, null, 2));'
+          fi
           npx expo prebuild --platform android --no-install --clean
-          sed -i 's/<application /<application android:usesCleartextTraffic="true" /' android/app/src/main/AndroidManifest.xml
-          grep -o 'usesCleartextTraffic="true"' android/app/src/main/AndroidManifest.xml
+          manifest=android/app/src/main/AndroidManifest.xml
+          if [ "${{ matrix.abi }}" = arm64-v8a ]; then
+            mkdir -p android/app/src/main/res/xml
+            cat > android/app/src/main/res/xml/sandbox_network_security.xml <<'XML'
+          <network-security-config>
+            <base-config cleartextTrafficPermitted="false" />
+            <domain-config cleartextTrafficPermitted="true">
+              <domain includeSubdomains="false">127.0.0.1</domain>
+            </domain-config>
+          </network-security-config>
+          XML
+            sed -i 's|<application |<application android:networkSecurityConfig="@xml/sandbox_network_security" |' "$manifest"
+            grep -F 'android:networkSecurityConfig="@xml/sandbox_network_security"' "$manifest"
+          else
+            sed -i 's/<application /<application android:usesCleartextTraffic="true" /' "$manifest"
+            grep -o 'usesCleartextTraffic="true"' "$manifest"
+          fi
           # services.gradle.org timed out at the wrapper's 10 s limit on 9 Nov: give it 2 minutes.
           sed -i 's/^networkTimeout=.*/networkTimeout=120000/' android/gradle/wrapper/gradle-wrapper.properties
           grep -q '^networkTimeout' android/gradle/wrapper/gradle-wrapper.properties || echo 'networkTimeout=120000' >> android/gradle/wrapper/gradle-wrapper.properties
-      - name: Build the release APK (x86_64 for the emulator)
+      - name: Build test APK (${{ matrix.abi }})
         working-directory: mobile/android
         env:
           # EXPO_PUBLIC_ values are inlined when Gradle bundles the JavaScript, so they belong here too.
           EXPO_PUBLIC_VELTRIX_API_URL: http://127.0.0.1:8080
         run: |
-          ok=0; for i in 1 2 3 4; do ./gradlew --no-daemon -PreactNativeArchitectures=x86_64 assembleRelease && ok=1 && break; echo "retry $i"; sleep $((i * 30)); done; [ $ok = 1 ]
-          cp app/build/outputs/apk/release/app-release.apk ../../VeltriX-e2e.apk
+          ok=0; for i in 1 2 3 4; do ./gradlew --no-daemon -PreactNativeArchitectures=${{ matrix.abi }} assembleRelease && ok=1 && break; echo "retry $i"; sleep $((i * 30)); done; [ $ok = 1 ]
+          apk=../../VeltriX-e2e.apk
+          cp app/build/outputs/apk/release/app-release.apk "$apk"
+          abis=$(unzip -Z1 "$apk" | awk -F/ '/^lib\/[^/]+\/[^/]+\.so$/ {print $2}' | sort -u)
+          test "$abis" = "${{ matrix.abi }}"
+          printf 'commit=%s\nabi=%s\n' "$(git rev-parse HEAD)" "$abis" > ../../build-info.txt
+          cd ../..
+          sha256sum VeltriX-e2e.apk >> build-info.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: native-spot-loopback-x86_64
-          path: VeltriX-e2e.apk
+          name: ${{ matrix.artifact }}
+          path: |
+            VeltriX-e2e.apk
+            build-info.txt
+          if-no-files-found: error
           retention-days: 7
   smoke:
     needs: build
@@ -55,6 +94,9 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
       - uses: actions/checkout@v4
         with:
           ref: 2a8f0d8e0537780f7bfef0bdbe9b883a3b5a2db9
