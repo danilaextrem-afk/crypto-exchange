@@ -42,7 +42,7 @@ export class SandboxSpot {
     this.db = db;
     this.now = now;
     this.settlement = new SpotSettlement(db, instrument, now);
-    this.queue = new SpotCommandQueue(db);
+    this.queue = new SpotCommandQueue(db, now);
     this.ledger = new SpotLedger(db);
   }
 

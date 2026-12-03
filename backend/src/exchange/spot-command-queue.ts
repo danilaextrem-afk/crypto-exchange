@@ -59,7 +59,10 @@ function validateIntake(accountId: string, key: string, command: SpotCommand): v
 export class SpotCommandQueue {
   private readonly db: Database;
 
-  constructor(db: Database) {
+  private readonly now: () => number;
+
+  constructor(db: Database, now: () => number = Date.now) {
+    this.now = now;
     this.db = db;
   }
 
@@ -70,9 +73,11 @@ export class SpotCommandQueue {
       ? { kind: command.kind, symbol: command.symbol, side: command.side, limitPrice: command.limitPrice, quantity: command.quantity, tif: command.tif }
       : { kind: command.kind, symbol: command.symbol, orderId: command.orderId });
     return this.db.transaction(() => {
+      const timestamp = this.now();
+      const enqueuedAt = Number.isSafeInteger(timestamp) && timestamp >= 0 ? timestamp : null;
       const inserted = this.db.run(
-        'INSERT INTO exchange_spot_commands(account_id, idempotency_key, symbol, payload) VALUES (?, ?, ?, ?) ON CONFLICT(account_id, idempotency_key) DO NOTHING',
-        accountId, key, command.symbol, payload,
+        'INSERT INTO exchange_spot_commands(account_id, idempotency_key, symbol, payload, enqueued_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(account_id, idempotency_key) DO NOTHING',
+        accountId, key, command.symbol, payload, enqueuedAt,
       ).changes === 1;
       const row = this.db.get<CommandRow>(
         'SELECT CAST(seq AS TEXT) AS sequence, payload, result FROM exchange_spot_commands WHERE account_id = ? AND idempotency_key = ?',

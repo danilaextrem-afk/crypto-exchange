@@ -1182,4 +1182,12 @@ ALTER TABLE exchange_spot_orders ADD COLUMN created_at INTEGER NOT NULL DEFAULT 
 ALTER TABLE exchange_spot_orders ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0 CHECK(updated_at >= created_at);
 `,
   },
+  {
+    version: 36,
+    name: 'optional independent spot command enqueue time',
+    sql: `
+ALTER TABLE exchange_spot_commands ADD COLUMN enqueued_at INTEGER
+  CHECK(enqueued_at BETWEEN 0 AND 9007199254740991);
+`,
+  },
 ];
