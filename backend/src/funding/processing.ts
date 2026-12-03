@@ -16,7 +16,7 @@
  */
 import { Decimal } from '../common/decimal.ts';
 import { BroadcastRejectedError } from './chain-adapter.ts';
-import type { ChainAdapter, ChainTransfer } from './chain-adapter.ts';
+import type { BroadcastAssociation, ChainAdapter, ChainTransfer } from './chain-adapter.ts';
 
 /** What the internal ledger would be asked to do. Never executed in this phase. */
 export type LedgerEffect =
@@ -152,6 +152,37 @@ export function advanceWithdrawal(op: WithdrawalOperation, transfer: ChainTransf
   }
   if (transfer.confirmations < chain.finality) return { operation: op, effects: [], note: null };
   return { operation: { ...op, status: 'COMPLETED' }, effects: [{ kind: 'SETTLE', asset: op.asset, amount: op.amount, fee: op.fee }], note: null };
+}
+
+/**
+ * Explicit, read-only review of a persisted ambiguous sandbox broadcast. The adapter must supply
+ * its own operation association. A matching amount/address alone is not evidence. Persist the
+ * returned operation and any effects atomically, starting from the current stored operation.
+ */
+export function reviewUnknownWithdrawal(
+  op: WithdrawalOperation,
+  chain: Pick<ChainAdapter, 'sandbox' | 'getBroadcastAssociation' | 'getTransfer' | 'finality'>,
+): Step<WithdrawalOperation> {
+  const same = (note: string | null): Step<WithdrawalOperation> => ({ operation: op, effects: [], note });
+  if (op.status !== 'BROADCAST_UNKNOWN') return same(null);
+  if (!chain.sandbox) return same('review requires the sandbox adapter: funds remain held');
+  let proof: BroadcastAssociation | null;
+  let transfer: ChainTransfer | null;
+  try {
+    proof = chain.getBroadcastAssociation(op.operationId);
+    if (proof === null || proof.operationId !== op.operationId || typeof proof.txId !== 'string' || proof.txId.trim() === '' ||
+        (op.txId !== null && op.txId !== proof.txId)) {
+      return same('missing or conflicting broadcast association: funds remain held');
+    }
+    transfer = chain.getTransfer(proof.txId);
+  } catch {
+    return same('sandbox evidence unavailable: funds remain held');
+  }
+  if (transfer === null || !transfer.canonical || !matchesTransfer(transfer, proof.txId, op.asset, op.address, op.amount.sub(op.fee)) ||
+      !validConfirmationCounts(transfer.confirmations, chain.finality)) {
+    return same('missing or conflicting transfer observation: funds remain held');
+  }
+  return advanceWithdrawal({ ...op, status: 'BROADCAST', txId: proof.txId }, transfer, chain);
 }
 
 function matchesTransfer(transfer: ChainTransfer, txId: string | null, asset: string, address: string, amount: Decimal): boolean {

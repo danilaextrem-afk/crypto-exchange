@@ -287,7 +287,7 @@ export class WsApiServer {
     }
     if (op === 'unsubscribe') {
       client.spotCursor = null;
-      this.send(client, { type: 'unsubscribed', channel: 'spot_market', symbol: market });
+      this.sendSpot(client, JSON.stringify({ type: 'unsubscribed', channel: 'spot_market', symbol: market } satisfies WsServerMessage));
       return;
     }
     if (client.spotCursor === null && this.subscriptionCount(client) >= MAX_SUBSCRIPTIONS) {
@@ -298,8 +298,9 @@ export class WsApiServer {
       const book = this.spotBook(spot);
       const depth = this.options.config.maxDepth;
       client.spotCursor = book.sequence;
-      this.send(client, { type: 'subscribed', channel: 'spot_market', symbol: market, depth });
-      this.send(client, { type: 'spot_market_snapshot', data: book });
+      if (this.sendSpot(client, JSON.stringify({ type: 'subscribed', channel: 'spot_market', symbol: market, depth } satisfies WsServerMessage))) {
+        this.sendSpot(client, JSON.stringify({ type: 'spot_market_snapshot', data: book } satisfies WsServerMessage));
+      }
     } catch (error) {
       this.options.logger.warn('Independent spot snapshot unavailable', { error });
       this.resetSpotSubscription(client);
@@ -308,7 +309,23 @@ export class WsApiServer {
 
   private resetSpotSubscription(client: Client): void {
     client.spotCursor = null;
-    this.send(client, { type: 'error', code: 'MARKET_DATA_UNAVAILABLE', message: 'Subscribe again for a fresh independent spot snapshot' });
+    this.sendSpot(client, JSON.stringify({ type: 'error', code: 'MARKET_DATA_UNAVAILABLE', message: 'Subscribe again for a fresh independent spot snapshot' } satisfies WsServerMessage));
+  }
+
+  /** Bound accumulating writes; permit one already depth-limited snapshot on an empty queue. */
+  private sendSpot(client: Client, text: string): boolean {
+    if (!client.conn.isOpen) return false;
+    const payloadBytes = Buffer.byteLength(text, 'utf8');
+    // Server-to-client frames are not masked.
+    const frameBytes = payloadBytes + (payloadBytes < 126 ? 2 : payloadBytes < 65_536 ? 4 : 10);
+    const buffered = client.conn.bufferedBytes;
+    if (buffered > 0 && buffered + frameBytes > this.options.config.maxBufferedBytes) {
+      this.options.logger.warn('Dropping slow independent Spot client', { buffered, frameBytes });
+      // Closing immediately avoids queuing even a close frame behind the stalled writes.
+      client.conn.terminate();
+      return false;
+    }
+    return client.conn.send(text);
   }
 
   private spotBook(spot: NonNullable<WsApiServerOptions['spotMarket']>): IndependentSpotBook {
@@ -345,7 +362,7 @@ export class WsApiServer {
           this.resetSpotSubscription(client);
           break;
         }
-        if (!client.conn.send(JSON.stringify({ type: 'spot_market_event', previousSequence, data: event } satisfies WsServerMessage))) break;
+        if (!this.sendSpot(client, JSON.stringify({ type: 'spot_market_event', previousSequence, data: event } satisfies WsServerMessage))) break;
         client.spotCursor = event.sequence;
         if (event.kind === 'book') bookChanged = true;
       }
@@ -359,7 +376,7 @@ export class WsApiServer {
           }
         }
         if (updatedBook === null) this.resetSpotSubscription(client);
-        else client.conn.send(updatedBook);
+        else this.sendSpot(client, updatedBook);
       }
     }
   }

@@ -1,7 +1,7 @@
 /**
  * Backup command for operators:
  *   node dist/ops/backup-cli.js [--out DIR] [--keep N]      make a verified backup of DATABASE_PATH
- *   node dist/ops/backup-cli.js --verify FILE                check an existing backup
+ *   node dist/ops/backup-cli.js --verify FILE [--require-spot]  check an existing backup
  * DATABASE_PATH comes from the environment, as for the server. Prints one JSON line; exit 1 on failure.
  */
 import { backupDatabase, verifyBackup } from './backup.ts';
@@ -13,9 +13,13 @@ const value = (name: string): string | undefined => {
 };
 
 try {
+  const requireSpot = args.includes('--require-spot');
   const verify = value('--verify');
+  if (args.includes('--verify') && (!verify || verify.startsWith('--'))) throw new Error('--verify needs a backup file');
+  if (requireSpot && verify === undefined) throw new Error('--require-spot needs --verify FILE');
   if (verify !== undefined) {
-    process.stdout.write(`${JSON.stringify({ ok: true, file: verify, ...verifyBackup(verify) })}\n`);
+    const report = verifyBackup(verify, { requireSpot });
+    process.stdout.write(`${JSON.stringify({ ok: true, file: verify, ...report, ...(requireSpot ? { spotSchema: 'ok' } : {}) })}\n`);
   } else {
     const databasePath = process.env.DATABASE_PATH ?? './data/veltrix.db';
     const out = value('--out') ?? process.env.BACKUP_DIR ?? './data/backups';
