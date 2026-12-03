@@ -165,6 +165,36 @@ try {
   await order(bobOrders, other).waitFor();
   for (const id of own) assert.equal(await order(bobOrders, id).count(), 0, 'Owner isolation violated');
 
+  // Drop the first response after the sandbox has accepted the request.
+  const form = b.page.getByTestId('sandbox-limit-form');
+  await form.getByLabel('Лимитная цена').fill('42000,01');
+  await form.getByLabel('Количество в заявке').fill('0,002');
+  const requests = [];
+  await b.page.route('**/v1/exchange/spot/orders', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    requests.push(route.request().postDataJSON());
+    if (requests.length === 1) {
+      const accepted = await route.fetch();
+      assert.equal(accepted.status(), 202);
+      return route.abort('failed');
+    }
+    return route.continue();
+  });
+  await form.getByRole('button', { name: 'Отправить тестовую заявку' }).click();
+  await form.getByText(/Результат не подтверждён/).waitFor();
+  await form.getByRole('button', { name: 'Проверить результат' }).click();
+  await form.getByText(/Тестовая заявка № .* обработана/).waitFor();
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[0], requests[1]);
+  assert.equal(requests[0].limitPrice, '42000.01');
+  assert.equal(requests[0].quantity, '0.002');
+  const newOrder = bobOrders.getByRole('button', { name: /BTCUSDT, Покупка, цена 42000.01/ });
+  await newOrder.waitFor();
+  assert.equal(await newOrder.count(), 1);
+  await b.page.getByTestId('independent-spot-balances').getByText('84,00002', { exact: true }).waitFor();
+  await form.scrollIntoViewIfNeeded();
+  await b.page.screenshot({ path: join(dirname(screenshot), 'VeltriX-Test-Limit-Order.png') });
+  console.log('PASS: real sandbox accepted one limit order after response loss; balance and history refreshed.');
   const emptyEmail = 'empty-spot-account@example.com';
   await register(emptyEmail);
   const e = await signIn(emptyEmail);

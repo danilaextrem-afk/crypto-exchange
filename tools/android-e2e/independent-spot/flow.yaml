@@ -72,3 +72,35 @@ appId: com.veltrix.app
 - assertNotVisible: "BTCUSDT, Продажа, цена 45000[.]06, объём 0[.]012, Открыта"
 - assertNotVisible: "Исполнено"
 - takeScreenshot: bob-history
+- scrollUntilVisible:
+    element: "Лимитная цена"
+    direction: UP
+    centerElement: true
+    timeout: 60000
+- tapOn: "Лимитная цена"
+- inputText: "42000.01"
+- hideKeyboard
+- tapOn: "Количество в заявке"
+- inputText: "0.002"
+- hideKeyboard
+- scrollUntilVisible:
+    element: "Отправить тестовую заявку"
+    direction: DOWN
+    centerElement: true
+    timeout: 60000
+- tapOn: "Отправить тестовую заявку"
+- extendedWaitUntil:
+    visible: "Тестовая заявка № .* обработана."
+    timeout: 30000
+- takeScreenshot: bob-limit-submitted
+- scrollUntilVisible:
+    element: "84,00002"
+    direction: DOWN
+    centerElement: true
+    timeout: 60000
+- scrollUntilVisible:
+    element: "BTCUSDT, Покупка, цена 42000[.]01, объём 0[.]002, Открыта"
+    direction: DOWN
+    centerElement: true
+    timeout: 60000
+- takeScreenshot: bob-limit-history

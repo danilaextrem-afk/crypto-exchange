@@ -1,3 +1,4 @@
+import type { SpotLimit } from './spotLimit.ts';
 /**
  * Typed client for the VeltriX 1.0 API. One implementation for the whole app; every screen goes
  * through it. No React Native imports: tested in Node against the real backend
@@ -423,6 +424,36 @@ export class VeltrixApi {
     const book = parseIndependentSpotBook(data, symbol);
     if (book === null) throw new ApiError('BAD_RESPONSE', 'Неверный формат стакана VeltriX.', 200);
     return book;
+  }
+
+  get sandboxOrderEntryEnabled(): boolean {
+    return /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/.test(this.options.baseUrl ?? '');
+  }
+
+  private async spotReceipt(path: string, signal: AbortSignal, body?: SpotLimit) {
+    if (!this.sandboxOrderEntryEnabled) throw new ApiError('NOT_CONFIGURED', 'Требуется локальный sandbox.', 0);
+    const data = await this.call<{ sequence?: unknown; state?: unknown; result?: { reason?: unknown; orderId?: unknown } | null }>(
+      body ? 'POST' : 'GET', path, { signal, sessionVersion: this.sessionVersion,
+        ...(body ? { body: { ...body, type: 'LIMIT', timeInForce: 'GTC' } } : {}) });
+    if (data && independentSpotSequence(data.sequence)) {
+      if (data.state === 'PENDING' && data.result === null) return { state: 'PENDING', sequence: data.sequence } as const;
+      if (data.state === 'PROCESSED' && typeof data.result?.reason === 'string' &&
+          (data.result.orderId === undefined || independentSpotSequence(data.result.orderId))) {
+        return { state: 'PROCESSED', sequence: data.sequence, reason: data.result.reason, orderId: data.result.orderId } as const;
+      }
+    }
+    throw new ApiError('BAD_RESPONSE', 'Не удалось подтвердить результат заявки.', 200);
+  }
+
+  submitSandboxLimit(order: SpotLimit, signal: AbortSignal) {
+    return this.spotReceipt('/v1/exchange/spot/orders', signal, order);
+  }
+
+  async sandboxCommand(sequence: string, signal: AbortSignal) {
+    if (!independentSpotSequence(sequence)) throw new ApiError('BAD_RESPONSE', 'Неверный номер запроса.', 0);
+    const receipt = await this.spotReceipt('/v1/exchange/spot/commands/' + sequence, signal);
+    if (receipt.sequence !== sequence) throw new ApiError('BAD_RESPONSE', 'Неверный номер ответа.', 200);
+    return receipt;
   }
 
   async independentSpotBalances(signal?: AbortSignal): Promise<IndependentSpotBalance[]> {

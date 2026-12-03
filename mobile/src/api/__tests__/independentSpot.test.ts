@@ -12,7 +12,8 @@ const urls = ['/v1/exchange/markets', '/v1/exchange/markets/BTCUSDT/book'];
 
 test('independent catalog distinguishes empty from unknown, unavailable and duplicate market records', () => {
   assert.deepEqual(parseIndependentSpotMarkets({ items: [] }), []);
-  assert.deepEqual(parseIndependentSpotMarkets({ items: [market] }), [{ symbol: 'BTCUSDT', base: 'BTC', quote: 'USDT' }]);
+  assert.deepEqual(parseIndependentSpotMarkets({ items: [market] }), [{ symbol: market.symbol, base: market.base, quote: market.quote, tickSize: market.tickSize,
+    qtyStep: market.qtyStep, minQty: market.minQty, minNotional: market.minNotional }]);
   assert.equal(parseIndependentSpotMarkets(undefined), null);
   assert.equal(parseIndependentSpotMarkets({ items: [market, market] }), null);
   assert.equal(parseIndependentSpotMarkets({ items: [{ ...market, state: 'CLOSED' }] }), null);

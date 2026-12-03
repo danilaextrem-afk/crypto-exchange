@@ -1,3 +1,5 @@
+import { useAuth } from '../auth/AuthProvider';
+import { SpotLimitForm } from './SpotLimitForm';
 import { useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
@@ -10,10 +12,12 @@ import { formatTime } from '../utils/format';
 
 type Load<T> = { kind: 'loading' } | { kind: 'error' } | { kind: 'ready'; value: T };
 
-export function IndependentSpotMarket({ initialSymbol, onRefresh }: {
+export function IndependentSpotMarket({ initialSymbol, onRefresh, onCommitted }: {
   initialSymbol?: string;
+  onCommitted: () => void;
   onRefresh: () => void;
 }) {
+  const { state } = useAuth();
   const [markets, setMarkets] = useState<Load<Market[]>>({ kind: 'loading' });
   const [selectedSymbol, setSelectedSymbol] = useState<string | undefined>();
   const selected = markets.kind === 'ready'
@@ -46,6 +50,9 @@ export function IndependentSpotMarket({ initialSymbol, onRefresh }: {
           onPress={() => setSelectedSymbol(row.symbol)} />
       )) : null}
       {selected ? <OrderBook key={selected.symbol} market={selected} /> : null}
+      {selected && state.status === 'signedIn' && api.sandboxOrderEntryEnabled ? (
+        <SpotLimitForm key={state.user.id + selected.symbol} owner={state.user.id} market={selected} onCommitted={onCommitted} />
+      ) : null}
       <Button label="Обновить рынок VeltriX" variant="secondary" onPress={onRefresh} />
     </Card>
   );
