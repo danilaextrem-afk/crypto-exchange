@@ -207,6 +207,28 @@ appId: com.veltrix.app
 - assertNotVisible: "BTCUSDT, Продажа, цена 51000[.]03, объём 0[.]007, Отменена"
 - takeScreenshot: alice-after-bob-sell
 - tapOn:
+    text: "Рынки"
+    index: 0
+- tapOn: "Категория: Избранное"
+- tapOn: "Поиск монет"
+- inputText: "NO-SUCH-PAIR"
+- hideKeyboard
+- assertVisible: "Очистить поиск"
+- scrollUntilVisible:
+    element: "Все монеты"
+    centerElement: true
+    timeout: 30000
+- tapOn: "Все монеты"
+- scrollUntilVisible:
+    element: "Поиск монет"
+    direction: UP
+    centerElement: true
+    timeout: 30000
+- assertNotVisible: "Очистить поиск"
+- assertNotVisible: "NO-SUCH-PAIR"
+- assertNotVisible: "В избранном пока пусто"
+- takeScreenshot: markets-after-watchlist-return
+- tapOn:
     text: "Сервисы.*"
     index: 0
 - tapOn: "Глобальный поиск"
