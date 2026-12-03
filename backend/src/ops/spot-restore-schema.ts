@@ -1,0 +1,97 @@
+import { closeSync, existsSync, openSync, readSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { MIGRATIONS } from '../db/migrations.ts';
+
+// The independent Spot schema in this release is installed by these migrations.
+const FIRST_SPOT_MIGRATION = 30;
+const LAST_SPOT_MIGRATION = 35;
+const spotMigrations = MIGRATIONS.filter(({ version }) => version >= FIRST_SPOT_MIGRATION && version <= LAST_SPOT_MIGRATION);
+
+/** A pinned restore candidate must stand alone; reject before SQLite can open a WAL file. */
+export function requireStandaloneSpotBackup(file: string): void {
+  if (['-wal', '-shm', '-journal'].some((suffix) => existsSync(file + suffix))) {
+    throw new Error('Spot backup preflight needs a standalone SQLite copy without journal sidecars');
+  }
+  const header = Buffer.alloc(20);
+  const fd = openSync(file, 'r');
+  try {
+    if (readSync(fd, header, 0, header.length, 0) !== header.length ||
+        header.toString('ascii', 0, 16) !== 'SQLite format 3\0' ||
+        header[18] !== 1 || header[19] !== 1) {
+      throw new Error('Spot backup preflight needs a standalone SQLite copy in rollback-journal format');
+    }
+  } finally {
+    closeSync(fd);
+  }
+}
+
+type SchemaObject = { type: 'table' | 'index' | 'trigger' | 'view'; name: string; tbl_name: string; sql: string | null };
+type Column = { name: string; type: string; required: number; pk: number; hidden: number; dflt_value: string | null };
+const schemaObjects = (db: DatabaseSync) => db.prepare(
+  "SELECT type, name, tbl_name, sql FROM main.sqlite_schema WHERE name GLOB 'exchange_spot_*' ORDER BY name",
+).all() as SchemaObject[];
+const columns = (db: DatabaseSync, table: string) => db.prepare(
+  'SELECT name, type, "notnull" AS required, pk, hidden, dflt_value FROM pragma_table_xinfo(?) ORDER BY cid',
+).all(table) as Column[];
+const foreignKeys = (db: DatabaseSync, table: string) => db.prepare(
+  'SELECT id, seq, "table", "from", "to", on_update, on_delete, "match" FROM pragma_foreign_key_list(?) ORDER BY id, seq',
+).all(table);
+const uniqueKeys = (db: DatabaseSync, table: string) => {
+  const keys = db.prepare("SELECT name FROM pragma_index_list(?) WHERE origin = 'u'").all(table);
+  const fields = db.prepare('SELECT name, coll, "desc" FROM pragma_index_xinfo(?) WHERE key = 1 ORDER BY seqno');
+  return keys.map(({ name }) => JSON.stringify(fields.all(String(name)))).sort();
+};
+const primaryKey = (rows: Column[]) => rows.filter(({ pk }) => pk > 0).sort((a, b) => a.pk - b.pk).map(({ name }) => name);
+const same = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right);
+
+function incompatible(detail: string): never {
+  throw new Error('Incompatible independent Spot backup schema: ' + detail);
+}
+
+/** Compare required Spot schema against shipped migrations, not application rows. */
+export function verifySpotBackupSchema(archive: DatabaseSync): void {
+  const applied = archive.prepare('SELECT name FROM schema_migrations WHERE version = ?');
+  if (spotMigrations.length !== LAST_SPOT_MIGRATION - FIRST_SPOT_MIGRATION + 1) {
+    throw new Error('This build has no complete independent Spot migration contract');
+  }
+  for (const migration of spotMigrations) {
+    if (applied.get(migration.version)?.name !== migration.name) {
+      incompatible('missing or mismatched migration ' + migration.version);
+    }
+  }
+
+  // Build the expected structure only in memory. The file opened by verifyBackup
+  // is never migrated, attached as a writer, or passed to the matching worker.
+  const reference = new DatabaseSync(':memory:');
+  try {
+    for (const migration of spotMigrations) reference.exec(migration.sql);
+    const actualObjects = new Map(schemaObjects(archive).map((obj) => [obj.name, obj]));
+    const strictTable = archive.prepare(
+      "SELECT strict FROM pragma_table_list WHERE schema = 'main' AND name = ? AND type = 'table'",
+    );
+    for (const expected of schemaObjects(reference)) {
+      const actual = actualObjects.get(expected.name);
+      if (actual?.type !== expected.type || actual.tbl_name !== expected.tbl_name) incompatible('missing ' + expected.type + ' ' + expected.name);
+      if (expected.type !== 'table') {
+        // For this exact migration family, require the actual shipped definitions
+        // of named views/indexes/triggers, not merely an object using the same name.
+        if (actual.sql !== expected.sql) incompatible('changed ' + expected.type + ' ' + expected.name);
+        continue;
+      }
+      if (strictTable.get(expected.name)?.strict !== 1) incompatible('expected strict table ' + expected.name);
+      const required = columns(reference, expected.name);
+      const found = columns(archive, expected.name);
+      const byName = new Map(found.map((column) => [column.name, column]));
+      for (const column of required) {
+        if (!same(byName.get(column.name), column)) incompatible('missing or changed column ' + expected.name + '.' + column.name);
+      }
+      if (!same(primaryKey(found), primaryKey(required)) ||
+          !same(foreignKeys(archive, expected.name), foreignKeys(reference, expected.name)) ||
+          !same(uniqueKeys(archive, expected.name), uniqueKeys(reference, expected.name))) {
+        incompatible('changed key layout in ' + expected.name);
+      }
+    }
+  } finally {
+    reference.close();
+  }
+}
