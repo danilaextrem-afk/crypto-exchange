@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { SpotCommandQueue } from '../src/exchange/spot-command-queue.ts';
+import { openDatabase } from '../src/db/database.ts';
 import { MIGRATIONS } from '../src/db/migrations.ts';
 
 const executable = fileURLToPath(new URL('../scripts/spot-queue-health.ts', import.meta.url));
@@ -13,7 +15,7 @@ const spotSchema = MIGRATIONS.find((migration) => migration.version === 30)!.sql
 
 function run(...args: string[]) {
   const result = spawnSync(process.execPath, [
-    '--experimental-strip-types', '--disable-warning=ExperimentalWarning', executable, ...args,
+    '--experimental-strip-types', '--disable-warning=ExperimentalWarning', '--import', 'data:text/javascript,Date.now=()=>5000', executable, ...args,
   ], { encoding: 'utf8', timeout: 5000 });
   assert.ifError(result.error);
   assert.equal(result.signal, null);
@@ -37,7 +39,7 @@ test('Spot queue health CLI distinguishes empty from pending and changes no snap
     }
     const empty = run('--db', path);
     assert.equal(empty.status, 0, empty.stderr);
-    assert.deepEqual(JSON.parse(empty.stdout), { status: 'empty', pending: 0, running: null, oldestQueuedAgeMs: null });
+    assert.deepEqual(JSON.parse(empty.stdout), { status: 'empty', pending: 0, unknownPendingAgeCount: 0, running: null, oldestQueuedAgeMs: null });
 
     // A checkpointed WAL-mode snapshot without sidecars must not acquire any on inspection.
     const add = new DatabaseSync(path);
@@ -57,7 +59,7 @@ test('Spot queue health CLI distinguishes empty from pending and changes no snap
     const pending = run('--db', path);
     assert.equal(pending.status, 1, pending.stderr);
     assert.equal(pending.stderr, '');
-    assert.deepEqual(JSON.parse(pending.stdout), { status: 'pending', pending: 2, running: null, oldestQueuedAgeMs: null });
+    assert.deepEqual(JSON.parse(pending.stdout), { status: 'pending', pending: 2, unknownPendingAgeCount: 2, running: null, oldestQueuedAgeMs: null });
     assert.deepEqual(readFileSync(path), before);
     assert.deepEqual(readdirSync(dir), ['synthetic #1%?.sqlite']);
   } finally {
@@ -107,4 +109,55 @@ test('Spot queue health CLI refuses implicit files, incompatible schemas and act
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('timestamps survive migration, restart and replay; unknown or future timestamps suppress the maximum', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'queue-age-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'snapshot.sqlite');
+  const seed = openDatabase(path);
+  seed.close();
+  // Recreate the previous migration boundary with a real pending row.
+  const old = new DatabaseSync(path);
+  old.exec('ALTER TABLE exchange_spot_commands DROP COLUMN enqueued_at');
+  old.exec('DELETE FROM schema_migrations WHERE version = 36');
+  old.exec(`INSERT INTO exchange_spot_commands(account_id, idempotency_key, symbol, payload)
+    VALUES ('a', 'old', 'BTCUSDT', '{}')`);
+  old.close();
+  const check = (pending: number, unknownPendingAgeCount: number, oldestQueuedAgeMs: number | null) => {
+    const before = readFileSync(path);
+    const report = run('--db', path);
+    assert.equal(report.status, pending ? 1 : 0, report.stderr);
+    assert.deepEqual(JSON.parse(report.stdout), { status: pending ? 'pending' : 'empty', pending,
+      unknownPendingAgeCount, oldestQueuedAgeMs, running: null });
+    assert.deepEqual(readFileSync(path), before);
+    assert.deepEqual(readdirSync(dir), ['snapshot.sqlite']);
+  };
+  check(1, 1, null);
+  const place = { kind: 'place', symbol: 'BTCUSDT', side: 'BUY', limitPrice: '1', quantity: '1', tif: 'IOC' } as const;
+  const cancel = { kind: 'cancel', symbol: place.symbol, orderId: '1' } as const;
+  let db = openDatabase(path);
+  assert.equal(db.get('SELECT enqueued_at FROM exchange_spot_commands')?.enqueued_at, null);
+  let clock = 1000;
+  const queue = new SpotCommandQueue(db, () => clock);
+  queue.enqueue('a', 'new', place);
+  clock = 3000;
+  queue.enqueue('a', 'cancel', cancel);
+  db.close();
+  check(3, 1, null);
+  db = openDatabase(path);
+  const restarted = new SpotCommandQueue(db, () => 7000);
+  assert.equal(restarted.enqueue('a', 'new', place).replayed, true);
+  restarted.processNext(place.symbol, () => ({ result: {}, events: [] }));
+  db.close();
+  check(2, 0, 4000);
+  db = openDatabase(path);
+  const later = new SpotCommandQueue(db, () => 7000);
+  later.processNext(place.symbol, () => ({ result: {}, events: [] }));
+  db.close();
+  check(1, 0, 2000);
+  db = openDatabase(path);
+  new SpotCommandQueue(db, () => 7000).enqueue('a', 'future', cancel);
+  db.close();
+  check(2, 1, null);
 });

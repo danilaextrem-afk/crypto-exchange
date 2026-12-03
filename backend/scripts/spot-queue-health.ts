@@ -27,7 +27,7 @@ function noSidecars(path: string): void {
   }
 }
 
-function pendingInSnapshot(input: string): number {
+function pendingInSnapshot(input: string) {
   const path = realpathSync(input);
   const before = statSync(path, { bigint: true });
   if (!before.isFile() || before.size === 0n) throw new Error('Not a snapshot file');
@@ -37,7 +37,7 @@ function pendingInSnapshot(input: string): number {
   uri.searchParams.set('mode', 'ro');
   uri.searchParams.set('immutable', '1');
   const db = new DatabaseSync(uri.href, { readOnly: true, allowExtension: false });
-  let pending: number;
+  let report: { pending: number; unknownPendingAgeCount: number; oldestQueuedAgeMs: number | null };
   try {
     db.exec('PRAGMA query_only = ON; PRAGMA trusted_schema = OFF');
     const table = db.prepare(
@@ -48,15 +48,24 @@ function pendingInSnapshot(input: string): number {
       "SELECT type FROM pragma_table_info('exchange_spot_commands', 'main') WHERE name = 'result'",
     ).get();
     if (column?.type !== 'TEXT') throw new Error('Unsupported Spot command schema');
-    // A worker processes within one transaction. Until it commits, a row is pending;
-    // no distinct running state or enqueue timestamp is persisted in this schema.
-    const row = db.prepare(
-      'SELECT COUNT(*) AS pending FROM main.exchange_spot_commands WHERE result IS NULL',
+    const timestamp = db.prepare(
+      "SELECT type FROM pragma_table_info('exchange_spot_commands', 'main') WHERE name = 'enqueued_at'",
     ).get();
-    if (typeof row?.pending !== 'number' || !Number.isSafeInteger(row.pending) || row.pending < 0) {
-      throw new Error('Invalid pending count');
-    }
-    pending = row.pending;
+    if (timestamp && timestamp.type !== 'INTEGER') throw new Error('Unsupported timestamp schema');
+    const now = Date.now();
+    // Age at inspection (including time since the backup). Legacy, absent and future
+    // timestamps cannot establish a maximum age for the whole pending population.
+    const row = timestamp ? db.prepare(
+      `SELECT COUNT(*) AS pending, COUNT(*) - COUNT(CASE WHEN enqueued_at BETWEEN 0 AND ? THEN 1 END) AS unknownCount,
+         MIN(CASE WHEN enqueued_at BETWEEN 0 AND ? THEN enqueued_at END) AS oldest
+       FROM main.exchange_spot_commands WHERE result IS NULL`,
+    ).get(now, now) : db.prepare(
+      'SELECT COUNT(*) AS pending, COUNT(*) AS unknownCount, NULL AS oldest FROM main.exchange_spot_commands WHERE result IS NULL',
+    ).get();
+    if (typeof row?.pending !== 'number' || !Number.isSafeInteger(row.pending) ||
+        typeof row.unknownCount !== 'number' || !Number.isSafeInteger(row.unknownCount)) throw new Error('Invalid count');
+    report = { pending: row.pending, unknownPendingAgeCount: row.unknownCount,
+      oldestQueuedAgeMs: row.unknownCount === 0 && typeof row.oldest === 'number' ? now - row.oldest : null };
   } finally {
     db.close();
   }
@@ -66,7 +75,7 @@ function pendingInSnapshot(input: string): number {
       before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs) {
     throw new Error('Snapshot changed');
   }
-  return pending;
+  return report;
 }
 
 function main(args: string[]): number {
@@ -81,14 +90,13 @@ function main(args: string[]): number {
     return 2;
   }
   try {
-    const pending = pendingInSnapshot(input);
+    const report = pendingInSnapshot(input);
     console.log(JSON.stringify({
-      status: pending === 0 ? 'empty' : 'pending',
-      pending,
+      status: report.pending === 0 ? 'empty' : 'pending',
+      ...report,
       running: null,
-      oldestQueuedAgeMs: null,
     }));
-    return pending === 0 ? 0 : 1;
+    return report.pending === 0 ? 0 : 1;
   } catch {
     // Do not echo the path, SQLite message, row data, or connection details.
     console.error('Spot queue unavailable: provide an unchanged standalone SQLite backup with the Spot command schema and no sidecars.');
