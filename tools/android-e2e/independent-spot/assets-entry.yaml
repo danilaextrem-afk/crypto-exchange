@@ -1,0 +1,41 @@
+# Standalone Maestro flow for a freshly seeded isolated #38 sandbox.
+# Use the x86_64 QA APK (com.veltrix.app). This flow makes no orders or money movements.
+appId: com.veltrix.app
+---
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible: "У меня есть аккаунт"
+    timeout: 90000
+- tapOn: "У меня есть аккаунт"
+- tapOn: "Почта"
+- inputText: "alice@example.com"
+- tapOn: "Пароль"
+- inputText: "sandbox-test-pass-2026"
+- hideKeyboard
+- tapOn: "Войти"
+- extendedWaitUntil:
+    visible: "Торговля"
+    timeout: 60000
+- tapOn:
+    text: "Активы"
+    index: 0
+- extendedWaitUntil:
+    visible: "Активы VeltriX"
+    timeout: 30000
+- scrollUntilVisible:
+    element: "Открыть тестовый спотовый счёт"
+    direction: DOWN
+    centerElement: true
+    timeout: 30000
+- assertNotVisible: "Пополнить"
+- tapOn: "Открыть тестовый спотовый счёт"
+- extendedWaitUntil:
+    visible: "Спот VeltriX"
+    timeout: 30000
+- scrollUntilVisible:
+    element: "Тестовые балансы"
+    direction: DOWN
+    centerElement: true
+    timeout: 60000
+- takeScreenshot: assets-to-sandbox-spot
