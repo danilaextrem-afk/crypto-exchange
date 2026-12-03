@@ -268,7 +268,7 @@ try {
   const originalCount = await results.innerText();
   await e.page.getByRole('button', { name: 'Категория: Избранное' }).click();
   await search.fill('NO-SUCH-PAIR');
-  await e.page.getByRole('button', { name: 'Все монеты', exact: true }).click();
+  await e.page.getByRole('button', { name: 'Показать все монеты', exact: true }).click();
   await e.page.screenshot({ path: join(dirname(screenshot), 'VeltriX-Watchlist-Return.png') });
   assert.equal(await search.inputValue(), '', 'All coins retained the watchlist query');
   await e.page.getByText(originalCount, { exact: true }).waitFor();

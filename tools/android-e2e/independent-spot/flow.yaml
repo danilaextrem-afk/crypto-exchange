@@ -215,10 +215,10 @@ appId: com.veltrix.app
 - hideKeyboard
 - assertVisible: "Очистить поиск"
 - scrollUntilVisible:
-    element: "Все монеты"
+    element: "Показать все монеты"
     centerElement: true
     timeout: 30000
-- tapOn: "Все монеты"
+- tapOn: "Показать все монеты"
 - scrollUntilVisible:
     element: "Поиск монет"
     direction: UP
