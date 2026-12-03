@@ -72,7 +72,7 @@ export function SpotLimitForm({ market, owner, onCommitted }: {
     <Text style={styles.label}>{market.base}/{market.quote} · До исполнения или отмены</Text>
     <View style={styles.sides}>{(['BUY', 'SELL'] as const).map((value) => {
       const label = value === 'BUY' ? 'Покупка' : 'Продажа';
-      return <Button key={value} disabled={locked} label={label} accessibilityLabel={side === value ? label + ', выбрано' : label}
+      return <Button key={value} testID={'sandbox-limit-side-' + value} disabled={locked} label={label} accessibilityLabel={side === value ? label + ', выбрано' : label}
         variant={side === value ? 'primary' : 'secondary'} onPress={() => { setSide(value); setMessage(''); }} />;
     })}</View>
     <Text style={styles.label}>Лимитная цена, {market.quote}</Text>

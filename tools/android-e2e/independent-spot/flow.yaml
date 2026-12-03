@@ -105,11 +105,17 @@ appId: com.veltrix.app
     timeout: 60000
 - takeScreenshot: bob-limit-history
 - scrollUntilVisible:
-    element: "Продажа"
+    element:
+      id: "sandbox-limit-side-SELL"
     direction: UP
     centerElement: true
     timeout: 60000
-- tapOn: "Продажа"
+- tapOn:
+    id: "sandbox-limit-side-SELL"
+- scrollUntilVisible:
+    element: "Лимитная цена"
+    centerElement: true
+    timeout: 30000
 - tapOn: "Лимитная цена"
 - eraseText: 32
 - inputText: "51000.03"
