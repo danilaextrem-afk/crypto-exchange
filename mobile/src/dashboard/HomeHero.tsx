@@ -1,7 +1,7 @@
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useRef } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { api } from '../api/runtime';
 import { useAuth, useSettings } from '../auth/AuthProvider';
@@ -53,6 +53,16 @@ export function HomeHero({
   const p = portfolio.data;
   const pnl = p?.totals.totalPnl ?? null;
   const direction = signOf(pnl);
+  const retryPending = useRef(false);
+  const balanceLoading = portfolio.loading || portfolio.refreshing;
+  const balanceFailed = p === null && portfolio.error !== null && !balanceLoading;
+  const primary = actions.find((action) => action.key === 'trade' && action.onPress !== undefined);
+  const secondary = actions.filter((action) => action.key !== 'trade' && action.onPress !== undefined);
+  const retryBalance = () => {
+    if (retryPending.current || balanceLoading) return;
+    retryPending.current = true;
+    void reload().finally(() => { retryPending.current = false; });
+  };
   const name = state.status === 'signedIn' ? state.user.displayName : '';
   const initial = (name[0] ?? 'V').toUpperCase();
 
@@ -70,22 +80,44 @@ export function HomeHero({
 
       <View style={styles.account}>
         <View style={styles.body}>
-          <View style={styles.balanceCol}>
-            {/* «Демо-счёт» is the name of the account everywhere in VeltriX (also on the site). */}
-            <Pressable accessibilityRole="button" accessibilityLabel="Открыть портфель" onPress={onOpenPortfolio} style={({ pressed }) => [styles.balanceBlock, pressed && styles.pressed]}>
-              <Text style={[typography.bodyStrong, styles.ink]}>Демо-счёт{p !== null ? ` (${p.quoteAsset})` : ''}</Text>
-              {p === null ? (
-                <Text style={[typography.body, styles.inkMuted]}>{portfolio.error !== null ? 'Не загрузился — нажмите' : 'Загружаем…'}</Text>
-              ) : (
-                <BalanceAmount hidden={hidden} value={p.totals.equity === null ? '—' : formatDecimal(p.totals.equity, 2, 2)} />
-              )}
-              {p !== null && pnl !== null ? (
-                <View style={styles.changePill} accessibilityLabel={hidden ? 'Доходность скрыта' : `С начала: ${formatSignedPercent(p.totals.totalPnlPercent)}`}>
-                  <Text style={[typography.caption, numeric, styles.changeText, { color: hidden ? colors.textSecondary : direction > 0 ? colors.positive : direction < 0 ? colors.negative : colors.textSecondary }]}>{hidden ? '••••' : formatSignedPercent(p.totals.totalPnlPercent)}</Text>
-                </View>
-              ) : null}
+          <View style={styles.accountHeader}>
+            <Text accessibilityRole="header" style={[typography.bodyStrong, styles.ink, styles.accountTitle]}>
+              Демо-счёт{p !== null ? ` (${p.quoteAsset})` : ''}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Открыть портфель"
+              onPress={onOpenPortfolio}
+              style={({ pressed }) => [styles.portfolioLink, pressed && styles.pressed]}
+            >
+              <Text style={[typography.bodyStrong, styles.portfolioText]}>Портфель</Text>
+              <MaterialIcons name="chevron-right" size={20} color={colors.textPrimary} />
             </Pressable>
           </View>
+          {p === null ? (
+            <View style={styles.balanceStatus}>
+              <Text accessibilityLiveRegion="polite" style={[typography.body, styles.inkMuted]}>
+                {balanceFailed ? 'Не удалось загрузить баланс' : 'Загружаем баланс…'}
+              </Text>
+              {balanceFailed ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={retryBalance}
+                  style={({ pressed }) => [styles.retry, pressed && styles.pressed]}
+                >
+                  <MaterialIcons name="refresh" size={19} color={colors.accent} />
+                  <Text style={[typography.bodyStrong, styles.retryText]}>Повторить загрузку</Text>
+                </Pressable>
+              ) : <ActivityIndicator color={colors.accent} />}
+            </View>
+          ) : (
+            <BalanceAmount hidden={hidden} value={p.totals.equity === null ? '—' : formatDecimal(p.totals.equity, 2, 2)} />
+          )}
+          {p !== null && pnl !== null ? (
+            <View style={styles.changePill} accessibilityLabel={hidden ? 'Доходность скрыта' : `С начала: ${formatSignedPercent(p.totals.totalPnlPercent)}`}>
+              <Text style={[typography.caption, numeric, styles.changeText, { color: hidden ? colors.textSecondary : direction > 0 ? colors.positive : direction < 0 ? colors.negative : colors.textSecondary }]}>{hidden ? '••••' : formatSignedPercent(p.totals.totalPnlPercent)}</Text>
+            </View>
+          ) : null}
 
           {p !== null && pnl !== null && !hidden ? (
             <Text style={[typography.caption, numeric, styles.inkMuted]}>
@@ -96,21 +128,32 @@ export function HomeHero({
         {p !== null ? <ValueHistoryCard hidden={hidden} quoteAsset={p.quoteAsset} compact /> : null}
       </View>
       <View style={styles.actions}>
-        {actions.filter((action) => action.onPress !== undefined).map((action) => (
-          <Pressable
-            key={action.key}
-            accessibilityRole="button"
-            accessibilityLabel={action.label}
-            onPressIn={() => tapHaptic('light')}
-            onPress={action.onPress}
-            style={({ pressed }) => [styles.action, action.key === 'trade' && styles.actionTrade, pressed && styles.pressed]}
-          >
-            <MaterialIcons name={action.icon} size={21} color={action.key === 'trade' ? colors.textOnAccent : colors.textPrimary} />
-            <Text style={[typography.caption, styles.actionText, action.key === 'trade' && styles.actionTradeText]}>{action.label}</Text>
-          </Pressable>
+        {primary ? <ActionButton action={primary} primary /> : null}
+        {secondary.filter((_, index) => index % 2 === 0).map((action, row) => (
+          <View key={action.key} style={styles.actionRow}>
+            <ActionButton action={action} />
+            {secondary[row * 2 + 1] ? <ActionButton action={secondary[row * 2 + 1]} /> : null}
+          </View>
         ))}
       </View>
     </View>
+  );
+}
+
+function ActionButton({ action, primary = false }: { action: HeroAction; primary?: boolean }) {
+  const ink = primary ? colors.textOnAccent : colors.textPrimary;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={action.label}
+      onPressIn={() => tapHaptic('light')}
+      onPress={action.onPress}
+      style={({ pressed }) => [styles.action, primary && styles.actionTrade, pressed && styles.pressed]}
+    >
+      <MaterialIcons name={action.icon} size={21} color={ink} />
+      <Text style={[typography.bodyStrong, styles.actionText, { color: ink }]}>{action.label}</Text>
+      {primary ? <MaterialIcons name="arrow-forward" size={20} color={ink} /> : null}
+    </Pressable>
   );
 }
 
@@ -144,17 +187,22 @@ const styles = StyleSheet.create({
   avatarText: { color: colors.textPrimary, fontSize: 22, fontWeight: '800' },
   account: { padding: spacing.lg, gap: spacing.lg, borderRadius: radius.xxl, backgroundColor: colors.surfaceSunken, borderWidth: 1, borderColor: colors.hairlineStrong, boxShadow: elevation.panel },
   body: { gap: spacing.sm },
-  balanceCol: { alignSelf: 'stretch' },
-  balanceBlock: { gap: spacing.xs },
+  accountHeader: { minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
+  accountTitle: { minWidth: 0, flex: 1 },
+  portfolioLink: { minHeight: 48, maxWidth: '55%', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: spacing.xxs, paddingHorizontal: spacing.sm, borderRadius: radius.md, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.hairlineStrong },
+  portfolioText: { flexShrink: 1, color: colors.textPrimary },
+  balanceStatus: { alignItems: 'flex-start', gap: spacing.sm },
+  retry: { minHeight: 48, maxWidth: '100%', flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingHorizontal: spacing.md, borderRadius: radius.md, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.accentBorder },
+  retryText: { flexShrink: 1, color: colors.accent },
   ink: { color: colors.textPrimary },
   inkMuted: { color: colors.textSecondary },
   changePill: { alignSelf: 'flex-start', backgroundColor: colors.surfaceHigh, borderRadius: radius.pill, paddingHorizontal: spacing.md, paddingVertical: 5, marginTop: spacing.xs },
   changeText: { fontWeight: '700' },
-  actions: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
-  action: { flexGrow: 1, flexBasis: '28%', minWidth: 88, minHeight: 58, alignItems: 'center', justifyContent: 'center', padding: spacing.xs, gap: 4, borderRadius: radius.md, borderWidth: 1, borderColor: colors.hairline },
-  actionTrade: { backgroundColor: colors.accent, borderColor: colors.accent },
-  actionText: { color: colors.textPrimary, fontWeight: '700', textAlign: 'center' },
-  actionTradeText: { color: colors.textOnAccent },
+  actions: { gap: spacing.sm },
+  actionRow: { flexDirection: 'row', gap: spacing.sm },
+  action: { flex: 1, minWidth: 0, minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingHorizontal: spacing.md, paddingVertical: spacing.xs, borderRadius: radius.md, borderWidth: 1, borderColor: colors.hairlineStrong, backgroundColor: colors.surface },
+  actionTrade: { flex: 0, minHeight: 54, backgroundColor: colors.accent, borderColor: colors.accent },
+  actionText: { flex: 1, minWidth: 0 },
   circle: { alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: colors.hairlineStrong, backgroundColor: colors.surface },
   circlePressed: { backgroundColor: colors.surfaceHigh, transform: [{ scale: 0.95 }] },
   badge: { position: 'absolute', top: -3, right: -3, minWidth: 18, height: 18, borderRadius: 9, paddingHorizontal: 4, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' },

@@ -174,7 +174,7 @@ interface BarProps {
 
 function BarButton({ label, hint, onPress, active = false, disabled = false }: { label: string; hint: string; onPress: () => void; active?: boolean; disabled?: boolean }) {
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={hint} accessibilityState={{ selected: active, disabled }} disabled={disabled} onPress={onPress} style={({ pressed }) => [styles.btn, active && styles.btnActive, disabled && styles.btnDisabled, pressed && styles.btnPressed]}>
+    <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityHint={hint} accessibilityState={{ selected: active, disabled }} disabled={disabled} onPress={onPress} style={({ pressed }) => [styles.btn, active && styles.btnActive, disabled && styles.btnDisabled, pressed && styles.btnPressed]}>
       <Text style={[typography.bodyStrong, { color: active ? colors.textOnAccent : colors.textPrimary }]}>{label}</Text>
     </Pressable>
   );
@@ -189,21 +189,18 @@ export function DrawingToolbar({ mode, onMode, selected, count, note, onDelete, 
       <BarButton label="Уровень" hint="Добавить горизонтальный уровень: коснитесь графика" active={mode === 'level'} onPress={() => onMode(mode === 'level' ? 'select' : 'level')} />
       <BarButton label="Выбор" hint="Выбрать и двигать рисунки" active={mode === 'select'} onPress={() => onMode('select')} />
       <BarButton label="Удалить" hint="Удалить выбранный рисунок" disabled={selected === null} onPress={onDelete} />
-      <BarButton
-        label={confirmClear ? 'Точно очистить?' : 'Очистить всё'}
-        hint="Удалить все рисунки этой пары"
-        disabled={count === 0}
-        active={confirmClear}
-        onPress={() => {
-          if (confirmClear) {
+      {!confirmClear ? (
+        <BarButton label="Очистить всё" hint="Открыть подтверждение удаления всех рисунков этой пары" disabled={count === 0} onPress={() => setConfirmClear(true)} />
+      ) : (
+        <View style={styles.confirmClear}>
+          <Text style={styles.note} accessibilityLiveRegion="polite">Удалить все рисунки этой пары?</Text>
+          <BarButton label="Подтвердить очистку" hint="Рисунки будут удалены без возможности восстановления" disabled={count === 0} onPress={() => {
             setConfirmClear(false);
-            onClear();
-          } else {
-            setConfirmClear(true);
-            setTimeout(() => setConfirmClear(false), 3000);
-          }
-        }}
-      />
+            if (count > 0) onClear();
+          }} />
+          <BarButton label="Отмена" hint="Оставить все рисунки" onPress={() => setConfirmClear(false)} />
+        </View>
+      )}
       <BarButton label="Готово" hint="Выйти из режима рисования" onPress={() => onMode('off')} />
       {selected !== null ? (
         <View style={styles.swatches} accessibilityLabel="Цвет рисунка">
@@ -226,6 +223,7 @@ const styles = StyleSheet.create({
   levelTag: { paddingHorizontal: spacing.xs, paddingVertical: 1, borderRadius: 4 },
   levelText: { fontSize: 11, lineHeight: 14, fontWeight: '700', color: colors.textOnAccent },
   bar: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.xs },
+  confirmClear: { flexBasis: '100%', flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs },
   btn: { minHeight: 44, minWidth: 44, paddingHorizontal: spacing.md, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, alignItems: 'center', justifyContent: 'center' },
   btnActive: { backgroundColor: colors.accent, borderColor: colors.accent },
   btnDisabled: { opacity: 0.4 },

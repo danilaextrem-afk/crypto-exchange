@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
 
 import { ApiError, describeError } from '../api/client';
@@ -12,6 +12,7 @@ import { OrderSummary } from './TradeScreen';
 import { readable } from '../ui/layout';
 
 type Tab = 'orders' | 'ledger';
+type LoadMode = 'initial' | 'refresh' | 'more';
 
 const KIND_LABEL: Record<DemoLedgerEntry['kind'], string> = {
   INITIAL_DEPOSIT: 'Начальный баланс',
@@ -28,19 +29,24 @@ function usePaged<T>(load: (before: string | null) => Promise<Page<T>>) {
   const [items, setItems] = useState<T[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [state, setState] = useState<'loading' | 'ready' | 'error' | 'more' | 'refreshing'>('loading');
-  const [error, setError] = useState<ApiError | null>(null);
+  const [failure, setFailure] = useState<{ mode: LoadMode; error: ApiError | null } | null>(null);
+  const busy = useRef(false);
   const fetchPage = useCallback(
-    async (mode: 'initial' | 'refresh' | 'more', before: string | null) => {
+    async (mode: LoadMode, before: string | null) => {
+      if (busy.current) return;
+      busy.current = true;
+      setFailure(null);
       setState(mode === 'initial' ? 'loading' : mode === 'refresh' ? 'refreshing' : 'more');
       try {
         const page = await load(before);
         setItems((current) => (mode === 'more' ? [...current, ...page.items] : page.items));
         setCursor(page.nextCursor);
-        setError(null);
         setState('ready');
       } catch (e) {
-        setError(e instanceof ApiError ? e : null);
+        setFailure({ mode, error: e instanceof ApiError ? e : null });
         setState('error');
+      } finally {
+        busy.current = false;
       }
     },
     [load],
@@ -48,7 +54,7 @@ function usePaged<T>(load: (before: string | null) => Promise<Page<T>>) {
   useEffect(() => {
     void fetchPage('initial', null);
   }, [fetchPage]);
-  return { items, cursor, state, error, refresh: () => fetchPage('refresh', null), more: () => (cursor === null ? undefined : fetchPage('more', cursor)) };
+  return { items, cursor, state, failure, refresh: () => fetchPage('refresh', null), more: () => (cursor === null ? undefined : fetchPage('more', cursor)) };
 }
 
 function OrderItem({ order }: { order: DemoOrder }) {
@@ -108,10 +114,16 @@ export function HistoryScreen() {
   const ledger = usePaged(useCallback((before: string | null) => api.ledger({ limit: 50, before }), []));
   const current = tab === 'orders' ? orders : ledger;
 
+  const failedMore = current.failure?.mode === 'more';
+  const failedRefresh = current.failure?.mode === 'refresh';
+  const failureMessage = describeError(current.failure?.error ?? null);
   const footer =
     current.cursor !== null ? (
       <View style={styles.more}>
-        <Button label="Показать ещё" variant="secondary" loading={current.state === 'more'} onPress={() => void current.more()} />
+        {failedMore ? <Text style={[typography.caption, styles.muted]} accessibilityLiveRegion="polite">
+          Не удалось загрузить продолжение. {failureMessage}
+        </Text> : null}
+        <Button label={failedMore ? 'Повторить загрузку продолжения' : 'Показать ещё'} variant="secondary" loading={current.state === 'more'} disabled={current.state === 'refreshing'} onPress={() => void current.more()} />
       </View>
     ) : current.items.length > 0 ? (
       <Text style={[typography.caption, styles.end]}>Это вся история · DEMO</Text>
@@ -126,13 +138,21 @@ export function HistoryScreen() {
       {current.state === 'loading' ? (
         <LoadingState message="Загружаем историю…" />
       ) : current.state === 'error' && current.items.length === 0 ? (
-        <ErrorState message={describeError(current.error)} onRetry={() => void current.refresh()} />
+        <ErrorState message={failureMessage} onRetry={() => void current.refresh()} />
       ) : (
         <FlatList
           data={current.items as (DemoOrder | DemoLedgerEntry)[]}
           keyExtractor={(item) => ('orderId' in item && tab === 'orders' ? (item as DemoOrder).orderId : (item as DemoLedgerEntry).entryId)}
           contentContainerStyle={[styles.list, readable]}
           refreshControl={<RefreshControl tintColor={colors.accent} refreshing={current.state === 'refreshing'} onRefresh={() => void current.refresh()} />}
+          ListHeaderComponent={failedRefresh ? (
+            <Card style={styles.more}>
+              <Text style={[typography.caption, styles.muted]} accessibilityLiveRegion="polite">
+                Не удалось обновить историю. Показаны ранее загруженные данные. {failureMessage}
+              </Text>
+              <Button label="Повторить обновление истории" variant="secondary" onPress={() => void current.refresh()} />
+            </Card>
+          ) : null}
           ListEmptyComponent={<EmptyState title={tab === 'orders' ? 'Заявок пока нет' : 'Движений пока нет'} message="Совершите первую демо-сделку во вкладке «Торговля»." />}
           ListFooterComponent={footer}
           renderItem={({ item }) => <Card style={styles.card}>{tab === 'orders' ? <OrderItem order={item as DemoOrder} /> : <LedgerItem entry={item as DemoLedgerEntry} />}</Card>}
@@ -154,6 +174,6 @@ const styles = StyleSheet.create({
   faint: { color: colors.textTertiary },
   ledgerRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingVertical: spacing.xs },
   right: { alignItems: 'flex-end', gap: 2 },
-  more: { marginTop: spacing.md },
+  more: { marginTop: spacing.md, gap: spacing.sm },
   end: { color: colors.textTertiary, textAlign: 'center', marginTop: spacing.md },
 });

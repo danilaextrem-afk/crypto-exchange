@@ -1,7 +1,7 @@
 name: Native independent Spot account QA
 on:
   pull_request:
-    branches: [dev2/dot-frontend/spot-account-design, dev2/dot-frontend/native-spot-account-e2e, dev2/dot-frontend/sandbox-limit-form, dev2/dot-frontend/sandbox-cancel-order, dev2/dot-frontend/spot-sandbox-arm64, dev2/dot-frontend/services-search-controls]
+    branches: [dev2/dot-frontend/spot-account-design, dev2/dot-frontend/native-spot-account-e2e, dev2/dot-frontend/sandbox-limit-form, dev2/dot-frontend/sandbox-cancel-order, dev2/dot-frontend/spot-sandbox-arm64, dev2/dot-frontend/services-search-controls, dev2/dot-frontend/watchlist-return-all]
     paths: ['tools/android-e2e/independent-spot/**', '.github/workflows/native-spot-account.yml']
 permissions:
   contents: read
@@ -37,6 +37,12 @@ jobs:
       - name: Install
         run: |
           npm ci --prefix mobile
+      - name: Check integrated Expo types and Settings regression
+        if: matrix.abi == 'x86_64'
+        working-directory: mobile
+        run: |
+          npx tsc --noEmit
+          node --experimental-strip-types --no-warnings --import ../tools/mobile-tests/register.mjs --import ../tools/mobile-tests/jest-globals.mjs --test src/account/__tests__/settingsWriteGate.test.ts
       - name: Native project for the test server
         working-directory: mobile
         env:
@@ -174,6 +180,8 @@ jobs:
             adb install VeltriX-e2e.apk
             adb reverse tcp:8080 tcp:8080
             mkdir -p evidence
+            maestro test tools/android-e2e/independent-spot/assets-entry.yaml --format junit --output evidence/assets.xml --test-output-dir "$GITHUB_WORKSPACE/evidence" --debug-output "$GITHUB_WORKSPACE/evidence"
+            maestro test tools/android-e2e/tab-keyboard/flow.yaml --format junit --output evidence/tabs.xml --test-output-dir "$GITHUB_WORKSPACE/evidence" --debug-output "$GITHUB_WORKSPACE/evidence"
             maestro test tools/android-e2e/independent-spot/flow.yaml --format junit --output evidence/report.xml --test-output-dir "$GITHUB_WORKSPACE/evidence" --debug-output "$GITHUB_WORKSPACE/evidence"
       - uses: actions/upload-artifact@v4
         if: always()
