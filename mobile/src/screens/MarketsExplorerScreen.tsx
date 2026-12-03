@@ -144,7 +144,7 @@ export default function MarketsExplorerScreen({ embedded, onCoinPress, onOpenTra
   if (favoritesOnly && favorites.storageError === 'load' && favorites.favoriteIds.length === 0) {
     emptyNode = <EmptyState title="Избранное недоступно" message="Не удалось загрузить список аккаунта. Приложение повторит попытку при возвращении." />;
   } else if (favoritesOnly && favoriteCoins.status === 'empty') {
-    emptyNode = <EmptyState title="В избранном пока пусто" message="Отметьте монету звездой в общем списке." actionLabel="Все монеты" onAction={() => setCategoryKey(ALL_KEY)} />;
+    emptyNode = <EmptyState title="В избранном пока пусто" message="Отметьте монету звездой в общем списке." actionLabel="Показать все монеты" onAction={() => { resetAll(); setCategoryKey(ALL_KEY); }} />;
   } else if (source.status === 'loading') {
     emptyNode = <LoadingState message={favoritesOnly ? 'Загружаем избранное…' : selectedCategory === null ? 'Загружаем рынок…' : 'Загружаем категорию…'} />;
   } else if (source.status === 'error') {

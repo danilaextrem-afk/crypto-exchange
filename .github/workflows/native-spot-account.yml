@@ -1,7 +1,7 @@
 name: Native independent Spot account QA
 on:
   pull_request:
-    branches: [dev2/dot-frontend/spot-account-design, dev2/dot-frontend/native-spot-account-e2e, dev2/dot-frontend/sandbox-limit-form, dev2/dot-frontend/sandbox-cancel-order, dev2/dot-frontend/spot-sandbox-arm64]
+    branches: [dev2/dot-frontend/spot-account-design, dev2/dot-frontend/native-spot-account-e2e, dev2/dot-frontend/sandbox-limit-form, dev2/dot-frontend/sandbox-cancel-order, dev2/dot-frontend/spot-sandbox-arm64, dev2/dot-frontend/services-search-controls]
     paths: ['tools/android-e2e/independent-spot/**', '.github/workflows/native-spot-account.yml']
 permissions:
   contents: read

@@ -260,6 +260,19 @@ try {
   const e = await signIn(emptyEmail);
   await e.page.getByText('У вас пока нет спотовых заявок.', { exact: true }).waitFor();
   for (const id of [...own, other]) assert.equal(await order(e.page, id).count(), 0);
+  // Returning from the empty watchlist should restore the unfiltered reference market.
+  await e.page.getByRole('tab', { name: /Рынки/ }).click();
+  const search = e.page.getByLabel('Поиск монет', { exact: true });
+  const results = e.page.getByText(/^Найдено: [1-9][0-9]* из [1-9][0-9]* загруженных$/);
+  await results.waitFor();
+  const originalCount = await results.innerText();
+  await e.page.getByRole('button', { name: 'Категория: Избранное' }).click();
+  await search.fill('NO-SUCH-PAIR');
+  await e.page.getByRole('button', { name: 'Показать все монеты', exact: true }).click();
+  await e.page.screenshot({ path: join(dirname(screenshot), 'VeltriX-Watchlist-Return.png') });
+  assert.equal(await search.inputValue(), '', 'All coins retained the watchlist query');
+  await e.page.getByText(originalCount, { exact: true }).waitFor();
+  console.log('PASS: empty watchlist action cleared the stale query and restored the original catalog count.');
   assert.deepEqual(errors, []);
   console.log('PASS: independent Spot authenticated balances, exact fields, real cursor pagination, empty history, three-account isolation and keyboard/touch order disclosure.');
 } finally {
