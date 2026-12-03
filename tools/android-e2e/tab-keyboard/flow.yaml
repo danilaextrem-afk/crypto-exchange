@@ -1,0 +1,17 @@
+# Android only. Begin on a signed-in tab screen with the system keyboard dismissed.
+# Targets the standard/x86_64 QA app package; no network or order actions are part of this flow.
+appId: com.veltrix.app
+---
+- tapOn:
+    id: bottom-tab-services
+- assertVisible:
+    id: bottom-tab-markets
+- tapOn: "Глобальный поиск"
+- inputText: "convert"
+- assertVisible: "Конвертер"
+- assertNotVisible:
+    id: bottom-tab-markets
+- hideKeyboard
+- assertVisible:
+    id: bottom-tab-markets
+- assertVisible: "Конвертер"

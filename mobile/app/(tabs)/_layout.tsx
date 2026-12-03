@@ -37,6 +37,8 @@ export default function TabsLayout() {
       tabBar={desktop ? () => null : undefined}
       screenOptions={{
         headerShown: false,
+        // Android uses a resized viewport for text input; return this space to the form.
+        tabBarHideOnKeyboard: Platform.OS === 'android',
         tabBarPosition: desktop ? 'left' : 'bottom',
         tabBarActiveTintColor: colors.accent,
         tabBarInactiveTintColor: colors.textTertiary,
@@ -48,12 +50,12 @@ export default function TabsLayout() {
       }}
     >
       <Tabs.Screen name="index" options={{ title: 'Главная', tabBarIcon: icon('space-dashboard') }} />
-      <Tabs.Screen name="markets" options={{ title: 'Рынки', tabBarIcon: icon('show-chart') }} />
+      <Tabs.Screen name="markets" options={{ title: 'Рынки', tabBarButtonTestID: 'bottom-tab-markets', tabBarIcon: icon('show-chart') }} />
       <Tabs.Screen name="trade" options={{ title: 'Торговля', tabBarIcon: icon('candlestick-chart') }} />
       <Tabs.Screen name="assets" options={{ title: 'Активы', tabBarIcon: icon('account-balance-wallet') }} />
       <Tabs.Screen name="portfolio" options={{ href: null }} />
       <Tabs.Screen name="profile" options={{ href: null }} />
-      <Tabs.Screen name="services" options={{ title: 'Сервисы', tabBarIcon: icon('apps'), tabBarBadge: unreadCount > 0 ? unreadCount : undefined }} />
+      <Tabs.Screen name="services" options={{ title: 'Сервисы', tabBarButtonTestID: 'bottom-tab-services', tabBarIcon: icon('apps'), tabBarBadge: unreadCount > 0 ? unreadCount : undefined }} />
     </Tabs>
   );
 }
