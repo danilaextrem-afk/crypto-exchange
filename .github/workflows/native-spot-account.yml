@@ -42,7 +42,7 @@ jobs:
         working-directory: mobile
         run: |
           npx tsc --noEmit
-          node --experimental-strip-types --test src/account/__tests__/settingsWriteGate.test.ts
+          node --experimental-strip-types --no-warnings --import ../tools/mobile-tests/register.mjs --import ../tools/mobile-tests/jest-globals.mjs --test src/account/__tests__/settingsWriteGate.test.ts
       - name: Native project for the test server
         working-directory: mobile
         env:
