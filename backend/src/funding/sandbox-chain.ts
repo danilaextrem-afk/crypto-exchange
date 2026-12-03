@@ -3,6 +3,7 @@
  * network: blocks are «mined» by calling mine(), transfers are created by tests. Deterministic.
  */
 import type { Decimal } from '../common/decimal.ts';
+import { BroadcastRejectedError } from './chain-adapter.ts';
 import type { BroadcastResult, ChainAdapter, ChainTransfer } from './chain-adapter.ts';
 
 interface Stored {
@@ -55,7 +56,7 @@ export class SandboxChain implements ChainAdapter {
     if (known !== undefined) return { txId: known };
     if (this.failNextBroadcast) {
       this.failNextBroadcast = false;
-      throw new Error('sandbox node refused the transaction');
+      throw new BroadcastRejectedError('sandbox node refused the transaction');
     }
     const txId = this.incoming(asset, toAddress, amount);
     this.payouts.set(operationId, txId);

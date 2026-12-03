@@ -11,10 +11,11 @@
  *  - a transfer dropped by a reorganization before finality is never credited; after a credit it is
  *    flagged for manual review, not silently reversed;
  *  - a withdrawal holds the funds first, pays once (idempotent by operation id), and releases the
- *    hold if the broadcast fails or the request is rejected;
+ *    hold only on definite broadcast rejection; uncertainty remains held for review;
  *  - amounts are exact decimals; limits are checked before anything is held.
  */
 import { Decimal } from '../common/decimal.ts';
+import { BroadcastRejectedError } from './chain-adapter.ts';
 import type { ChainAdapter, ChainTransfer } from './chain-adapter.ts';
 
 /** What the internal ledger would be asked to do. Never executed in this phase. */
@@ -73,7 +74,7 @@ export function advanceDeposit(op: DepositOperation, transfer: ChainTransfer | n
   return { operation: { ...op, status: 'CREDITED', confirmations: transfer.confirmations }, effects: [{ kind: 'CREDIT', asset: op.asset, amount: op.amount }], note: null };
 }
 
-export type WithdrawalStatus = 'REQUESTED' | 'HELD' | 'BROADCAST' | 'COMPLETED' | 'REJECTED' | 'FAILED';
+export type WithdrawalStatus = 'REQUESTED' | 'HELD' | 'BROADCAST' | 'BROADCAST_UNKNOWN' | 'COMPLETED' | 'REJECTED' | 'FAILED';
 
 export interface WithdrawalOperation {
   readonly operationId: string;
@@ -118,15 +119,25 @@ export function requestWithdrawal(request: WithdrawalRequest, rules: WithdrawalR
   return { operation: { ...base, status: 'HELD' }, effects: [{ kind: 'HOLD', asset: request.asset, amount: request.amount }], note: null };
 }
 
-/** Sends a held withdrawal. A failure releases the hold; a repeat never pays twice. */
+/**
+ * Sends a held withdrawal. Persist the returned operation before retrying or observing it.
+ * A missing acknowledgement is not proof of failure; never retry or release it automatically.
+ */
 export function broadcastWithdrawal(op: WithdrawalOperation, chain: Pick<ChainAdapter, 'broadcast'>): Step<WithdrawalOperation> {
+  const unknownNote = 'broadcast outcome unknown: manual review; funds remain held';
+  if (op.status === 'BROADCAST_UNKNOWN') return { operation: op, effects: [], note: unknownNote };
   if (op.status !== 'HELD') return { operation: op, effects: [], note: op.status === 'BROADCAST' || op.status === 'COMPLETED' ? 'already sent' : 'not held' };
   try {
     const { txId } = chain.broadcast(op.operationId, op.asset, op.address, op.amount.sub(op.fee));
-    return { operation: { ...op, status: 'BROADCAST', txId }, effects: [], note: null };
+    if (typeof txId === 'string' && txId.trim() !== '') {
+      return { operation: { ...op, status: 'BROADCAST', txId }, effects: [], note: null };
+    }
   } catch (error) {
-    return { operation: { ...op, status: 'FAILED' }, effects: [{ kind: 'RELEASE', asset: op.asset, amount: op.amount }], note: `broadcast failed: ${error instanceof Error ? error.message : 'unknown'}; the hold is released` };
+    if (error instanceof BroadcastRejectedError) {
+      return { operation: { ...op, status: 'FAILED' }, effects: [{ kind: 'RELEASE', asset: op.asset, amount: op.amount }], note: 'broadcast definitely rejected; the hold is released' };
+    }
   }
+  return { operation: { ...op, status: 'BROADCAST_UNKNOWN' }, effects: [], note: unknownNote };
 }
 
 /** The chain was looked at again for a sent withdrawal. */
