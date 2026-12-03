@@ -104,6 +104,37 @@ export interface WithdrawalRequest {
   readonly freeBalance: Decimal;
 }
 
+export interface SandboxWithdrawalApproval {
+  readonly wallet: string;
+  readonly operationId: string;
+  readonly asset: string;
+  readonly address: string;
+  readonly gross: string;
+  readonly decision: string;
+  readonly expiresAtMs: number;
+}
+
+/**
+ * Offline eligibility check only. The caller supplies the acting wallet, clock and unused
+ * approval from trusted local state separately from the requested operation. A true result
+ * must be rechecked inside the transaction that consumes the approval and reserves funds.
+ * Expiry is exclusive. A missing record, invalid clock or mismatched binding denies admission.
+ */
+export function admitsSandboxWithdrawal(
+  approval: SandboxWithdrawalApproval | null | undefined,
+  wallet: string,
+  intent: Pick<WithdrawalRequest, 'operationId' | 'asset' | 'amount' | 'address'>,
+  nowMs: number,
+): boolean {
+  return approval != null && approval.decision === 'ALLOW' &&
+    Number.isSafeInteger(nowMs) && nowMs >= 0 &&
+    Number.isSafeInteger(approval.expiresAtMs) && nowMs < approval.expiresAtMs &&
+    typeof wallet === 'string' && wallet.trim().length > 0 && approval.wallet === wallet &&
+    !!intent.operationId && approval.operationId === intent.operationId &&
+    !!intent.asset && approval.asset === intent.asset && !!intent.address && approval.address === intent.address &&
+    intent.amount instanceof Decimal && intent.amount.isPositive() && approval.gross === intent.amount.toString();
+}
+
 /** Validation and the hold, in one step: either the funds are held or nothing happened. */
 export function requestWithdrawal(request: WithdrawalRequest, rules: WithdrawalRules, chain: Pick<ChainAdapter, 'isValidAddress'>): Step<WithdrawalOperation> {
   const base = { operationId: request.operationId, asset: request.asset, address: request.address, amount: request.amount, fee: rules.fee, txId: null };
