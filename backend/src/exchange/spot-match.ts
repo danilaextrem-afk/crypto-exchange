@@ -64,23 +64,31 @@ export function planSpotMatch(incoming: IncomingSpotOrder, book: readonly Restin
     return { order, price: positive(order.price), quantity: positive(order.remaining) };
   });
   // A crossed input book is inconsistent; do not create a settlement plan from it.
-  let bestBid: Decimal | undefined;
-  let bestAsk: Decimal | undefined;
-  for (const item of validated) {
-    if (item.order.side === 'BUY' && (bestBid === undefined || item.price.gt(bestBid))) bestBid = item.price;
-    if (item.order.side === 'SELL' && (bestAsk === undefined || item.price.lt(bestAsk))) bestAsk = item.price;
+  type Maker = (typeof validated)[number];
+  function priority(a: Maker, b: Maker): number {
+    const priceOrder = a.order.side === 'SELL' ? a.price.cmp(b.price) : b.price.cmp(a.price);
+    return priceOrder || (a.order.sequence < b.order.sequence ? -1 : a.order.sequence > b.order.sequence ? 1 : 0);
   }
-  if (bestBid !== undefined && bestAsk !== undefined && bestBid.gte(bestAsk)) throw new RangeError('Crossed resting book');
+  let bestBid: Maker | undefined;
+  let bestAsk: Maker | undefined;
+  for (const item of validated) {
+    if (item.order.side === 'BUY') {
+      if (!bestBid || priority(item, bestBid) < 0) bestBid = item;
+    } else if (!bestAsk || priority(item, bestAsk) < 0) bestAsk = item;
+  }
+  if (bestBid && bestAsk && bestBid.price.gte(bestAsk.price)) throw new RangeError('Crossed resting book');
 
-  const eligible = validated.filter(({ order, price }) =>
-    order.side !== incoming.side && (incoming.side === 'BUY' ? price.lte(limit) : price.gte(limit)));
-  eligible.sort((a, b) => {
-    const priceOrder = incoming.side === 'BUY' ? a.price.cmp(b.price) : b.price.cmp(a.price);
-    return priceOrder !== 0 ? priceOrder : a.order.sequence < b.order.sequence ? -1 : 1;
-  });
+  const crosses = ({ order, price }: Maker) =>
+    order.side !== incoming.side && (incoming.side === 'BUY' ? price.lte(limit) : price.gte(limit));
+  const best = incoming.side === 'BUY' ? bestAsk : bestBid;
   const cancelledAll = (reason: SpotMatchPlan['reason']): SpotMatchPlan =>
     ({ fills: [], filled: '0', resting: '0', cancelled: requested.toString(), reason });
-  if (incoming.tif === 'POST_ONLY' && eligible.length > 0) return cancelledAll('POST_ONLY_WOULD_TRADE');
+  let eligible: Maker[] = [];
+  if (best && crosses(best)) {
+    if (incoming.tif === 'POST_ONLY') return cancelledAll('POST_ONLY_WOULD_TRADE');
+    // A single fill can finish the taker; otherwise retain the ordered multi-maker path.
+    eligible = best.quantity.gte(requested) ? [best] : validated.filter(crosses).sort(priority);
+  }
 
   let remaining = requested;
   const fills: SpotFill[] = [];
