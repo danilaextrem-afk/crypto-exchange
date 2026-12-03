@@ -37,6 +37,12 @@ export class BroadcastRejectedError extends Error {
   override readonly name = 'BroadcastRejectedError';
 }
 
+/** An operation-to-transaction association from the adapter's own send records, not user input. */
+export interface BroadcastAssociation {
+  readonly operationId: string;
+  readonly txId: string;
+}
+
 export interface ChainAdapter {
   readonly network: string;
   /** True only for the in-memory imitation. A real adapter must say false — and is not allowed yet. */
@@ -47,6 +53,11 @@ export interface ChainAdapter {
   newAddress(asset: string, reference: string): string;
   /** Whether `address` is a well-formed address of this network. */
   isValidAddress(address: string): boolean;
+  /**
+   * Read the exact association recorded when this operation was accepted.
+   * Returning null or throwing is not evidence that no transfer was sent.
+   */
+  getBroadcastAssociation(operationId: string): BroadcastAssociation | null;
   /** The current state of a transfer, or null if the chain does not know it. */
   getTransfer(txId: string): ChainTransfer | null;
   /**

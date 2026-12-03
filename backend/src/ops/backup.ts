@@ -1,6 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
+import { requireStandaloneSpotBackup, verifySpotBackupSchema } from './spot-restore-schema.ts';
 
 /**
  * Database backups (Phase 6). SQLite's online backup API copies a CONSISTENT snapshot while the
@@ -35,8 +36,9 @@ function stamp(date: Date): string {
 }
 
 /** Opens a database file read-only and checks it is a whole, usable VeltriX database. */
-export function verifyBackup(file: string): VerifyReport {
+export function verifyBackup(file: string, options: { requireSpot?: boolean } = {}): VerifyReport {
   if (!existsSync(file)) throw new Error(`no such file: ${file}`);
+  if (options.requireSpot) requireStandaloneSpotBackup(file);
   const db = new DatabaseSync(file, { readOnly: true });
   try {
     const integrity = db.prepare('PRAGMA integrity_check').all() as Array<{ integrity_check: string }>;
@@ -44,7 +46,9 @@ export function verifyBackup(file: string): VerifyReport {
     const version = db.prepare('SELECT MAX(version) AS v FROM schema_migrations').get() as { v: number | null } | undefined;
     if (version?.v === null || version?.v === undefined) throw new Error('not a VeltriX database: no applied migrations');
     const count = (table: string) => Number((db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n);
-    return { integrity: 'ok', schemaVersion: Number(version.v), users: count('users'), orders: count('demo_orders') };
+    const report = { integrity: 'ok', schemaVersion: Number(version.v), users: count('users'), orders: count('demo_orders') } as const;
+    if (options.requireSpot) verifySpotBackupSchema(db);
+    return report;
   } finally {
     db.close();
   }
