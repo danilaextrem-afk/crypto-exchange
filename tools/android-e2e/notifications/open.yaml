@@ -13,9 +13,9 @@ appId: com.veltrix.app
 - hideKeyboard
 - tapOn: "Войти"
 - extendedWaitUntil:
-    visible: "Уведомления"
+    visible: "Уведомления(, непрочитанных: [0-9]+)?"
     timeout: 60000
-- tapOn: "Уведомления"
+- tapOn: "Уведомления(, непрочитанных: [0-9]+)?"
 - extendedWaitUntil:
     visible: "Прочитать все"
     timeout: 30000
