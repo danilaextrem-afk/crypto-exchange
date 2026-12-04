@@ -103,10 +103,10 @@ docs/API.md             HTTP и WebSocket API
 npm run backup -- --out /путь/к/резервным-копиям --checksum
 ```
 
-Для проверки нужного архива перед офлайн-восстановлением Spot передайте в переменной `EXPECTED_SHA256` хеш, записанный при создании доверенной копии, до переноса файла:
+Для проверки нужного архива перед офлайн-восстановлением Spot передайте в переменной `expected_sha256` хеш, записанный при создании доверенной копии, до переноса файла:
 
 ```bash
-node --experimental-strip-types scripts/spot-offline-restore-preflight.ts --offline-copy /tmp/recovery/snapshot.sqlite --sha256 "$EXPECTED_SHA256"
+node --experimental-strip-types scripts/spot-offline-restore-preflight.ts --offline-copy /tmp/recovery/snapshot.sqlite --sha256 "$expected_sha256"
 ```
 
 Другая или изменённая копия получит `NO-GO` до чтения схемы. Без `--sha256` проверяются схема, журнал и балансы, но не подтверждается подлинность файла. Не берите эталонный хеш от уже полученной непроверенной копии. Этот тестовый допуск не разрешает запуск с реальными средствами.
