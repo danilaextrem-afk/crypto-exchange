@@ -89,6 +89,37 @@ export function spotPortfolioHistoryChart(history: IndependentSpotPortfolioHisto
     return { ...row, date: new Date(row.day * DAY_MS).toISOString().split('T')[0]!,
       basisPoints: row.unpriced === 0 ? basisPoints(parseDecimal(row.subtotal)!, peak) : null, changeFromPrevious };
   });
-  return { days: end - start + 1, recorded: selected.length, complete: complete.length, items,
+  return { startDay: start, days: end - start + 1, peak: complete.length ? toPlainString(peak) : null, recorded: selected.length, complete: complete.length, items,
     change: complete.length >= 2 ? valueChange(complete[0]!, complete[complete.length - 1]!) : null };
+}
+
+export type PortfolioHistoryChart = ReturnType<typeof spotPortfolioHistoryChart>;
+type SavedPortfolioChartPoint = PortfolioHistoryChart['items'][number];
+export type PortfolioTimelineSlot = { day: number; date: string } & (
+  { kind: 'missing'; point: null } |
+  { kind: 'partial' | 'zero' | 'tiny' | 'value'; point: SavedPortfolioChartPoint }
+);
+
+/** Calendar slots are positions, never fabricated valuation observations. */
+export function portfolioTimeline(chart: PortfolioHistoryChart): PortfolioTimelineSlot[] {
+  const points = new Map(chart.items.map(point => [point.day, point]));
+  return Array.from({ length: chart.days }, (_, index) => {
+    const day = chart.startDay + index;
+    const date = new Date(day * DAY_MS).toISOString().split('T')[0]!;
+    const point = points.get(day);
+    if (!point) return { day, date, kind: 'missing', point: null };
+    const kind = point.basisPoints === null ? 'partial' : parseDecimal(point.subtotal)!.units === 0n ? 'zero'
+      : point.basisPoints < 100 ? 'tiny' : 'value';
+    return { day, date, kind, point };
+  });
+}
+
+/** Keep a selected in-window day, otherwise default to the latest saved point. */
+export function portfolioTimelineSelection(slots: readonly PortfolioTimelineSlot[], day: number | null) {
+  const selected = slots.find(slot => slot.day === day);
+  if (selected) return selected;
+  for (let index = slots.length - 1; index >= 0; index--) {
+    if (slots[index]!.point !== null) return slots[index]!;
+  }
+  return slots[slots.length - 1] ?? null;
 }

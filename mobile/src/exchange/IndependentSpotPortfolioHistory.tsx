@@ -6,6 +6,7 @@ import { PORTFOLIO_HISTORY_WINDOWS, spotPortfolioHistoryChart } from '../api/spo
 import type { IndependentSpotPortfolioHistoryData, PortfolioHistoryWindow, PortfolioValueChange } from '../api/spotPortfolioHistory';
 import { Button, LoadingState } from '../components';
 import { Chip } from '../ui/kit';
+import { IndependentSpotPortfolioTimeline } from './IndependentSpotPortfolioTimeline';
 import { colors, radius, spacing, typography } from '../theme';
 
 function formatTime(timestamp: number): string {
@@ -80,6 +81,7 @@ export function IndependentSpotPortfolioHistory() {
         <Text style={styles.note}>{formatTime(chart.change.from)} — {formatTime(chart.change.to)}</Text>
         <Text style={styles.note}>Изменение оценки учитывает как цены, так и изменение балансов. Это не прибыль и не доходность. Пропущенные дни и частичные оценки исключены.</Text>
       </View> : <Text style={styles.note}>Для сравнения нужны минимум два полных снимка в выбранном периоде.</Text>}
+      {chart.recorded > 0 && <IndependentSpotPortfolioTimeline key={window} chart={chart} quote={status.history.quoteAsset} />}
       {chart.items.map(row => <View key={row.day} style={styles.row} accessible
         accessibilityLabel={`${row.date}, ${row.subtotal} ${status.history.quoteAsset}, ${row.unpriced ? 'частичная оценка' : 'полная оценка'}${row.changeFromPrevious ? ', изменение с ' + formatTime(row.changeFromPrevious.from) + ': ' + changeText(row.changeFromPrevious, status.history.quoteAsset) : ''}`}>
         <View style={styles.line}><Text style={styles.note}>{formatTime(row.capturedAt)}</Text><Text style={styles.heading}>{row.subtotal}</Text></View>

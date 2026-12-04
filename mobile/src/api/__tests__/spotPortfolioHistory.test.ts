@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
-import { parseSpotPortfolioHistory, spotPortfolioHistoryChart } from '../spotPortfolioHistory';
+import { parseSpotPortfolioHistory, spotPortfolioHistoryChart, portfolioTimeline, portfolioTimelineSelection } from '../spotPortfolioHistory';
 import { ApiError, VeltrixApi, createMemoryTokenStore, WEB_COOKIE_SESSION } from '../client';
 
 const DAY = 86_400_000;
@@ -84,6 +84,56 @@ test('very large balances and very small changes retain every decimal digit with
   const enormous = compareValues('0.00000000000000000001', '1' + '0'.repeat(100));
   assert.equal(enormous.percent, '+' + '9'.repeat(120) + '00.00');
   assert.equal(enormous.belowDisplayPercent, false);
+});
+
+test('calendar timeline preserves missing dates and excludes partial values from the common scale', () => {
+  const chart = spotPortfolioHistoryChart(parseSpotPortfolioHistory(wire)!, 7);
+  const slots = portfolioTimeline(chart);
+  assert.equal(chart.peak, '40');
+  assert.equal(slots.length, 7);
+  assert.deepEqual(slots.map(slot => slot.day), Array.from({ length: 7 }, (_, index) => day - 6 + index));
+  assert.deepEqual(slots.map(slot => slot.kind), ['missing', 'missing', 'missing', 'missing', 'value', 'partial', 'value']);
+  assert.equal(slots[0]!.point, null);
+  assert.equal(slots[4]!.point?.basisPoints, 5000);
+  assert.equal(slots[5]!.point?.basisPoints, null);
+  assert.equal(slots[6]!.point?.basisPoints, 10000);
+  assert.equal(slots[6]!.point?.capturedAt, now);
+});
+
+test('timeline distinguishes exact zero, tiny nonzero points, and full scale without rounding stored amounts', () => {
+  const amounts = ['0.00', '0.00000000000000000001', '9.9999', '10', '1000'];
+  const items = amounts.map((subtotal, index) => ({ day: day - 4 + index, capturedAt: (day - 4 + index) * DAY, subtotal, unpriced: 0 }));
+  const slots = portfolioTimeline(spotPortfolioHistoryChart(parseSpotPortfolioHistory({ ...wire, items })!, 7));
+  assert.deepEqual(slots.slice(2).map(slot => slot.kind), ['zero', 'tiny', 'tiny', 'value', 'value']);
+  assert.deepEqual(slots.slice(2).map(slot => slot.point?.subtotal), amounts);
+  assert.deepEqual(slots.slice(2).map(slot => slot.point?.basisPoints), [0, 0, 99, 100, 10000]);
+  const zero = spotPortfolioHistoryChart(parseSpotPortfolioHistory({ ...wire, items: items.slice(0, 1) })!, 7);
+  assert.equal(zero.peak, '0');
+  assert.equal(portfolioTimeline(zero)[2]?.kind, 'zero');
+});
+
+test('selection defaults to latest saved day and never substitutes a value for an explicitly selected missing day', () => {
+  const history = parseSpotPortfolioHistory(wire)!;
+  const slots = portfolioTimeline(spotPortfolioHistoryChart({ ...history, items: history.items.slice(0, 3) }, 7));
+  assert.equal(portfolioTimelineSelection(slots, null)?.day, day - 1);
+  assert.equal(portfolioTimelineSelection(slots, day)?.kind, 'missing');
+  assert.equal(portfolioTimelineSelection(slots, day - 8)?.day, day - 1);
+  assert.equal(portfolioTimelineSelection(slots, day - 2)?.point?.subtotal, '20');
+  assert.equal(portfolioTimelineSelection([], null), null);
+});
+
+test('timeline handles empty, partial-only, epoch-clipped and 90-day history without invented observations', () => {
+  const history = parseSpotPortfolioHistory(wire)!;
+  const empty = spotPortfolioHistoryChart({ ...history, items: [] }, 90);
+  assert.equal(empty.peak, null);
+  assert.equal(portfolioTimeline(empty).length, 90);
+  assert.ok(portfolioTimeline(empty).every(slot => slot.kind === 'missing' && slot.point === null));
+  assert.equal(portfolioTimelineSelection(portfolioTimeline(empty), null)?.day, day);
+  const partial = spotPortfolioHistoryChart({ ...history, items: [history.items[2]!] }, 7);
+  assert.equal(partial.peak, null);
+  assert.equal(portfolioTimelineSelection(portfolioTimeline(partial), null)?.kind, 'partial');
+  const epoch = spotPortfolioHistoryChart(parseSpotPortfolioHistory({ ...wire, serverTime: 0, items: [] })!, 90);
+  assert.deepEqual(portfolioTimeline(epoch), [{ day: 0, date: '1970-01-01', kind: 'missing', point: null }]);
 });
 
 test('history validation rejects future, duplicate, out-of-range or corrupted observations', () => {
