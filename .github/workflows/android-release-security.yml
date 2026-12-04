@@ -1,0 +1,30 @@
+name: Android release signing security
+
+on:
+  pull_request:
+    branches: [integration/veltrix-2.0-rc3, veltrix, veltrix-final-release]
+    paths:
+      - '.github/workflows/**'
+      - 'tools/android-release/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  signing-fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: |
+          if grep -Ern '^[[:space:]-]*uses: [^./][^@]*@' .github/workflows | grep -Ev '@[0-9a-f]{40}([[:space:]]|$)'; then
+            echo 'Every remote GitHub Action must use a full commit SHA' >&2
+            exit 1
+          fi
+          bash -n tools/android-release/check-integrity.sh
+          bash -n tools/android-release/sign.sh
+          bash -n tools/android-release/test-signing.sh
+          ANDROID_BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0" bash tools/android-release/test-signing.sh
