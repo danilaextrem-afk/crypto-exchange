@@ -70,6 +70,8 @@ Poll `GET /v1/exchange/spot/commands/1` for HTTP 200 and `state: PROCESSED`. The
 
 The client supplies a unique `clientRequestId` of up to 128 characters from letters, digits, dot, underscore, colon and hyphen. The same key and normalized payload returns the same receipt, with `replayed: true`, even after restart. A changed payload or action under the same key returns HTTP 409 `IDEMPOTENCY_CONFLICT`. A timeout can be resolved by repeating the same request and key. Use separate keys for placement and cancellation.
 
+Sandbox admission also limits pending commands per account and market: 64/1024 for new placements, with cancellation capacity reserved up to 80/1152 respectively. New commands at capacity receive HTTP 429 `RATE_LIMITED` with `retryAfterMs` and `scope` (account or market); no receipt is created. Retry with the same key after the queue drains. Already accepted command replays do not consume capacity (other HTTP rate limits still apply). This bounds pending client commands, not retained history or aggregate traffic across markets.
+
 Migration 30 creates a private SQLite command queue and a per-symbol outbox. Accepted commands replay by account and idempotency key. A changed command conflicts. The worker commits its synchronous database writes, command result and events in a single transaction. Failed processing leaves the command pending with no committed events. Internal event reads are at least once and consumers deduplicate by symbol and sequence.
 
 ### Sandbox spot ledger
