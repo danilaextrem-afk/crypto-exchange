@@ -32,7 +32,21 @@ try {
   await mkdir(shots, { recursive: true });
   await page.screenshot({ path: resolve(shots, 'amount.png') });
   assert.equal(actual, '0.0012');
-  console.log('PASS: 1,2e-3 displayed as 0.0012');
+  const result = page.locator('[aria-label^="Результат:"]');
+  await result.waitFor({ state: 'visible', timeout: 15000 });
+  const previous = await result.getAttribute('aria-label');
+  assert.ok(previous?.includes('USD'));
+  await input.fill('1e-19');
+  await input.blur();
+  assert.equal(await input.inputValue(), '');
+  await page.getByLabel('Результат недоступен', { exact: true }).waitFor({ state: 'visible' });
+  assert.equal(await result.count(), 0, 'a previous conversion must not remain after rejecting input');
+  await page.screenshot({ path: resolve(shots, 'invalid-amount.png') });
+  await input.fill('42');
+  await input.blur();
+  await result.waitFor({ state: 'visible' });
+  assert.equal(await input.inputValue(), '42');
+  console.log('PASS: valid exponent, rejected exponent clears the old conversion, and normal entry works again');
 } finally {
   await browser.close();
 }
