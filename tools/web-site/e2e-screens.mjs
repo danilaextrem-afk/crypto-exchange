@@ -302,7 +302,7 @@ export async function runNewScreens(c) {
   let emailA = '';
   let emailB = '';
   let staffReady = false;
-  await step('staff account: the admin role comes from ADMIN_EMAILS, two-factor is on (a recovery code is the second step), the site session is a cookie', async () => {
+  await step('staff account: the admin role comes from ADMIN_EMAILS, recovery signs in without staff access and TOTP grants the admin role', async () => {
     S = await newUserContext('staff');
     const email = c.adminEmail;
     const reg = await S.ctx.request.post(`${base}/v1/auth/register`, { headers: WEB, data: { email, password: PASSWORD } });
@@ -313,11 +313,21 @@ export async function runNewScreens(c) {
     const recovery = enable.data.recoveryCodes;
     if (!Array.isArray(recovery) || recovery.length !== 8) throw new Error('no recovery codes');
     await S.ctx.request.post(`${base}/v1/auth/logout`, { headers: WEB, data: {} });
-    const login = await S.ctx.request.post(`${base}/v1/auth/login`, { headers: WEB, data: { email, password: PASSWORD } });
-    if (login.status() !== 401) throw new Error(`staff login without the second step answered ${login.status()}`);
-    const challenge = (await login.json()).error.details.challenge;
-    const done = await S.ctx.request.post(`${base}/v1/auth/mfa`, { headers: WEB, data: { challenge, code: recovery[0] } });
-    if (!done.ok()) throw new Error(`staff second step ${done.status()} ${await done.text()}`);
+    const signInWith = async (code) => {
+      const login = await S.ctx.request.post(`${base}/v1/auth/login`, { headers: WEB, data: { email, password: PASSWORD } });
+      if (login.status() !== 401) throw new Error(`staff login without the second step answered ${login.status()}`);
+      const challenge = (await login.json()).error.details.challenge;
+      const done = await S.ctx.request.post(`${base}/v1/auth/mfa`, { headers: WEB, data: { challenge, code } });
+      if (!done.ok()) throw new Error(`staff second step ${done.status()}`);
+    };
+    await signInWith(recovery[0]);
+    const restricted = await S.ctx.request.get(`${base}/v1/admin/me`, { headers: WEB });
+    if (restricted.status() !== 403 || (await restricted.json()).error.details?.reason !== 'STRONG_AUTH_REQUIRED') {
+      throw new Error('recovery sign-in did not enforce the staff gate');
+    }
+    await S.ctx.request.post(`${base}/v1/auth/logout`, { headers: WEB, data: {} });
+    // The enrollment consumed the current code. Use the next accepted step.
+    await signInWith(totp(secret, 1));
     await markSignedIn(S.ctx);
     const me = await (await S.ctx.request.get(`${base}/v1/admin/me`, { headers: WEB })).json();
     if (!me.data.roles.includes('admin')) throw new Error(`no admin role: ${JSON.stringify(me)}`);

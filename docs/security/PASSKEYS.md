@@ -13,7 +13,7 @@ Passkeys are an extra way to sign in to VeltriX. They work only on the **website
 
 A passkey does **not** turn two-factor sign-in on. Password sign-in for an account without TOTP stays one-factor. This avoids lockouts, because only TOTP issues recovery codes.
 
-**Staff:** the admin gate (`AdminService.require`) checks that **TOTP is enabled** on the account. It does not check how the current session signed in. A passkey does not count as equivalent under that policy, so staff still need TOTP. A staff member who has TOTP can still use a passkey for the second step or to sign in.
+**Staff:** the admin gate (`AdminService.require`) checks the role, permission, TOTP enrollment and the second factor recorded for the current session. Sign in with TOTP or a passkey to use staff routes. Recovery-code sessions retain access to regular account routes. Changing the TOTP configuration requires staff to authenticate again.
 
 ## What the server verifies
 
