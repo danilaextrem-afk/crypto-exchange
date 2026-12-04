@@ -130,3 +130,33 @@ test('non-sandbox sources are rejected before any observation', t => {
       /require an offline sandbox source/);
   }
 });
+
+test('credited deposit losing finality remains credited exactly once but is durably flagged for review', t => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  const chain = new SandboxChain(3);
+  const address = chain.newAddress('USDT', trader.accountId);
+  const txId = chain.incoming('USDT', address, D('5'));
+  let confirmations = 3;
+  const deposits = new SandboxSpotDeposits(db, {
+    sandbox: true, network: 'sandbox', finality: 3,
+    isValidAddress: address => chain.isValidAddress(address),
+    getIncoming: id => {
+      const evidence = chain.getIncoming(id);
+      return evidence === null ? null : { ...evidence, confirmations };
+    },
+  });
+  deposits.bindAddress(address, trader.accountId, 'USDT', D('1'));
+  assert.equal(deposits.observe(txId), 'CREDITED');
+  // The same transaction remains canonical after re-inclusion, but is now only one block deep.
+  confirmations = 1;
+  assert.equal(deposits.observe(txId), 'REVIEW');
+  assert.deepEqual({ ...db.get('SELECT status, confirmations, credited FROM exchange_spot_deposits WHERE tx_id = ?', txId) },
+    { status: 'REVIEW', confirmations: 1, credited: 1 });
+  confirmations = 6;
+  assert.equal(deposits.observe(txId), 'REVIEW');
+  const ledger = new SpotLedger(db);
+  assert.equal(ledger.balance(trader, 'USDT'), '5');
+  assert.deepEqual(ledger.reconcile(), []);
+  assert.equal(db.get('SELECT COUNT(*) AS n FROM exchange_spot_journal')?.n, 1);
+});
