@@ -168,8 +168,17 @@ const MESSAGES: Partial<Record<ClientErrorCode, string>> = {
   INTERNAL_ERROR: 'Ошибка на сервере. Попробуйте позже.',
 };
 
+/** The account session is valid, but the staff action requires a verified factor on this session. */
+export function isStaffReauthenticationRequired(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 403 && error.code === 'FORBIDDEN' &&
+    error.details?.reason === 'STRONG_AUTH_REQUIRED';
+}
+
 /** Human-readable text for the screen. Server messages for validation errors are already Russian or precise. */
 export function describeError(error: unknown): string {
+  if (isStaffReauthenticationRequired(error)) {
+    return 'Войдите снова с кодом из приложения-аутентификатора. В веб-версии можно использовать ключ доступа, если он настроен.';
+  }
   if (error instanceof ApiError) return MESSAGES[error.code] ?? error.message;
   return 'Что-то пошло не так. Попробуйте ещё раз.';
 }

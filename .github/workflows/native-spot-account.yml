@@ -3,9 +3,12 @@ on:
   push:
     branches: ['integration/veltrix-2.0-rc*']
   pull_request:
-    branches: [dev2/dot-frontend/spot-account-design, dev2/dot-frontend/native-spot-account-e2e, dev2/dot-frontend/sandbox-limit-form, dev2/dot-frontend/sandbox-cancel-order, dev2/dot-frontend/spot-sandbox-arm64, dev2/dot-frontend/services-search-controls, dev2/dot-frontend/watchlist-return-all, integration/veltrix-2.0-rc2]
+    branches: [dev2/dot-frontend/spot-account-design, dev2/dot-frontend/native-spot-account-e2e, dev2/dot-frontend/sandbox-limit-form, dev2/dot-frontend/sandbox-cancel-order, dev2/dot-frontend/spot-sandbox-arm64, dev2/dot-frontend/services-search-controls, dev2/dot-frontend/watchlist-return-all, integration/veltrix-2.0-rc2, integration/veltrix-2.0-rc3]
     paths:
       - 'mobile/src/features/converter/**'
+      - 'mobile/src/admin/**'
+      - 'mobile/src/api/client.ts'
+      - 'mobile/src/api/__tests__/staffSession.test.ts'
       - 'tools/android-e2e/converter/**'
       - 'tools/android-e2e/independent-spot/**'
       - 'tools/web-site/converter-amount-e2e.mjs'
@@ -45,12 +48,12 @@ jobs:
       - name: Install
         run: |
           npm ci --prefix mobile
-      - name: Check integrated Expo types and Settings regression
+      - name: Check integrated Expo types and account regressions
         if: matrix.abi == 'x86_64'
         working-directory: mobile
         run: |
           npx tsc --noEmit
-          node --experimental-strip-types --no-warnings --import ../tools/mobile-tests/register.mjs --import ../tools/mobile-tests/jest-globals.mjs --test src/account/__tests__/settingsWriteGate.test.ts
+          node --experimental-strip-types --no-warnings --import ../tools/mobile-tests/register.mjs --import ../tools/mobile-tests/jest-globals.mjs --test src/account/__tests__/settingsWriteGate.test.ts src/api/__tests__/staffSession.test.ts
       - name: Native project for the test server
         working-directory: mobile
         env:
@@ -124,14 +127,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      VERIFY_CANDIDATE: ${{ github.event_name == 'push' || github.head_ref == 'dev2/dot-frontend/rc2-converter-acceptance' }}
+      VERIFY_CANDIDATE: ${{ github.event_name == 'push' || github.base_ref == 'integration/veltrix-2.0-rc3' || github.head_ref == 'dev2/dot-frontend/rc2-converter-acceptance' }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: actions/checkout@v4
-        if: github.event_name == 'pull_request' && github.head_ref != 'dev2/dot-frontend/rc2-converter-acceptance'
+        if: env.VERIFY_CANDIDATE != 'true'
         with:
           ref: 2a8f0d8e0537780f7bfef0bdbe9b883a3b5a2db9
           path: sandbox
