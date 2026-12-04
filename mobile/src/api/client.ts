@@ -867,6 +867,8 @@ export class VeltrixApi {
       // Website: the server sent "cookie" instead of the token; the browser sends the HttpOnly cookie itself.
       if (token !== WEB_COOKIE_SESSION) headers.authorization = `Bearer ${token}`;
     }
+    // The Web cookie marker is identical across logins, so a response must also match its generation.
+    const requestSessionVersion = this.sessionVersion;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? this.options.timeoutMs ?? 15_000);
     const onAbort = () => controller.abort();
@@ -899,9 +901,10 @@ export class VeltrixApi {
     if (!response.ok) {
       if (isErrorBody(body)) {
         const error = new ApiError(body.error.code, body.error.message, response.status, body.error.details);
-        if (auth && response.status === 401 && body.error.code === 'UNAUTHORIZED' && token !== null && token === this.token) {
+        if (auth && response.status === 401 && error.code === 'UNAUTHORIZED' && token !== null &&
+            token === this.token && requestSessionVersion === this.sessionVersion) {
           await this.storeToken(null);
-          this.options.onSessionExpired?.();
+          if (this.sessionVersion === requestSessionVersion + 1) this.options.onSessionExpired?.();
         }
         throw error;
       }
