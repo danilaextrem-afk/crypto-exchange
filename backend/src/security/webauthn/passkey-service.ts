@@ -156,9 +156,18 @@ export class PasskeyService {
 
   /** Deletes one of the account's OWN passkeys. The caller re-checked the password. */
   remove(userId: string, id: string, ip: string | null): void {
-    const changed = this.options.db.run('DELETE FROM webauthn_credentials WHERE id = ? AND user_id = ?', id, userId).changes;
-    if (changed !== 1) throw new AppError(ErrorCodes.NOT_FOUND, 'Ключ доступа не найден', 404);
+    const { db } = this.options;
+    db.transaction(() => {
+      const changed = db.run('DELETE FROM webauthn_credentials WHERE id = ? AND user_id = ?', id, userId).changes;
+      if (changed !== 1) throw new AppError(ErrorCodes.NOT_FOUND, 'Ключ доступа не найден', 404);
+      this.clearPasskeyAssurance(userId);
+    });
     this.options.audit('auth.passkey_removed', { userId, ip });
+  }
+
+  private clearPasskeyAssurance(userId: string): void {
+    // The session stores only the factor kind, so invalidate the passkey proof for this account.
+    this.options.db.run("UPDATE sessions SET second_factor = NULL WHERE user_id = ? AND second_factor = 'passkey'", userId);
   }
 
   // ---------------------------------------------------------------- challenges
@@ -380,7 +389,10 @@ export class PasskeyService {
     }
     const result = verifyAssertion(input, challenge, { credentialId: row.credential_id, alg: Number(row.alg), spki: Buffer.from(row.public_key, 'base64url'), userHandle: row.handle }, this.rp, requireUv);
     if (counterRegressed(Number(row.sign_count), result.signCount)) {
-      db.run('UPDATE webauthn_credentials SET counter_regressed_at = ? WHERE id = ?', clock.now(), row.id);
+      db.transaction(() => {
+        db.run('UPDATE webauthn_credentials SET counter_regressed_at = ? WHERE id = ?', clock.now(), row.id);
+        this.clearPasskeyAssurance(row.user_id);
+      });
       this.options.audit('auth.passkey_counter_regression', { userId: row.user_id, ip, details: { stored: Number(row.sign_count), received: result.signCount } });
       return null;
     }

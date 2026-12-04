@@ -15,6 +15,8 @@ A passkey does **not** turn two-factor sign-in on. Password sign-in for an accou
 
 **Staff:** the admin gate (`AdminService.require`) checks the role, permission, TOTP enrollment and the second factor recorded for the current session. Sign in with TOTP or a passkey to use staff routes. Recovery-code sessions retain access to regular account routes. Changing the TOTP configuration requires staff to authenticate again.
 
+Removing a credential or blocking it after counter regression clears the account's existing passkey session proofs in the same transaction. The current session can continue ordinary use. Staff actions require fresh authentication with an eligible factor.
+
 ## What the server verifies
 
 The code is in `backend/src/security/webauthn/` and uses only `node:crypto`.
