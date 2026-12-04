@@ -1,0 +1,75 @@
+name: Android converter native input
+on:
+  pull_request:
+    branches: [dev2/dot-frontend/price-alerts-list-recovery]
+    paths: ['mobile/src/features/converter/**', 'tools/android-e2e/converter/**', '.github/workflows/converter-input-android.yml']
+permissions:
+  contents: read
+jobs:
+  recovery:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      EXPO_PUBLIC_VELTRIX_API_URL: http://127.0.0.1:8080
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build emulator client for loopback
+        working-directory: mobile
+        run: |
+          npm ci
+          npx expo prebuild --platform android --no-install --clean
+          mkdir -p android/app/src/main/res/xml
+          echo '<network-security-config><base-config cleartextTrafficPermitted="false"/><domain-config cleartextTrafficPermitted="true"><domain includeSubdomains="false">127.0.0.1</domain></domain-config></network-security-config>' > android/app/src/main/res/xml/loopback.xml
+          sed -i 's|<application |<application android:networkSecurityConfig="@xml/loopback" |' android/app/src/main/AndroidManifest.xml
+          cd android
+          ./gradlew --no-daemon -PreactNativeArchitectures=x86_64 assembleRelease
+      - name: Start local fixture and create unread notifications
+        run: |
+          npm ci --prefix backend
+          mkdir "$RUNNER_TEMP/notice-server"
+          ln -s "$GITHUB_WORKSPACE/backend/src" "$RUNNER_TEMP/notice-server/src"
+          cd "$RUNNER_TEMP/notice-server"
+          HOST=127.0.0.1 PORT=8080 LIVE_TRADING_ENABLED=false nohup node src/dev/run-fake.ts > server.log 2>&1 &
+          curl -fsS --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:8080/health
+          curl -fsS -o /dev/null -H 'Content-Type: application/json' -d '{"email":"notice@example.com","password":"notice-test-only-2026"}' http://127.0.0.1:8080/v1/auth/register
+      - name: Prepare emulator and Maestro
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          curl -fsSL --retry 3 --retry-all-errors https://github.com/mobile-dev-inc/maestro/releases/latest/download/maestro.zip -o "$RUNNER_TEMP/maestro.zip"
+          unzip -q "$RUNNER_TEMP/maestro.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/maestro/bin" >> "$GITHUB_PATH"
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: true
+          script: |
+            adb shell settings put global hide_error_dialogs 1
+            adb install mobile/android/app/build/outputs/apk/release/app-release.apk
+            adb reverse tcp:8080 tcp:8080
+            mkdir -p evidence
+            bash tools/android-e2e/converter/run.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: converter-native-input
+          path: evidence/
+          retention-days: 7

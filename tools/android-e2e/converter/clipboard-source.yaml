@@ -1,0 +1,11 @@
+appId: com.veltrix.app
+---
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible: "У меня есть аккаунт"
+    timeout: 90000
+- tapOn: "У меня есть аккаунт"
+- tapOn: "Почта"
+- inputText: "${SAMPLE}"
+- assertVisible: "${SAMPLE}"
