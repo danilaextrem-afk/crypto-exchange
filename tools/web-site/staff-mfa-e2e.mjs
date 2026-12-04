@@ -40,7 +40,8 @@ try {
 
   const refusal = page.waitForResponse((response) =>
     new URL(response.url()).pathname === '/v1/admin/me' && response.request().method() === 'GET');
-  await page.goto(adminUrl);
+  await page.getByRole('button', { name: 'Назад', exact: true }).click();
+  await page.waitForURL(adminUrl);
   const rejected = await refusal;
   assert.equal(rejected.status(), 403);
   assert.equal((await rejected.json()).error.details.reason, 'STRONG_AUTH_REQUIRED');

@@ -1,4 +1,4 @@
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
@@ -19,17 +19,27 @@ import type { AdminTab } from './adminModel';
  * checked again on the server. Critical actions ask for the password in place.
  */
 /** Loads once per `key` (a string of what the request depends on); `reload` asks again. */
-function useLoad<T>(load: () => Promise<T>, key: string) {
+function useLoad<T>(load: () => Promise<T>, key: string, loadOnMount = true) {
   const [data, setData] = useState<T | null>(null);
   const [failure, setFailure] = useState<{ cause: unknown } | null>(null);
   const latest = useRef(load);
+  const request = useRef(0);
   latest.current = load;
   const reload = useCallback(() => {
+    const id = ++request.current;
     setFailure(null);
-    latest.current().then(setData, (cause: unknown) => setFailure({ cause }));
+    latest.current().then(
+      (value) => { if (id === request.current) setData(value); },
+      (cause: unknown) => { if (id === request.current) setFailure({ cause }); },
+    );
   }, []);
-  useEffect(() => reload(), [reload, key]);
-  return { data, error: failure === null ? null : describeError(failure.cause), failure, reload, setData };
+  const cancel = useCallback(() => { request.current += 1; }, []);
+  useEffect(() => {
+    if (!loadOnMount) return;
+    reload();
+    return cancel;
+  }, [cancel, reload, key, loadOnMount]);
+  return { data, error: failure === null ? null : describeError(failure.cause), failure, reload, setData, cancel };
 }
 
 function Stat({ label, value, tone }: { label: string; value: string | number; tone?: 'negative' | 'positive' }) {
@@ -314,9 +324,15 @@ function Security() {
 export function AdminScreen() {
   const router = useRouter();
   const { signOut } = useAuth();
-  const { data: me, error, failure, reload } = useLoad(() => api.adminMe(), 'me');
+  const { data: me, error, failure, reload, setData, cancel } = useLoad(() => api.adminMe(), 'me', false);
   const [tab, setTab] = useState<AdminTab>('overview');
   const [signingOut, setSigningOut] = useState(false);
+
+  useFocusEffect(useCallback(() => {
+    setData(null);
+    reload();
+    return cancel;
+  }, [cancel, reload, setData]));
 
   const reauthenticate = async () => {
     setSigningOut(true);
