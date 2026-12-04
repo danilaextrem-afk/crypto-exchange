@@ -4,6 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
+import { systemClock } from '../src/common/clock.ts';
 import { communityRoutes } from '../src/community/community-routes.ts';
 import { CommunityService } from '../src/community/community-service.ts';
 import { cleanContent, cleanDisplayName, stripInvisible } from '../src/community/text.ts';
@@ -15,10 +16,12 @@ import { http, jsonPost, register, startStack, waitLive } from './e2e-support.ts
 let bybit: FakeBybitServer;
 let stack: Stack;
 const ADMIN = 'community.admin@example.com';
+// Keep real loopback socket timers, but pin the app and fixture to the same TOTP interval.
+const clock = { ...systemClock, now: () => Date.UTC(2026, 0, 15, 12, 0, 15) };
 
 before(async () => {
   bybit = new FakeBybitServer({ deltaIntervalMs: 100 });
-  stack = await startStack(await bybit.start(), { ADMIN_EMAILS: ADMIN, REGISTRATIONS_PER_IP_PER_DAY: '1000' });
+  stack = await startStack(await bybit.start(), { ADMIN_EMAILS: ADMIN, REGISTRATIONS_PER_IP_PER_DAY: '1000' }, undefined, { clock });
   await waitLive(stack);
 });
 after(async () => {
@@ -34,23 +37,24 @@ let nameCounter = 0;
 /** A member with a profile whose account is old enough to publish. */
 async function member(name?: string): Promise<{ user: TestUser; profileId: string }> {
   const user = await register(stack);
-  stack.app.db.run('UPDATE users SET created_at = ? WHERE id = ?', Date.now() - 86_400_000, user.userId);
+  stack.app.db.run('UPDATE users SET created_at = ? WHERE id = ?', clock.now() - 86_400_000, user.userId);
   nameCounter += 1;
-  const res = await call('POST', `${C}/profile`, user, { displayName: name ?? `Трейдер ${nameCounter}x${Date.now() % 1000}` });
+  const res = await call('POST', `${C}/profile`, user, { displayName: name ?? `Трейдер ${nameCounter}x${clock.now() % 1000}` });
   assert.equal(res.status, 200, JSON.stringify(res.body));
   return { user, profileId: res.body.data.id as string };
 }
 
 async function withMfa(user: TestUser): Promise<void> {
   const setup = await http(stack, '/v1/me/mfa/setup', jsonPost({ password: user.password }, user.auth));
+  assert.equal(setup.status, 200);
   const secret = setup.body.data.secret as string;
-  const res = await http(stack, '/v1/me/mfa/enable', jsonPost({ code: hotp(base32Decode(secret), totpStep(Date.now()) - 1) }, user.auth));
+  const res = await http(stack, '/v1/me/mfa/enable', jsonPost({ code: hotp(base32Decode(secret), totpStep(clock.now()) - 1) }, user.auth));
   assert.equal(res.status, 200);
 }
 
 async function moderator(role: 'moderator' | 'admin' = 'moderator'): Promise<{ user: TestUser; profileId: string }> {
   const m = await member();
-  stack.app.db.run('INSERT INTO user_roles (user_id, role, granted_by, granted_at) VALUES (?, ?, ?, ?)', m.user.userId, role, 'test', Date.now());
+  stack.app.db.run('INSERT INTO user_roles (user_id, role, granted_by, granted_at) VALUES (?, ?, ?, ?)', m.user.userId, role, 'test', clock.now());
   await withMfa(m.user);
   return m;
 }
@@ -97,7 +101,7 @@ describe('Community: profiles', () => {
   it('needs a session; a user without a profile has none, and posting asks for a name first', async () => {
     assert.equal((await call('GET', `${C}/me`, null)).status, 401);
     const user = await register(stack);
-    stack.app.db.run('UPDATE users SET created_at = ? WHERE id = ?', Date.now() - 86_400_000, user.userId);
+    stack.app.db.run('UPDATE users SET created_at = ? WHERE id = ?', clock.now() - 86_400_000, user.userId);
     assert.equal((await call('GET', `${C}/me`, user)).body.data.profile, null);
     const res = await post(user, 'привет');
     assert.deepEqual([res.status, res.body.error.details.reason], [409, 'PROFILE_REQUIRED']);
@@ -163,7 +167,7 @@ describe('Community: posts and comments', () => {
     const author = await member();
     const reader = await member();
     // A service with open limits seeds many posts through the same database.
-    const seeder = new CommunityService({ db: stack.app.db, clock: { now: () => Date.now() } as never, notifications: stack.app.notifications, audit: () => {}, limits: { posts: { capacity: 1000, refillPerSec: 1000 } } });
+    const seeder = new CommunityService({ db: stack.app.db, clock, notifications: stack.app.notifications, audit: () => {}, limits: { posts: { capacity: 1000, refillPerSec: 1000 } } });
     const ids: string[] = [];
     for (let i = 0; i < 12; i += 1) ids.push(seeder.createPost(author.user.userId, `запись номер ${i} про рынок`).id);
     const seen: string[] = [];
@@ -266,7 +270,7 @@ describe('Community: access control (IDOR / BOLA)', () => {
     ];
     for (const [method, path, body] of attempts) assert.equal((await call(method, `${C}${path}`, plain.user, body)).status, 404, path);
     const support = await member();
-    stack.app.db.run("INSERT INTO user_roles (user_id, role, granted_by, granted_at) VALUES (?, 'support', 't', ?)", support.user.userId, Date.now());
+    stack.app.db.run("INSERT INTO user_roles (user_id, role, granted_by, granted_at) VALUES (?, 'support', 't', ?)", support.user.userId, clock.now());
     await withMfa(support.user);
     for (const [method, path, body] of attempts) assert.equal((await call(method, `${C}${path}`, support.user, body)).status, 403, path);
     assert.equal((await call('GET', `${C}/posts/${p.id}`, plain.user)).status, 200, 'post is untouched');
@@ -274,7 +278,7 @@ describe('Community: access control (IDOR / BOLA)', () => {
 
   it('a moderator must have two-factor sign-in on, like every staff request', async () => {
     const m = await member();
-    stack.app.db.run("INSERT INTO user_roles (user_id, role, granted_by, granted_at) VALUES (?, 'moderator', 't', ?)", m.user.userId, Date.now());
+    stack.app.db.run("INSERT INTO user_roles (user_id, role, granted_by, granted_at) VALUES (?, 'moderator', 't', ?)", m.user.userId, clock.now());
     const res = await call('GET', `${C}/moderation/reports`, m.user);
     assert.deepEqual([res.status, res.body.error.code], [403, 'MFA_SETUP_REQUIRED']);
   });
@@ -290,14 +294,14 @@ describe('Community: access control (IDOR / BOLA)', () => {
 describe('Community: anti-abuse', () => {
   it('new-account cooldown: posting and commenting wait (403 NEW_ACCOUNT with the time left); reading and reporting are open', async () => {
     const user = await register(stack);
-    const named = await call('POST', `${C}/profile`, user, { displayName: `Новичок ${Date.now() % 100000}` });
+    const named = await call('POST', `${C}/profile`, user, { displayName: `Новичок ${clock.now() % 100000}` });
     assert.equal(named.status, 200);
     const res = await post(user, 'моя первая запись');
     assert.deepEqual([res.status, res.body.error.details.reason], [403, 'NEW_ACCOUNT']);
     assert.ok(res.body.error.details.retryAfterMs > 0);
-    assert.ok((await call('GET', `${C}/me`, user)).body.data.postingOpensAt > Date.now());
+    assert.ok((await call('GET', `${C}/me`, user)).body.data.postingOpensAt > clock.now());
     assert.equal((await call('GET', `${C}/posts`, user)).status, 200);
-    stack.app.db.run('UPDATE users SET created_at = ? WHERE id = ?', Date.now() - 11 * 60_000, user.userId);
+    stack.app.db.run('UPDATE users SET created_at = ? WHERE id = ?', clock.now() - 11 * 60_000, user.userId);
     assert.equal((await post(user, 'моя первая запись')).status, 201);
   });
 
@@ -437,18 +441,18 @@ describe('Community: reports and moderation', () => {
     assert.equal((await call('POST', `${C}/moderation/mute`, mod.user, { profileId: admin.profileId, hours: '1', reason: 'сотрудник' })).status, 409);
     const mute = await call('POST', `${C}/moderation/mute`, mod.user, { profileId: bad.profileId, hours: '24', reason: 'спам в ленте' });
     assert.equal(mute.status, 200);
-    assert.ok(mute.body.data.mutedUntil > Date.now() + 23 * 3_600_000);
+    assert.ok(mute.body.data.mutedUntil > clock.now() + 23 * 3_600_000);
     assert.ok(notes(bad.user.userId).some((n) => n.title === 'Публикации временно ограничены'));
     for (const res of [
       await post(bad.user, 'новая запись после мута'),
       await call('POST', `${C}/posts/${o.id}/comments`, bad.user, { text: 'комментарий после мута' }),
       await call('PATCH', `${C}/posts/${p.id}`, bad.user, { text: 'правка после мута' }),
     ]) assert.deepEqual([res.status, res.body.error.details.reason], [403, 'MUTED']);
-    assert.ok((await call('GET', `${C}/me`, bad.user)).body.data.mutedUntil > Date.now());
+    assert.ok((await call('GET', `${C}/me`, bad.user)).body.data.mutedUntil > clock.now());
     assert.equal((await call('POST', `${C}/reports`, bad.user, { targetType: 'post', targetId: o.id, reason: 'other' })).status, 201);
     assert.equal((await call('DELETE', `${C}/posts/${p.id}`, bad.user)).status, 200);
     // Expiry by time.
-    stack.app.db.run('UPDATE community_profiles SET muted_until = ? WHERE id = ?', Date.now() - 1000, bad.profileId);
+    stack.app.db.run('UPDATE community_profiles SET muted_until = ? WHERE id = ?', clock.now() - 1000, bad.profileId);
     assert.equal((await post(bad.user, 'после окончания мута')).status, 201);
     // Explicit unmute.
     await call('POST', `${C}/moderation/mute`, mod.user, { profileId: bad.profileId, hours: '1', reason: 'ещё раз' });
