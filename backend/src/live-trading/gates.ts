@@ -75,13 +75,18 @@ export interface GateDeps {
   readonly readFile?: (path: string) => string | null;
 }
 
-const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?Z$/;
+const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::(\d{2})(?:\.(\d{1,3}))?)?Z$/;
 
-function parseGateTime(value: unknown): number | null {
-  if (typeof value !== 'string' || !ISO.test(value)) return null;
-  const time = Date.parse(value);
-  // Date.parse can roll an impossible date (for example February 31) into the next month.
-  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 16) === value.slice(0, 16) ? time : null;
+function parseApprovalTime(value: unknown): number | null {
+  if (typeof value !== 'string') return null;
+  const iso = ISO.exec(value);
+  if (iso === null || iso[0] !== value) return null;
+  const seconds = iso[1] ?? '00';
+  const millis = (iso[2] ?? '').padEnd(3, '0');
+  const canonical = `${value.slice(0, 16)}:${seconds}.${millis}Z`;
+  const time = Date.parse(canonical);
+  // Date.parse can roll invalid calendar dates into the next month.
+  return Number.isFinite(time) && new Date(time).toISOString() === canonical ? time : null;
 }
 
 function readText(path: string): string | null {
@@ -144,8 +149,8 @@ export function readReleaseGates(config: LiveConfig, now: number, read: (path: s
       : undefined;
     const evidence = entry?.evidence;
     const signedAt = typeof entry?.signedAt === 'string' ? entry.signedAt : null;
-    const signedTime = parseGateTime(signedAt);
-    const expiresTime = parseGateTime(entry?.expiresAt);
+    const signingTime = parseApprovalTime(signedAt);
+    const expiryTime = parseApprovalTime(entry?.expiresAt);
     const passed =
       entry !== undefined &&
       entry.status === 'PASSED' &&
@@ -155,10 +160,8 @@ export function readReleaseGates(config: LiveConfig, now: number, read: (path: s
       typeof entry.signedBy === 'string' &&
       entry.signedBy.trim().length >= 2 &&
       entry.signedBy.length <= 100 &&
-      signedTime !== null &&
-      signedTime <= now &&
-      expiresTime !== null &&
-      now < expiresTime;
+      signingTime !== null && signingTime <= now &&
+      expiryTime !== null && now < expiryTime;
     views.push({ gate, passed, signedAt: passed ? signedAt : null });
     if (!passed) reasons.push({ code: 'GATE_NOT_PASSED', gate });
   }

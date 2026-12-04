@@ -43,6 +43,19 @@ test('restore preflight reports backlog, rejects schema and accounting faults, a
     const writer = new DatabaseSync(path);
     try { writer.exec(sql); } finally { writer.close(); }
   };
+  change('DELETE FROM schema_migrations WHERE version = 43');
+  assert.equal(run(1).stages.schema, 'fail', 'withdrawal tables without a marker are refused');
+  change(`DROP INDEX exchange_spot_orders_open_account;
+    UPDATE schema_migrations SET name = 'offline synthetic spot withdrawal reserves' WHERE version = 38`);
+  assert.equal(run(0).stages.schema, 'pass', 'legacy v38 withdrawal backup is accepted by migration name');
+  change(`DROP TABLE exchange_spot_withdrawals; DROP TABLE exchange_spot_withdrawal_approvals;
+    CREATE INDEX exchange_spot_orders_open_account ON exchange_spot_orders(account_id) WHERE resting <> '0';
+    UPDATE schema_migrations SET name = 'independent sandbox spot open orders per account index' WHERE version = 38`);
+  assert.equal(run(0).stages.schema, 'pass', 'legacy v38 order index backup is accepted');
+  change('DELETE FROM schema_migrations WHERE version = 38');
+  assert.equal(run(1).stages.schema, 'fail', 'new index without migration marker is refused');
+  change('DROP INDEX exchange_spot_orders_open_account');
+  assert.equal(run(0).stages.schema, 'pass', 'legacy v37 with neither marker nor index is accepted');
   change('DELETE FROM schema_migrations WHERE version = 37');
   assert.equal(run(1).stages.schema, 'fail');
   change('DROP TABLE exchange_spot_deposits; DROP TABLE exchange_spot_deposit_addresses');

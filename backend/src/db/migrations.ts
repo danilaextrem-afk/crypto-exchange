@@ -1212,7 +1212,47 @@ CREATE TABLE exchange_spot_deposits (
 `,
   },
   {
+    version: 38,
+    name: 'independent sandbox spot open orders per account index',
+    sql: `
+CREATE INDEX exchange_spot_orders_open_account ON exchange_spot_orders(account_id) WHERE resting <> '0';
+`,
+  },
+  {
+    version: 39,
+    name: 'bind sanctions screening to KYC session',
+    sql: `
+ALTER TABLE compliance_screening ADD COLUMN kyc_provider_ref TEXT;
+`,
+  },
+  {
     version: 43,
+    name: 'offline synthetic spot withdrawal reserves',
+    sql: `
+CREATE TABLE exchange_spot_withdrawal_approvals (
+  operation_id TEXT PRIMARY KEY NOT NULL,
+  wallet TEXT NOT NULL,
+  asset TEXT NOT NULL,
+  address TEXT NOT NULL,
+  gross TEXT NOT NULL,
+  decision TEXT NOT NULL CHECK(decision IN ('ALLOW', 'DENY')),
+  expires_at INTEGER NOT NULL CHECK(expires_at BETWEEN 1 AND 9007199254740991)
+) STRICT;
+CREATE TRIGGER exchange_spot_withdrawal_approvals_no_replacements BEFORE INSERT ON exchange_spot_withdrawal_approvals
+WHEN EXISTS (SELECT 1 FROM exchange_spot_withdrawal_approvals WHERE operation_id = NEW.operation_id)
+BEGIN SELECT RAISE(ABORT, 'Spot withdrawal approval is immutable'); END;
+CREATE TRIGGER exchange_spot_withdrawal_approvals_no_updates BEFORE UPDATE ON exchange_spot_withdrawal_approvals
+BEGIN SELECT RAISE(ABORT, 'Spot withdrawal approval is immutable'); END;
+CREATE INDEX exchange_spot_withdrawal_approvals_wallet_asset ON exchange_spot_withdrawal_approvals(wallet, asset);
+CREATE TABLE exchange_spot_withdrawals (
+  operation_id TEXT PRIMARY KEY NOT NULL REFERENCES exchange_spot_withdrawal_approvals(operation_id) ON DELETE RESTRICT,
+  admitted_at INTEGER NOT NULL CHECK(admitted_at BETWEEN 0 AND 9007199254740991),
+  fee TEXT NOT NULL
+) STRICT;
+`,
+  },
+  {
+    version: 45,
     name: 'monotonic live release policy decisions',
     sql: `
 CREATE TABLE live_release_sequences (
