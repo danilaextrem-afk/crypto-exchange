@@ -2,7 +2,7 @@ import { useFocusEffect } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
 import { AppState, StyleSheet, Text, View } from 'react-native';
 import { api } from '../api/runtime';
-import { PORTFOLIO_HISTORY_WINDOWS, spotPortfolioHistoryChart } from '../api/spotPortfolioHistory';
+import { PORTFOLIO_HISTORY_WINDOWS, spotPortfolioHistoryChart, portfolioObservationStats } from '../api/spotPortfolioHistory';
 import type { IndependentSpotPortfolioHistoryData, PortfolioHistoryWindow, PortfolioValueChange } from '../api/spotPortfolioHistory';
 import { Button, LoadingState } from '../components';
 import { Chip } from '../ui/kit';
@@ -53,6 +53,7 @@ export function IndependentSpotPortfolioHistory() {
     return () => { sub.remove(); stop(); };
   }, [load]));
   const chart = status.kind === 'ready' ? spotPortfolioHistoryChart(status.history, window) : null;
+  const stats = chart ? portfolioObservationStats(chart) : null;
   return <View style={styles.section} testID="independent-spot-portfolio-history">
     <Text style={styles.heading} accessibilityRole="header">История стоимости</Text>
     <Text style={styles.note}>Сохраняйте текущую оценку вручную или включите ежедневное автосохранение. Хранится до 90 дневных снимков (последний сохранённый за каждый UTC-день); показаны последние 90 календарных дней. Прошлые данные не восстанавливаются задним числом.</Text>
@@ -81,6 +82,24 @@ export function IndependentSpotPortfolioHistory() {
         <Text style={styles.note}>{formatTime(chart.change.from)} — {formatTime(chart.change.to)}</Text>
         <Text style={styles.note}>Изменение оценки учитывает как цены, так и изменение балансов. Это не прибыль и не доходность. Пропущенные дни и частичные оценки исключены.</Text>
       </View> : <Text style={styles.note}>Для сравнения нужны минимум два полных снимка в выбранном периоде.</Text>}
+      {stats && <View style={styles.stats} testID="independent-spot-portfolio-observations">
+        <Text style={styles.heading} accessibilityRole="header">Статистика сохранённых оценок</Text>
+        <Text style={styles.note}>Полных: {stats.complete} · частичных: {stats.partial} · без снимка: {stats.missing}.</Text>
+        {stats.high && stats.low && <>
+          <Text style={styles.note}>Наблюдавшийся максимум</Text>
+          <Text style={styles.heading}>{stats.high.subtotal} {status.history.quoteAsset}</Text>
+          <Text style={styles.note}>{formatTime(stats.high.capturedAt)}</Text>
+          <Text style={styles.note}>Наблюдавшийся минимум</Text>
+          <Text style={styles.heading}>{stats.low.subtotal} {status.history.quoteAsset}</Text>
+          <Text style={styles.note}>{formatTime(stats.low.capturedAt)}</Text>
+        </>}
+        <Text style={styles.note}>Максимальная наблюдавшаяся просадка в процентах</Text>
+        {stats.maxDrawdown ? <>
+          <Text style={[styles.heading, { color: colors.negative }]}>{changeText(stats.maxDrawdown, status.history.quoteAsset)}</Text>
+          <Text style={styles.note}>{formatTime(stats.maxDrawdown.from)} — {formatTime(stats.maxDrawdown.to)}</Text>
+        </> : <Text style={styles.heading}>{stats.drawdownComparable ? 'Снижение не наблюдалось' : 'Недостаточно полных оценок с положительной исходной стоимостью'}</Text>}
+        <Text style={styles.note}>Сравниваются только сохранённые полные оценки за выбранный период. Внутридневные изменения и пропуски неизвестны; изменения балансов не отделены от цен. Не оценка доходности или риска.</Text>
+      </View>}
       {chart.recorded > 0 && <IndependentSpotPortfolioTimeline key={window} chart={chart} quote={status.history.quoteAsset} />}
       {chart.items.map(row => <View key={row.day} style={styles.row} accessible
         accessibilityLabel={`${row.date}, ${row.subtotal} ${status.history.quoteAsset}, ${row.unpriced ? 'частичная оценка' : 'полная оценка'}${row.changeFromPrevious ? ', изменение с ' + formatTime(row.changeFromPrevious.from) + ': ' + changeText(row.changeFromPrevious, status.history.quoteAsset) : ''}`}>
@@ -101,6 +120,7 @@ const styles = StyleSheet.create({
   warning: { ...typography.caption, color: colors.warning },
   picker: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs },
   row: { gap: spacing.xs },
+  stats: { gap: spacing.xs, backgroundColor: colors.surfaceSunken, borderRadius: radius.md, padding: spacing.sm },
   line: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: spacing.xs },
   track: { height: 10, borderRadius: radius.pill, backgroundColor: colors.surfaceHigh, overflow: 'hidden' },
   bar: { height: 10, borderRadius: radius.pill, backgroundColor: colors.info },

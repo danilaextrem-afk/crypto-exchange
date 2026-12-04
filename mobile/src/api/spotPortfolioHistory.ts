@@ -123,3 +123,46 @@ export function portfolioTimelineSelection(slots: readonly PortfolioTimelineSlot
   }
   return slots[slots.length - 1] ?? null;
 }
+
+/** Observed valuation statistics, not investment returns: ignores partial and absent samples. */
+export function portfolioObservationStats(chart: PortfolioHistoryChart) {
+  const points = chart.items.filter(point => point.unpriced === 0);
+  const values = points.map(point => parseDecimal(point.subtotal)!);
+  const scale = values.reduce((max, value) => Math.max(max, value.scale), 0);
+  const units = values.map(value => value.units * 10n ** BigInt(scale - value.scale));
+  let highIndex = 0;
+  let lowIndex = 0;
+  let runningPeakIndex = 0;
+  let drawdownFrom = -1;
+  let drawdownTo = -1;
+  let bestDrop = 0n;
+  let bestPeak = 1n;
+  let comparable = false;
+  for (let index = 1; index < points.length; index++) {
+    const current = units[index]!;
+    const runningPeak = units[runningPeakIndex]!;
+    if (current > units[highIndex]!) highIndex = index;
+    if (current < units[lowIndex]!) lowIndex = index;
+    if (runningPeak > 0n) {
+      comparable = true;
+      const drop = runningPeak - current;
+      // Compare exact fractions, not their rounded display percentages.
+      if (drop > 0n && drop * bestPeak > bestDrop * runningPeak) {
+        drawdownFrom = runningPeakIndex;
+        drawdownTo = index;
+        bestDrop = drop;
+        bestPeak = runningPeak;
+      }
+    }
+    if (current > runningPeak) runningPeakIndex = index;
+  }
+  return {
+    high: points[highIndex] ?? null,
+    low: points[lowIndex] ?? null,
+    complete: points.length,
+    partial: chart.recorded - points.length,
+    missing: chart.days - chart.recorded,
+    drawdownComparable: comparable,
+    maxDrawdown: drawdownFrom >= 0 ? valueChange(points[drawdownFrom]!, points[drawdownTo]!) : null,
+  };
+}
