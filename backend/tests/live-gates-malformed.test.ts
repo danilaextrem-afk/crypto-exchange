@@ -47,6 +47,7 @@ describe('Signed release gate document shape', () => {
     const gates = new LiveGates({
       config, now: () => clock, liveFlagOn: () => true, hasActiveLink: () => false, strongAuth: () => false,
       compliance: new DenyAllGate(),
+      acceptSequence: () => true,
       readFile: gatesReader({ text: gatesDoc({ technical: { ...approval, expiresAt: '2026-11-29T12:01Z' } }) }),
     });
     assert.equal(gates.global().open, true);

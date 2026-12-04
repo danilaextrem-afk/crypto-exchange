@@ -4,7 +4,7 @@
  *
  *   global : LIVE_TRADING_ENABLED=true
  *            a signed-off gates file listing the six release gates (Technical, Security, Financial,
- *            Integration, Legal, Operations), each PASSED with evidence and an unexpired signoff
+ *            Integration, Legal, Operations), each PASSED with evidence; absent / invalid = closed
  *            admin flag live_trading (changed only with password re-check + audit)
  *   user   : a linked venue account (except for the link request itself)
  *            two-factor sign-in (TOTP) or a passkey
@@ -33,6 +33,8 @@ export type GateCode =
   | 'GATES_SIGNATURE_MISSING'
   | 'GATES_SIGNATURE_INVALID'
   | 'GATES_ENV_MISMATCH'
+  | 'GATES_SEQUENCE_REJECTED'
+  | 'GATES_SEQUENCE_UNAVAILABLE'
   | 'GATE_NOT_PASSED'
   | 'FLAG_LIVE_TRADING_OFF'
   | 'ACCOUNT_NOT_LINKED'
@@ -57,6 +59,8 @@ export interface ReleaseGateView {
   readonly signedAt: string | null;
 }
 
+type AcceptSequence = (environment: LiveConfig['venueEnv'], sequence: number, digest: string) => boolean;
+
 export interface GateDeps {
   readonly config: LiveConfig | undefined;
   readonly liveFlagOn: () => boolean;
@@ -66,6 +70,7 @@ export interface GateDeps {
   readonly strongAuth: (userId: string, sessionId: string) => boolean;
   readonly compliance: ComplianceGate;
   readonly now: () => number;
+  readonly acceptSequence: AcceptSequence;
   /** Tests replace the file system. */
   readonly readFile?: (path: string) => string | null;
 }
@@ -93,13 +98,14 @@ function readText(path: string): string | null {
 }
 
 /** Parses the gates file; returns per-gate results or a file-level reason. */
-export function readReleaseGates(config: LiveConfig, now: number, read: (path: string) => string | null = readText): { views: ReleaseGateView[]; reasons: GateReason[] } {
+export function readReleaseGates(config: LiveConfig, now: number, read: (path: string) => string | null = readText, acceptSequence?: AcceptSequence): { views: ReleaseGateView[]; reasons: GateReason[] } {
   const closedAll = (code: GateCode): { views: ReleaseGateView[]; reasons: GateReason[] } => ({ views: RELEASE_GATES.map((gate) => ({ gate, passed: false, signedAt: null })), reasons: [{ code }] });
   if (config.gatesFile === undefined) return closedAll('GATES_FILE_MISSING');
   const text = read(config.gatesFile);
   if (text === null) return closedAll('GATES_FILE_MISSING');
   if (text.length > 200_000) return closedAll('GATES_FILE_INVALID');
-  if (config.gatesFileSha256 !== undefined && createHash('sha256').update(text, 'utf8').digest('hex') !== config.gatesFileSha256) return closedAll('GATES_FILE_HASH_MISMATCH');
+  const digest = createHash('sha256').update(text, 'utf8').digest('hex');
+  if (config.gatesFileSha256 !== undefined && digest !== config.gatesFileSha256) return closedAll('GATES_FILE_HASH_MISMATCH');
   // A detached Ed25519 signature over the exact file bytes, verified with the configured public key.
   if (config.gatesPublicKey === undefined) return closedAll('GATES_PUBLIC_KEY_MISSING');
   const signature = read(config.gatesSignatureFile ?? `${config.gatesFile}.sig`);
@@ -120,10 +126,19 @@ export function readReleaseGates(config: LiveConfig, now: number, read: (path: s
   }
   if (typeof doc !== 'object' || doc === null || Array.isArray(doc)) return closedAll('GATES_FILE_INVALID');
   const root = doc as Record<string, unknown>;
-  if (root.version !== 1 || root.venue !== 'bybit') return closedAll('GATES_FILE_INVALID');
+  const sequence = root.sequence;
+  if (root.version !== 1 || root.venue !== 'bybit' || typeof sequence !== 'number' || !Number.isSafeInteger(sequence) || sequence < 1) return closedAll('GATES_FILE_INVALID');
   if (root.venueEnv !== config.venueEnv) return closedAll('GATES_ENV_MISMATCH');
   const gates = root.gates;
   if (typeof gates !== 'object' || gates === null || Array.isArray(gates)) return closedAll('GATES_FILE_INVALID');
+  // Record even a newer signed denial, so it remains authoritative after a file replacement.
+  if (acceptSequence !== undefined) {
+    try {
+      if (!acceptSequence(config.venueEnv, sequence, digest)) return closedAll('GATES_SEQUENCE_REJECTED');
+    } catch {
+      return closedAll('GATES_SEQUENCE_UNAVAILABLE');
+    }
+  }
   const views: ReleaseGateView[] = [];
   const reasons: GateReason[] = [];
   for (const gate of RELEASE_GATES) {
@@ -165,7 +180,7 @@ export class LiveGates {
     const reasons: GateReason[] = [];
     const config = this.d.config;
     if (config === undefined || !config.enabled) reasons.push({ code: 'LIVE_ENV_DISABLED' });
-    const release = config === undefined ? { views: RELEASE_GATES.map((gate) => ({ gate, passed: false, signedAt: null })), reasons: [{ code: 'GATES_FILE_MISSING' as const }] } : readReleaseGates(config, this.d.now(), this.d.readFile ?? readText);
+    const release = config === undefined ? { views: RELEASE_GATES.map((gate) => ({ gate, passed: false, signedAt: null })), reasons: [{ code: 'GATES_FILE_MISSING' as const }] } : readReleaseGates(config, this.d.now(), this.d.readFile ?? readText, this.d.acceptSequence);
     reasons.push(...release.reasons);
     if (!this.d.liveFlagOn()) reasons.push({ code: 'FLAG_LIVE_TRADING_OFF' });
     return { open: reasons.length === 0, reasons, releaseGates: release.views };
@@ -180,7 +195,7 @@ export class LiveGates {
     const config = this.d.config;
     const reasons: GateReason[] = [];
     if (config === undefined || !config.enabled) reasons.push({ code: 'LIVE_ENV_DISABLED' });
-    else reasons.push(...readReleaseGates(config, this.d.now(), this.d.readFile ?? readText).reasons);
+    else reasons.push(...readReleaseGates(config, this.d.now(), this.d.readFile ?? readText, this.d.acceptSequence).reasons);
     return { open: reasons.length === 0, reasons };
   }
 

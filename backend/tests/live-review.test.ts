@@ -214,6 +214,24 @@ describe('Review findings', () => {
     }
   });
 
+  it('keeps LIVE closed after a newer signed release decision withdraws approval', async () => {
+    const isolated = await liveHarness();
+    try {
+      assert.equal(isolated.live.gates.global().open, true);
+      const approval = isolated.gateFile.text;
+      const withdrawn = JSON.parse(approval ?? '');
+      withdrawn.sequence = 2;
+      withdrawn.gates.legal.status = 'PENDING';
+      isolated.gateFile.text = JSON.stringify(withdrawn);
+      assert.deepEqual(isolated.live.gates.global().reasons, [{ code: 'GATE_NOT_PASSED', gate: 'legal' }]);
+
+      isolated.gateFile.text = approval;
+      assert.deepEqual(isolated.live.gates.global().reasons, [{ code: 'GATES_SEQUENCE_REJECTED' }]);
+    } finally {
+      await isolated.close();
+    }
+  });
+
   it('#4 unlink is refused while the link has open orders; cancel-all then unlink; secret kept until then', async () => {
     const { order } = await place(other, 'idem-r4-open01');
     const link = h.live.store.activeLink(other);
