@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
-import { advanceDeposit, advanceWithdrawal, applyEffects, broadcastWithdrawal, detectDeposit, requestWithdrawal } from '../src/funding/processing.ts';
+import { advanceDeposit, advanceWithdrawal, applyEffects, broadcastWithdrawal, detectDeposit, requestWithdrawal, reviewUnknownWithdrawal } from '../src/funding/processing.ts';
 import type { DepositOperation, LedgerEffect, WithdrawalOperation } from '../src/funding/processing.ts';
 import { SandboxChain } from '../src/funding/sandbox-chain.ts';
 import { D } from './helpers.ts';
@@ -162,6 +162,60 @@ describe('Phase 12 funding sandbox: withdrawals', () => {
     const end = applyEffects({ free: D('1'), held: D('0') }, [...held.effects, ...failed.effects]);
     assert.deepEqual([end.free.toString(), end.held.toString()], ['1', '0']);
     assert.deepEqual(broadcastWithdrawal(failed.operation, chain).effects, [], 'a failed operation is not sent later by itself');
+  });
+
+  it('refuses misconfigured withdrawal policy without reserving any funds', () => {
+    const chain = new SandboxChain(2);
+    const invalidPolicies = [
+      { ...withdrawalRules, fee: D('-0.1') },
+      { ...withdrawalRules, minAmount: D('-1') },
+      { ...withdrawalRules, maxAmount: D('0') },
+      { ...withdrawalRules, minAmount: D('3'), maxAmount: D('2') },
+      { ...withdrawalRules, dailyRemaining: D('-1') },
+    ];
+    for (const policy of invalidPolicies) {
+      const result = requestWithdrawal(request(), policy, chain);
+      assert.equal(result.operation.status, 'REJECTED');
+      assert.deepEqual(result.effects, []);
+      assert.match(result.note ?? '', /invalid withdrawal policy/);
+    }
+    const zeroFee = requestWithdrawal(request(), { ...withdrawalRules, fee: D('0') }, chain);
+    assert.equal(zeroFee.operation.status, 'HELD');
+  });
+
+  it('keeps a corrupted stored withdrawal on hold at every stage, with no external calls or settlement', () => {
+    const chain = new SandboxChain(2);
+    const held = requestWithdrawal(request(), withdrawalRules, chain).operation;
+    for (const invalid of [
+      { ...held, fee: D('-0.1') },
+      { ...held, fee: held.amount },
+      { ...held, amount: D('0') },
+    ]) {
+      let calls = 0;
+      const attempted = broadcastWithdrawal(invalid, { broadcast: () => { calls++; return { txId: 'unexpected' }; } });
+      assert.deepEqual(attempted.operation, invalid);
+      assert.deepEqual(attempted.effects, []);
+      assert.equal(calls, 0);
+      assert.match(attempted.note ?? '', /funds remain held/);
+      const sent = { ...invalid, status: 'BROADCAST' as const, txId: 'synthetic-tx' };
+      const transfer = {
+        txId: sent.txId, asset: sent.asset, address: sent.address, amount: sent.amount.sub(sent.fee),
+        confirmations: 2, canonical: true,
+      };
+      const advanced = advanceWithdrawal(sent, transfer, chain);
+      assert.deepEqual(advanced.operation, sent);
+      assert.deepEqual(advanced.effects, []);
+      assert.match(advanced.note ?? '', /funds remain held/);
+      const unknown = { ...invalid, status: 'BROADCAST_UNKNOWN' as const };
+      const reviewed = reviewUnknownWithdrawal(unknown, {
+        sandbox: true, finality: 2,
+        getBroadcastAssociation: () => { calls++; return { operationId: unknown.operationId, txId: transfer.txId }; },
+        getTransfer: () => { calls++; return transfer; },
+      });
+      assert.deepEqual(reviewed.operation, unknown);
+      assert.deepEqual(reviewed.effects, []);
+      assert.equal(calls, 0);
+    }
   });
 
   it('refuses before holding anything: bad address, limits, fee, balance', () => {

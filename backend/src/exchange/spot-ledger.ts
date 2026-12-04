@@ -73,6 +73,8 @@ export class SpotLedger {
       };
       for (const row of this.db.all<JournalRow>('SELECT asset, from_account, from_bucket, to_account, to_bucket, amount FROM exchange_spot_journal')) {
         const amount = Decimal.parse(row.amount);
+        // Matching projections alone do not prove that a journal posting is valid.
+        if (!amount.isPositive()) throw new RangeError('Nonpositive spot journal amount');
         const from = entry(row.from_account, row.asset, row.from_bucket);
         const to = entry(row.to_account, row.asset, row.to_bucket);
         from.expected = from.expected.sub(amount);
@@ -81,7 +83,12 @@ export class SpotLedger {
       for (const row of this.db.all<{ account_id: string; asset: string; bucket: string; amount: string }>(
         'SELECT account_id, asset, bucket, amount FROM exchange_spot_balances',
       )) {
-        entry(row.account_id, row.asset, row.bucket).actual = Decimal.parse(row.amount);
+        const amount = Decimal.parse(row.amount);
+        // Issuance is the synthetic contra-account; all customer/fee balances must be nonnegative.
+        if (row.bucket === 'ISSUANCE' ? amount.isPositive() : amount.isNegative()) {
+          throw new RangeError('Invalid spot balance sign');
+        }
+        entry(row.account_id, row.asset, row.bucket).actual = amount;
       }
       return [...balances.values()].filter(({ expected, actual }) => !expected.eq(actual))
         .map(({ expected, actual, ...account }) => ({ ...account, expected: expected.toString(), actual: actual.toString() }));
