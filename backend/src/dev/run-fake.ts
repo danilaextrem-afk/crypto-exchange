@@ -17,6 +17,12 @@ import { FakeCoinGeckoServer } from './fake-coingecko-server.ts';
 import { FakeVenuesServer } from './fake-venues-server.ts';
 import { startFakeControl } from './fake-control.ts';
 
+const independentSpot = process.env.INDEPENDENT_SPOT_SANDBOX === '1';
+const multiMarket = process.env.INDEPENDENT_SPOT_MULTI_MARKET === '1';
+if (multiMarket && !independentSpot) throw new Error('Multi-market dev mode requires the independent Spot sandbox');
+const btc = { symbol: 'BTCUSDT', base: 'BTC', quote: 'USDT', tickSize: '0.01', quantityStep: '0.001', minNotional: '1' };
+const eth = { ...btc, symbol: 'ETHUSDT', base: 'ETH' };
+
 const bybit = new FakeBybitServer({
   deltaIntervalMs: 200,
   symbols: { BTCUSDT: { price: 60_000, step: 0.5 }, ETHUSDT: { price: 3_000, step: 0.05 }, SOLUSDT: { price: 150, step: 0.01 } },
@@ -40,7 +46,6 @@ await new Promise<void>((resolve) => tickets.listen(0, '127.0.0.1', resolve));
 const ticketsUrl = `http://127.0.0.1:${(tickets.address() as AddressInfo).port}/tickets`;
 
 process.umask(0o077); // the dev database holds accounts and AI conversations too
-const independentSpot = process.env.INDEPENDENT_SPOT_SANDBOX === '1';
 const config = loadConfig({
   DATABASE_PATH: './data/veltrix-dev.db',
   ...process.env,
@@ -58,7 +63,7 @@ const config = loadConfig({
   LIQUIDITY_POLL_MS: process.env.LIQUIDITY_POLL_MS ?? '2000',
   SUPPORT_WEBHOOK_URL: process.env.SUPPORT_WEBHOOK_URL ?? ticketsUrl,
   ...(independentSpot ? {
-    HOST: '127.0.0.1', DATABASE_PATH: './data/veltrix-independent-sandbox.db',
+    HOST: '127.0.0.1', DATABASE_PATH: multiMarket ? './data/veltrix-independent-multi-market.db' : './data/veltrix-independent-sandbox.db',
     LIVE_TRADING_ENABLED: 'false', REMOTE_BACKUP: 'off', EMAIL_VERIFICATION: 'off',
   } : {}),
 });
@@ -70,9 +75,7 @@ const fakeAi = fakeAiMode !== null;
 const app = createApp(config, {
   logger: createLogger({ level: config.logLevel }),
   ...(fakeAi ? { aiProvider: new FakeAiProvider({ down: fakeAiMode === 'down', delayMs: Number(process.env.FAKE_AI_DELAY_MS ?? 0) || 0 }) } : {}),
-  ...(independentSpot ? { sandboxSpot: {
-    symbol: 'BTCUSDT', base: 'BTC', quote: 'USDT', tickSize: '0.01', quantityStep: '0.001', minNotional: '1',
-  } } : {}),
+  ...(independentSpot ? { sandboxSpot: multiMarket ? [btc, eth] : btc } : {}),
 });
 const { port, host } = await app.start();
 const base = `http://${host}:${port}`;
