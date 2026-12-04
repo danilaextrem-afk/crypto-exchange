@@ -216,9 +216,7 @@ jobs:
             maestro test tools/android-e2e/independent-spot/assets-entry.yaml --format junit --output evidence/assets.xml --test-output-dir "$GITHUB_WORKSPACE/evidence" --debug-output "$GITHUB_WORKSPACE/evidence"
             maestro test tools/android-e2e/tab-keyboard/flow.yaml --format junit --output evidence/tabs.xml --test-output-dir "$GITHUB_WORKSPACE/evidence" --debug-output "$GITHUB_WORKSPACE/evidence"
             maestro test tools/android-e2e/independent-spot/flow.yaml --format junit --output evidence/report.xml --test-output-dir "$GITHUB_WORKSPACE/evidence" --debug-output "$GITHUB_WORKSPACE/evidence"
-            if [ "$RC2_ACCEPTANCE" = true ]; then
-              bash tools/android-e2e/converter/run.sh
-            fi
+            if [ "$RC2_ACCEPTANCE" = true ]; then bash tools/android-e2e/converter/run.sh; fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
