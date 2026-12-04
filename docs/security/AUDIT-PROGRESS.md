@@ -4,7 +4,7 @@ Branch `security/independent-audit`, based on `integration/veltrix-2.0-rc2` @ `c
 
 ## Baseline (re-run, not trusted)
 Backend 1140/1140 + app logic 311/311 = **1451** (matches the stated RC2 baseline). Backend `tsc`: 0 errors.
-After this audit's fix: backend 1142/1142, app 311/311, `tsc` 0 errors. CI could not be used (see blockers).
+After this audit's changes: backend 1143/1143, app 311/311, `tsc` 0 errors. CI could not be used (see blockers).
 
 ## Findings
 | ID | Severity | CVSS 3.1 | Component | Status |
@@ -13,6 +13,7 @@ After this audit's fix: backend 1142/1142, app 311/311, `tsc` 0 errors. CI could
 | SA-02 | Low | 3.1 | `exchange/` spot: no cap on open orders per account | Open (documented) |
 | SA-03 | Low | 3.7 | CI: third-party actions pinned by tag, signing key on disk during build | Open |
 | SA-04 | Info | – | Custody and withdrawals | Not implemented (blocker for real funds) |
+| SA-05 | Hypothesis, not a defect | – | Admin gate vs. sessions made before 2FA | Already mitigated; now pinned by a test |
 
 **SA-01 — unbounded write buffer on PING flood (CWE-400).** The slow-consumer limit (`maxBufferedBytes`) was checked only in `send()`. A client that sent PING frames (125-byte payloads) and never read the PONGs made the server buffer every echo: 10.16 MB held by one connection against a 64 KB limit in the reproduction. Fix: the same check now runs before each PONG (`dropIfSlow`). Regression test `backend/tests/ws-ping-flood.test.ts` fails on the old code (10 160 000 bytes buffered) and passes now. Related earlier fix on this branch lineage: fragment-count cap (`ws-fragment-flood.test.ts`).
 
@@ -22,7 +23,10 @@ After this audit's fix: backend 1142/1142, app 311/311, `tsc` 0 errors. CI could
 
 **SA-04 (custody).** There are no withdrawal routes: `/v1/exchange/availability` reports funding, deposits, withdrawals and transfers as closed. `funding/processing.ts` holds pure state machines only (hold → broadcast → settle, unknown outcome stays held, one-time approval bound to wallet/operation/address/amount/expiry). Missing for any real-money use: key custody (HSM/MPC/multisig), hot/cold split, independent second approval, per-asset velocity limits across all admins, an emergency freeze that an admin cannot lift alone. Today a compromised server or one admin cannot move real funds only because no such path exists.
 
+**SA-05 (checked and refuted).** `staff()` (admin gate) asks whether the ACCOUNT has 2FA, not whether the SESSION passed a second factor (LIVE does check the session). That would let a password-only session made before 2FA into the panel. It does not: `POST /v1/me/mfa/enable` and `/disable` call `revokeOtherSessions`, so such a session dies. Nothing tested this, so `backend/tests/audit-mfa-session.test.ts` now does; it fails if the revoke is removed. Residual: the one session that enabled 2FA stays password-flagged but has just proved the TOTP code. Hardening idea: make `staff()` use `sessionSecondFactor` like LIVE (needs test helper changes: many tests reuse the enabling session).
+
 ## Reviewed, no defect found
+- Admin: all 13 `/v1/admin/*` routes call `staff()` with a permission; roles: support/moderator limited, `admin` full; role change needs `roles.manage` + password, audited, last admin cannot be removed, admins cannot be suspended or suspend themselves.
 - Spot sandbox: `spot-ledger` (double entry, replay by reference, conflict detection), `spot-match` (price-time priority, FOK, POST_ONLY, self-trade), `spot-settlement` (reserve / price-improvement release / fees from the received asset, atomic with queue result and outbox), `spot-command-queue` (idempotency per account+key, one transaction per command), `spot-fees`, public history (no account or order ids leaked), ownership checks on orders, commands and executions (IDOR).
 - Funding: `processing.ts`, `sandbox-spot-deposits.ts` (credited once after finality, reorg before finality never credited, after credit goes to REVIEW, idempotent issuance key). Note: a deposit marked DROPPED is terminal; a real chain that re-includes the transfer would need a manual path (liveness, sandbox only).
 - Auth: opaque 256-bit session tokens stored as SHA-256, sliding expiry with a hard limit, revoke-others on password change, email code compared in constant time with an attempt counter (no await between read and write, so no race), equal-time path for unknown e-mail. No JWT and no password-recovery flow exist (accounts cannot be recovered by e-mail).
@@ -37,4 +41,4 @@ LIVE trading layer in this branch (earlier lineage audit found no defect; change
 1. No custody controls (SA-04). 2. No independent professional review. 3. CI has not run: GitHub billing block, so no CI evidence for this branch. 4. Android and Passkeys unverified on real devices. 5. LIVE never exercised against a real or test venue with keys.
 
 ## Next tasks
-Admin permission matrix test; backup/restore adversarial test (tampered archive); SA-02 cap once the mixed-book branches land; pin actions by SHA.
+Backup/restore adversarial test (tampered archive); SA-02 cap once the mixed-book branches land; pin actions by SHA.
