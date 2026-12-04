@@ -1,6 +1,7 @@
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
+import { sha256Snapshot } from './backup-fingerprint.ts';
 import { requireStandaloneSpotBackup, verifySpotBackupSchema } from './spot-restore-schema.ts';
 
 /**
@@ -17,6 +18,7 @@ export interface BackupReport {
   readonly users: number;
   readonly orders: number;
   readonly createdAt: string;
+  readonly sha256?: string;
   /** Older backups removed by rotation. */
   readonly removed: string[];
 }
@@ -56,10 +58,11 @@ export function verifyBackup(file: string, options: { requireSpot?: boolean } = 
 
 /**
  * Copies `databasePath` to `<outDir>/veltrix-YYYYMMDD-HHMMSS.db` (UTC), verifies the copy and keeps
- * the newest `keep` backups. The copy is written under a temporary name and renamed only after the
- * check, so a half-written file never looks like a backup. Files are readable by the owner only.
+ * the newest `keep` backups. A private staging directory isolates concurrent writers. The verified
+ * copy is linked into place without replacing an earlier backup for the same second.
  */
-export async function backupDatabase(databasePath: string, outDir: string, keep = 14, now = new Date()): Promise<BackupReport> {
+export async function backupDatabase(databasePath: string, outDir: string, keep = 14, now = new Date(),
+  options: { includeSha256?: boolean } = {}): Promise<BackupReport> {
   if (databasePath === ':memory:') throw new Error('DATABASE_PATH=:memory: has nothing to back up');
   if (!existsSync(databasePath)) throw new Error(`database not found: ${databasePath}`);
   if (!Number.isInteger(keep) || keep < 1) throw new Error('keep must be a positive integer');
@@ -69,6 +72,7 @@ export async function backupDatabase(databasePath: string, outDir: string, keep 
   const staging = mkdtempSync(join(outDir, '.veltrix-backup-'));
   const temp = join(staging, 'snapshot.db');
   let report: VerifyReport;
+  let sha256: string | undefined;
   try {
     const source = new DatabaseSync(databasePath, { readOnly: true });
     try {
@@ -85,6 +89,11 @@ export async function backupDatabase(databasePath: string, outDir: string, keep 
     }
     report = verifyBackup(temp);
     chmodSync(temp, 0o600);
+    if (options.includeSha256) {
+      const fd = openSync(temp, 'r');
+      try { sha256 = sha256Snapshot(fd); }
+      finally { closeSync(fd); }
+    }
     // Staging is on the same filesystem. Unlike rename, link fails atomically on EEXIST.
     try {
       linkSync(temp, target);
@@ -102,7 +111,7 @@ export async function backupDatabase(databasePath: string, outDir: string, keep 
     .sort();
   const removed = backups.slice(0, Math.max(0, backups.length - keep));
   for (const name of removed) rmSync(join(outDir, name), { force: true });
-  return { file: target, bytes: statSync(target).size, ...report, createdAt: now.toISOString(), removed };
+  return { file: target, bytes: statSync(target).size, ...report, ...(sha256 === undefined ? {} : { sha256 }), createdAt: now.toISOString(), removed };
 }
 
 /** Restores is deliberately a manual step (stop the server, copy, start): see docs/DEPLOY.md. */

@@ -1,11 +1,11 @@
 // Usage: node scripts/spot-offline-restore-preflight.ts --offline-copy /absolute/temp/snapshot.sqlite [--sha256 <expected>]
 // Exit 0: snapshot passed the technical checks. Exit 1: NO-GO. Exit 2: usage.
 // Pending work is informational: one offline copy cannot establish worker liveness.
-import { createHash } from 'node:crypto';
-import { closeSync, fstatSync, openSync, readSync, statSync, type BigIntStats } from 'node:fs';
+import { closeSync, fstatSync, openSync, statSync, type BigIntStats } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
+import { sha256Snapshot } from '../src/ops/backup-fingerprint.ts';
 import { verifySpotBackupSchema } from '../src/ops/spot-restore-schema.ts';
 import { offlinePath, reconcile } from './spot-reconcile-report.ts';
 import { noSidecars, pendingInSnapshot } from './spot-queue-health.ts';
@@ -18,11 +18,8 @@ function matchesFingerprint(path: string, before: BigIntStats, expected: string)
   const fd = openSync(path, 'r');
   try {
     if (!sameSnapshot(before, fstatSync(fd, { bigint: true }))) return false;
-    const hash = createHash('sha256');
-    const buffer = Buffer.allocUnsafe(256 * 1024);
-    let read: number;
-    while ((read = readSync(fd, buffer, 0, buffer.length, null)) !== 0) hash.update(buffer.subarray(0, read));
-    return sameSnapshot(before, fstatSync(fd, { bigint: true })) && hash.digest('hex') === expected;
+    const actual = sha256Snapshot(fd);
+    return sameSnapshot(before, fstatSync(fd, { bigint: true })) && actual === expected;
   } finally { closeSync(fd); }
 }
 
