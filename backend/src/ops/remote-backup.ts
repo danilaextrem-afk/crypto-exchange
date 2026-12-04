@@ -31,6 +31,8 @@ export interface RemoteBackupConfig {
   readonly tag: string;
   readonly intervalMin: number;
   readonly keep: number;
+  /** Independently recorded last known good VXS2 name; a rollback floor, never from the store. */
+  readonly minSnapshot?: string;
 }
 
 export const GITHUB_API = 'https://api.github.com';
@@ -43,7 +45,7 @@ const AAD = Buffer.from('veltrix-db-snapshot-v1');
 /** Format 2: the snapshot NAME (which decides "the newest") is part of the authenticated data, so a copy of an old snapshot renamed as newer fails to open. */
 const MAGIC_NAMED = Buffer.from('VXS2');
 const namedAad = (name: string): Buffer => Buffer.from(`veltrix-db-snapshot-v2|${name}`, 'utf8');
-const NAME_RE = /^veltrix-\d{8}-\d{6}\.vxs$/;
+export const REMOTE_SNAPSHOT_NAME_RE = /^veltrix-\d{8}-\d{6}\.vxs$/;
 
 export function remoteBackupRules(config: RemoteBackupConfig): OutboundRule[] {
   if (config.provider !== 'github' || config.repo === undefined) return [];
@@ -73,11 +75,13 @@ export function sealSnapshot(plain: Buffer, secret: string, name?: string): stri
   return Buffer.concat([name === undefined ? MAGIC : MAGIC_NAMED, iv, cipher.getAuthTag(), body]).toString('base64');
 }
 
-/** `name` is the file name the snapshot was found under: a "VXS2" snapshot opens only under the name it was sealed with. Legacy "VXS1" snapshots ignore it. */
+/** Automatic recovery supplies a name and accepts only VXS2. Nameless VXS1 is reserved for explicit offline recovery. */
 export function openSnapshot(sealed: string, secret: string, name?: string): Buffer {
   const raw = Buffer.from(sealed.trim(), 'base64');
   const named = raw.length >= 32 && raw.subarray(0, 4).equals(MAGIC_NAMED);
   if (raw.length < 32 || !(named || raw.subarray(0, 4).equals(MAGIC))) throw new Error('not a VeltriX snapshot');
+  if (named && name === undefined) throw new Error('named snapshot requires its authenticated file name; wrong recovery mode');
+  if (!named && name !== undefined) throw new Error('legacy VXS1 snapshot is not eligible for automatic recovery; independently verify and recover it offline');
   const decipher = createDecipheriv('aes-256-gcm', keyBytes(secret), raw.subarray(4, 16), { authTagLength: 16 });
   decipher.setAAD(named ? namedAad(name ?? '') : AAD);
   decipher.setAuthTag(raw.subarray(16, 32));
@@ -157,7 +161,7 @@ export class GithubReleaseStore implements SnapshotStore {
     const res = await this.http.request('GET', `${GITHUB_API}/repos/${this.repo}/releases/${id}/assets?per_page=100`, { headers: this.headers() });
     if (res.status !== 200) throw this.fail('snapshot list', res.status, res.text);
     return (JSON.parse(res.text) as Array<{ id: number; name: string; size: number }>)
-      .filter((a) => NAME_RE.test(a.name))
+      .filter((a) => REMOTE_SNAPSHOT_NAME_RE.test(a.name))
       .map((a) => ({ id: a.id, name: a.name, size: a.size }))
       .sort((a, b) => (a.name < b.name ? 1 : -1));
   }
@@ -213,6 +217,7 @@ export class RemoteBackup {
   private readonly key: string;
   private readonly databasePath: string;
   private readonly keep: number;
+  private readonly minSnapshot: string | undefined;
   private readonly logger: Logger;
   private readonly workDir: string;
   private readonly now: () => Date;
@@ -222,11 +227,13 @@ export class RemoteBackup {
   lastUploadAt: string | null = null;
   lastError: string | null = null;
 
-  constructor(options: { store: SnapshotStore; key: string; databasePath: string; keep: number; logger: Logger; now?: () => Date }) {
+  constructor(options: { store: SnapshotStore; key: string; databasePath: string; keep: number; logger: Logger; now?: () => Date; minSnapshot?: string }) {
     this.store = options.store;
     this.key = options.key;
     this.databasePath = options.databasePath;
     this.keep = options.keep;
+    if (options.minSnapshot !== undefined && !REMOTE_SNAPSHOT_NAME_RE.test(options.minSnapshot)) throw new Error('invalid REMOTE_BACKUP_MIN_SNAPSHOT');
+    this.minSnapshot = options.minSnapshot;
     this.logger = options.logger;
     this.workDir = join(dirname(options.databasePath), '.remote-backup');
     this.now = options.now ?? (() => new Date());
@@ -239,14 +246,18 @@ export class RemoteBackup {
    */
   async restoreIfMissing(): Promise<{ name: string; users: number; orders: number } | null> {
     if (existsSync(this.databasePath)) return null;
-    const assets = await this.store.list();
+    const assets = (await this.store.list()).filter((asset) => REMOTE_SNAPSHOT_NAME_RE.test(asset.name)).sort((a, b) => a.name < b.name ? 1 : a.name > b.name ? -1 : 0);
+    const eligible = assets.filter((asset) => this.minSnapshot === undefined || asset.name >= this.minSnapshot);
+    if (eligible.length === 0 && this.minSnapshot !== undefined) {
+      throw new Error('Remote backup: trusted minimum snapshot unavailable; refusing to start (empty or stale snapshot listing)');
+    }
     if (assets.length === 0) {
       this.logger.info('Remote backup: no snapshots yet, starting with a new database');
       return null;
     }
     mkdirSync(dirname(this.databasePath), { recursive: true, mode: 0o700 });
     const errors: string[] = [];
-    for (const asset of assets.slice(0, 3)) {
+    for (const asset of eligible.slice(0, 3)) {
       const temp = `${this.databasePath}.restore`;
       try {
         const plain = openSnapshot(await this.store.download(asset), this.key, asset.name);
@@ -286,6 +297,7 @@ export class RemoteBackup {
       const hash = createHash('sha256').update(plain).digest('hex');
       if (hash === this.lastHash) return { outcome: 'unchanged' };
       const name = `veltrix-${stamp(now)}.vxs`;
+      if (this.minSnapshot !== undefined && name < this.minSnapshot) throw new Error('snapshot clock is older than REMOTE_BACKUP_MIN_SNAPSHOT');
       const sealed = sealSnapshot(plain, this.key, name);
       await this.store.upload(name, sealed);
       this.lastHash = hash;
