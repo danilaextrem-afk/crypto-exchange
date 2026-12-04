@@ -381,6 +381,8 @@ export interface LiveConfig {
   readonly gatesPublicKey: string | undefined;
   /** Detached signature of the gates file (base64). Default: the gates file path + ".sig". */
   readonly gatesSignatureFile: string | undefined;
+  /** Read-only external approval trust policy. Required for mainnet. */
+  readonly gatesAuthorityFile: string | undefined;
   /** Optional SHA-256 (hex) the gates file must match. */
   readonly gatesFileSha256: string | undefined;
   /** Symbols LIVE orders may use; empty = none. */
@@ -884,6 +886,7 @@ export function loadConfig(env: Env): AppConfig {
     gatesFileSha256: gatesSha,
     gatesPublicKey: r.optionalStr('LIVE_GATES_PUBLIC_KEY'),
     gatesSignatureFile: r.optionalStr('LIVE_GATES_SIGNATURE_FILE'),
+    gatesAuthorityFile: r.optionalStr('LIVE_GATES_AUTHORITY_FILE'),
     allowedSymbols: liveSymbols,
     derivativesEnabled: r.bool('LIVE_DERIVATIVES_ENABLED', false),
     maxOrderNotional: r.dec('LIVE_MAX_ORDER_NOTIONAL', '100', '0', '10000000', { exclusiveMin: true }),

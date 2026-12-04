@@ -16,6 +16,7 @@
  * the venue. Reasons are machine-readable codes; they never contain secrets.
  */
 import { createHash, createPublicKey, verify } from 'node:crypto';
+import type { KeyObject } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { LiveConfig } from '../config/config.ts';
 import { complianceRefusal } from './compliance.ts';
@@ -33,6 +34,9 @@ export type GateCode =
   | 'GATES_SIGNATURE_MISSING'
   | 'GATES_SIGNATURE_INVALID'
   | 'GATES_ENV_MISMATCH'
+  | 'GATES_AUTHORITY_INVALID'
+  | 'GATES_APPROVAL_INVALID'
+  | 'GATES_SEQUENCE_BELOW_FLOOR'
   | 'GATES_SEQUENCE_REJECTED'
   | 'GATES_SEQUENCE_UNAVAILABLE'
   | 'GATE_NOT_PASSED'
@@ -97,6 +101,32 @@ function readText(path: string): string | null {
   }
 }
 
+const SIGNATURE = /^[A-Za-z0-9+/=_-]{40,200}\s*$/;
+
+function ed25519Key(input: string): KeyObject | null {
+  try {
+    const key = createPublicKey({ key: Buffer.from(input, 'base64'), format: 'der', type: 'spki' });
+    return key.asymmetricKeyType === 'ed25519' ? key : null;
+  } catch {
+    return null;
+  }
+}
+
+function readAuthority(text: string | null): { key: KeyObject; minimumSequence: number } | null {
+  if (text === null || text.length > 2_048) return null;
+  try {
+    const data: unknown = JSON.parse(text);
+    if (typeof data !== 'object' || data === null || Array.isArray(data)) return null;
+    const { publicKey, minimumSequence } = data as Record<string, unknown>;
+    if (typeof minimumSequence !== 'number' || !Number.isSafeInteger(minimumSequence) || minimumSequence < 1 ||
+        typeof publicKey !== 'string') return null;
+    const key = ed25519Key(publicKey);
+    return key === null ? null : { key, minimumSequence };
+  } catch {
+    return null;
+  }
+}
+
 /** Parses the gates file; returns per-gate results or a file-level reason. */
 export function readReleaseGates(config: LiveConfig, now: number, read: (path: string) => string | null = readText, acceptSequence?: AcceptSequence): { views: ReleaseGateView[]; reasons: GateReason[] } {
   const closedAll = (code: GateCode): { views: ReleaseGateView[]; reasons: GateReason[] } => ({ views: RELEASE_GATES.map((gate) => ({ gate, passed: false, signedAt: null })), reasons: [{ code }] });
@@ -109,15 +139,10 @@ export function readReleaseGates(config: LiveConfig, now: number, read: (path: s
   // A detached Ed25519 signature over the exact file bytes, verified with the configured public key.
   if (config.gatesPublicKey === undefined) return closedAll('GATES_PUBLIC_KEY_MISSING');
   const signature = read(config.gatesSignatureFile ?? `${config.gatesFile}.sig`);
-  if (signature === null || !/^[A-Za-z0-9+/=_-]{40,200}\s*$/.test(signature)) return closedAll('GATES_SIGNATURE_MISSING');
-  let valid = false;
-  try {
-    const key = createPublicKey({ key: Buffer.from(config.gatesPublicKey, 'base64'), format: 'der', type: 'spki' });
-    valid = key.asymmetricKeyType === 'ed25519' && verify(null, Buffer.from(text, 'utf8'), key, Buffer.from(signature.trim(), 'base64'));
-  } catch {
-    valid = false;
-  }
-  if (!valid) return closedAll('GATES_SIGNATURE_INVALID');
+  if (signature === null || !SIGNATURE.test(signature)) return closedAll('GATES_SIGNATURE_MISSING');
+  const bytes = Buffer.from(text, 'utf8');
+  const primaryKey = ed25519Key(config.gatesPublicKey);
+  if (primaryKey === null || !verify(null, bytes, primaryKey, Buffer.from(signature.trim(), 'base64'))) return closedAll('GATES_SIGNATURE_INVALID');
   let doc: unknown;
   try {
     doc = JSON.parse(text);
@@ -129,6 +154,14 @@ export function readReleaseGates(config: LiveConfig, now: number, read: (path: s
   const sequence = root.sequence;
   if (root.version !== 1 || root.venue !== 'bybit' || typeof sequence !== 'number' || !Number.isSafeInteger(sequence) || sequence < 1) return closedAll('GATES_FILE_INVALID');
   if (root.venueEnv !== config.venueEnv) return closedAll('GATES_ENV_MISMATCH');
+  if (config.venueEnv === 'mainnet' || config.gatesAuthorityFile !== undefined) {
+    const authority = readAuthority(config.gatesAuthorityFile === undefined ? null : read(config.gatesAuthorityFile));
+    if (authority === null || authority.key.equals(primaryKey)) return closedAll('GATES_AUTHORITY_INVALID');
+    const approval = read(`${config.gatesFile}.approval.sig`);
+    if (approval === null || !SIGNATURE.test(approval) ||
+        !verify(null, bytes, authority.key, Buffer.from(approval.trim(), 'base64'))) return closedAll('GATES_APPROVAL_INVALID');
+    if (sequence < authority.minimumSequence) return closedAll('GATES_SEQUENCE_BELOW_FLOOR');
+  }
   const gates = root.gates;
   if (typeof gates !== 'object' || gates === null || Array.isArray(gates)) return closedAll('GATES_FILE_INVALID');
   // Record even a newer signed denial, so it remains authoritative after a file replacement.
