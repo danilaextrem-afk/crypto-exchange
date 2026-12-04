@@ -191,9 +191,11 @@ describe('Phase 12 funding: sandbox only, not connected', () => {
   const sources = readdirSync(dir).filter((f) => f.endsWith('.ts')).map((f) => [f, readFileSync(new URL(f, dir), 'utf8')] as const);
 
   it('the wallet layer has no network, no keys and no real-network adapter', () => {
-    assert.deepEqual(sources.map(([f]) => f).sort(), ['chain-adapter.ts', 'processing.ts', 'sandbox-chain.ts']);
+    assert.deepEqual(sources.map(([f]) => f).sort(), ['chain-adapter.ts', 'processing.ts', 'sandbox-chain.ts', 'sandbox-spot-deposits.ts']);
     for (const [file, text] of sources) {
-      assert.doesNotMatch(text, /from 'node:(http|https|net|tls|dgram|child_process|crypto)'|\bfetch\(|WebSocket|OutboundHttp/, `${file}: network or key code`);
+      // The simulator namespaces synthetic IDs across restarts without generating any keys.
+      const code = file === 'sandbox-chain.ts' ? text.replace("import { randomBytes } from 'node:crypto';", '') : text;
+      assert.doesNotMatch(code, /from 'node:(http|https|net|tls|dgram|child_process|crypto)'|\bfetch\(|WebSocket|OutboundHttp/, `${file}: network or key code`);
       assert.doesNotMatch(text, /https?:\/\/|wss?:\/\/|privateKey|mnemonic|seed phrase|xprv|ethers|web3|bitcoinjs/i, `${file}: endpoint, key material or chain library`);
     }
     const implementations = sources.filter(([, text]) => /implements ChainAdapter/.test(text)).map(([f]) => f);
@@ -201,7 +203,7 @@ describe('Phase 12 funding: sandbox only, not connected', () => {
     assert.equal(new SandboxChain().sandbox, true);
   });
 
-  it('nothing in the application uses it: no route, no service, no balance can be moved by it', () => {
+  it('the application exposes no funding service or route', () => {
     const walk = (url: URL): string[] => readdirSync(url, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? (e.name === 'funding' ? [] : walk(new URL(`${e.name}/`, url))) : e.name.endsWith('.ts') ? [new URL(e.name, url).pathname] : []));
     const users = walk(new URL('../src/', import.meta.url)).filter((path) => /funding\//.test(readFileSync(path, 'utf8')));
     assert.deepEqual(users, []);

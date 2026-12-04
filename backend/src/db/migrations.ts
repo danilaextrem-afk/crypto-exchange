@@ -1190,4 +1190,25 @@ ALTER TABLE exchange_spot_commands ADD COLUMN enqueued_at INTEGER
   CHECK(enqueued_at BETWEEN 0 AND 9007199254740991);
 `,
   },
+  {
+    version: 37,
+    name: 'offline synthetic spot deposits',
+    sql: `
+CREATE TABLE exchange_spot_deposit_addresses (
+  address TEXT PRIMARY KEY NOT NULL,
+  account_id TEXT NOT NULL,
+  asset TEXT NOT NULL,
+  minimum TEXT NOT NULL
+) STRICT;
+CREATE TABLE exchange_spot_deposits (
+  tx_id TEXT PRIMARY KEY NOT NULL,
+  address TEXT NOT NULL REFERENCES exchange_spot_deposit_addresses(address),
+  amount TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('DETECTED', 'CONFIRMING', 'CREDITED', 'DROPPED', 'REVIEW')),
+  confirmations INTEGER NOT NULL CHECK(confirmations BETWEEN 0 AND 9007199254740991),
+  credited INTEGER NOT NULL CHECK(credited IN (0, 1)),
+  CHECK(status = 'REVIEW' OR credited = (status = 'CREDITED'))
+) STRICT;
+`,
+  },
 ];
