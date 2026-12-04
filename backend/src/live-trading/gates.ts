@@ -72,6 +72,13 @@ export interface GateDeps {
 
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?Z$/;
 
+function parseGateTime(value: unknown): number | null {
+  if (typeof value !== 'string' || !ISO.test(value)) return null;
+  const time = Date.parse(value);
+  // Date.parse can roll an impossible date (for example February 31) into the next month.
+  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 16) === value.slice(0, 16) ? time : null;
+}
+
 function readText(path: string): string | null {
   try {
     return readFileSync(path, 'utf8');
@@ -121,8 +128,9 @@ export function readReleaseGates(config: LiveConfig, now: number, read: (path: s
       ? value as Record<string, unknown>
       : undefined;
     const evidence = entry?.evidence;
-    const signedAt = typeof entry?.signedAt === 'string' && ISO.test(entry.signedAt) ? entry.signedAt : null;
-    const expiresAt = typeof entry?.expiresAt === 'string' && ISO.test(entry.expiresAt) ? Date.parse(entry.expiresAt) : null;
+    const signedAt = typeof entry?.signedAt === 'string' ? entry.signedAt : null;
+    const signedTime = parseGateTime(signedAt);
+    const expiresTime = parseGateTime(entry?.expiresAt);
     const passed =
       entry !== undefined &&
       entry.status === 'PASSED' &&
@@ -132,9 +140,10 @@ export function readReleaseGates(config: LiveConfig, now: number, read: (path: s
       typeof entry.signedBy === 'string' &&
       entry.signedBy.trim().length >= 2 &&
       entry.signedBy.length <= 100 &&
-      signedAt !== null &&
-      Date.parse(signedAt) <= now &&
-      (entry.expiresAt === undefined || (expiresAt !== null && expiresAt > now));
+      signedTime !== null &&
+      signedTime <= now &&
+      expiresTime !== null &&
+      now < expiresTime;
     views.push({ gate, passed, signedAt: passed ? signedAt : null });
     if (!passed) reasons.push({ code: 'GATE_NOT_PASSED', gate });
   }

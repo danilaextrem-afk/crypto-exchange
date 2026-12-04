@@ -6,8 +6,8 @@ LIVE opens only when ALL of the following hold, evaluated on every request (`src
 2. a gates file (`LIVE_GATES_FILE`) with a valid detached **Ed25519 signature** (`LIVE_GATES_SIGNATURE_FILE`,
    default `<file>.sig`, base64) verified with `LIVE_GATES_PUBLIC_KEY` (base64 SPKI DER) — no key, no signature
    or a bad signature closes every gate; optionally also pinned by `LIVE_GATES_SHA256` — in which each of the six gates
-   below has `status: "PASSED"`, non-empty `evidence`, `signedBy`, `signedAt` not in the future, an optional
-   unexpired `expiresAt`, and whose `venueEnv` matches `LIVE_VENUE_ENV`;
+   below has `status: "PASSED"`, non-empty `evidence`, `signedBy`, `signedAt` not in the future, a required, unexpired UTC
+   `expiresAt`, and whose `venueEnv` matches `LIVE_VENUE_ENV`;
 3. the admin flag `live_trading` (staff, a session authenticated with a second factor, password re-check, audit entry);
 4. per user: an active venue link, a session authenticated with TOTP or a passkey, and the compliance layer's gate allowing the action
    (KYC, age, sanctions screening, consents, jurisdiction allow-list `COMPLIANCE_ALLOWED_COUNTRIES`).
