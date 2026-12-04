@@ -1,3 +1,6 @@
+import { useState } from 'react';
+import { Button } from '../components';
+import { IndependentSpotPortfolioHistory } from './IndependentSpotPortfolioHistory';
 import { StyleSheet, Text, View } from 'react-native';
 import { spotPortfolioAllocation } from '../api/spotPortfolioAllocation';
 import { IndependentSpotAllocationChart } from './IndependentSpotAllocationChart';
@@ -17,6 +20,7 @@ const reason = {
 const utc = (timestamp: number) => new Date(timestamp).toISOString().replace('T', ' ').replace('Z', ' UTC');
 
 export function IndependentSpotValuation({ snapshot }: { snapshot: SpotValuationSnapshot }) {
+  const [historyOpen, setHistoryOpen] = useState(false);
   const valuation = spotPortfolioValuation(snapshot);
   if (valuation === null) return <Text style={styles.note}>Оценка портфеля недоступна на этой версии сервера.</Text>;
   return <View style={styles.section} testID="independent-spot-valuation">
@@ -26,6 +30,8 @@ export function IndependentSpotValuation({ snapshot }: { snapshot: SpotValuation
     <Text style={styles.note}>Доступные + заблокированные активы, по последним исполненным сделкам не старше 24 часов. Это не цена продажи и не прибыль.</Text>
     {!valuation.complete && <Text style={styles.warning}>Не учтено активов без актуальной цены: {valuation.unpriced}. Сумма неполная.</Text>}
     <IndependentSpotAllocationChart allocation={spotPortfolioAllocation(valuation)} />
+    <Button label={historyOpen ? 'Скрыть историю стоимости' : 'Показать историю стоимости'} variant="secondary" onPress={() => setHistoryOpen(open => !open)} />
+    {historyOpen && <IndependentSpotPortfolioHistory key={JSON.stringify([valuation.quoteAsset, valuation.rows.map(row => row.asset).sort()])} />}
     {valuation.rows.map(row => <View key={row.asset} style={styles.row}>
       <View style={styles.line}><Text style={styles.heading}>{row.asset}</Text>
         <Text style={styles.heading} selectable>{row.value === null ? 'Не оценён' : row.value + ' ' + valuation.quoteAsset}</Text></View>

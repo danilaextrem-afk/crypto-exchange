@@ -267,6 +267,7 @@ export function createHttpHandler(options: HttpApiOptions): HttpHandler {
     const decision = orderLimiter.take(`user:${userId}`);
     if (!decision.allowed) throw new AppError(ErrorCodes.RATE_LIMITED, 'Too many orders, slow down', 429, { retryAfterMs: decision.retryAfterMs });
   };
+  const portfolioLimiter = new RateLimiter({ capacity: 3, refillPerSec: 1 / 10, maxKeys: 50_000, now });
   const authLimiter = new RateLimiter({ capacity: config.auth.rateLimit.capacity, refillPerSec: config.auth.rateLimit.perMinute / 60, maxKeys: 50_000, now });
   const cors = new Set(config.api.corsAllowedOrigins);
 
@@ -536,6 +537,25 @@ function symbolFilter(url: URL): string | null {
         pattern: /^\/v1\/exchange\/spot\/account-view$/,
         auth: true,
         handler: ({ auth, url }) => ok(requireSandboxSpot().accountView(auth.userId, intParam(url, 'limit', 5, 1, 200))),
+      },
+      {
+        method: 'GET',
+        pattern: /^\/v1\/exchange\/spot\/portfolio-history$/,
+        auth: true,
+        handler: ({ auth }) => ok(requireSandboxSpot().portfolioHistory(auth.userId)),
+      },
+      {
+        method: 'POST',
+        pattern: /^\/v1\/exchange\/spot\/portfolio-history$/,
+        auth: true,
+        handler: async ({ auth, body }) => {
+          const decision = portfolioLimiter.take(`user:${auth.userId}`);
+          if (!decision.allowed) throw new AppError(ErrorCodes.RATE_LIMITED, 'Too many portfolio captures', 429, { retryAfterMs: decision.retryAfterMs });
+          const reader = await body();
+          reader.finish();
+          notInMaintenance();
+          return ok(requireSandboxSpot().capturePortfolioSnapshot(auth.userId));
+        },
       },
       {
         method: 'GET',

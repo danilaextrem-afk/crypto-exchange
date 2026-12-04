@@ -1,3 +1,4 @@
+import { Decimal } from '../common/decimal.ts';
 import { AppError, ErrorCodes } from '../common/errors.ts';
 import type { Database } from '../db/database.ts';
 import type { CandleInterval } from '../contracts/api-types.ts';
@@ -8,6 +9,9 @@ import { SpotSettlement } from './spot-settlement.ts';
 import type { SpotInstrument } from './spot-settlement.ts';
 import type { SpotSide, SpotTif } from './spot-match.ts';
 import { readSpotCandles, readSpotMarketEvents, readSpotTrades } from './spot-market-history.ts';
+
+const PORTFOLIO_DAY_MS = 86_400_000;
+const PORTFOLIO_RETENTION_DAYS = 90;
 
 export type SpotOrderStatus = 'OPEN' | 'PARTIALLY_FILLED' | 'FILLED' | 'CANCELLED';
 export function isSpotOrderStatus(value: string): value is SpotOrderStatus {
@@ -124,23 +128,85 @@ export class SandboxSpot {
     }));
   }
 
+  private portfolioMarks() {
+    return {
+      quoteAsset: this.settlement.market().quote,
+      marks: this.markets().map(market => {
+        // Latest committed fill, using the (symbol, id) index. Resting orders are not prices.
+        const trade = this.db.get<{ price: string; executedAt: number }>(
+          'SELECT price, executed_at AS executedAt FROM exchange_spot_trades WHERE symbol = ? ORDER BY id DESC LIMIT 1',
+          market.symbol,
+        );
+        return { symbol: market.symbol, base: market.base, price: trade?.price ?? null, executedAt: trade?.executedAt ?? null };
+      }),
+    };
+  }
+
   /** One consistent, caller-owned read for the private account panel. */
   accountView(userId: string, limit: number) {
     return this.db.transaction(() => ({
       ...this.balances(userId),
       orders: this.orders(userId, null, limit, null),
-      valuation: {
-        quoteAsset: this.settlement.market().quote,
-        marks: this.markets().map(market => {
-          // Latest committed fill, using the (symbol, id) index. Resting orders are not prices.
-          const trade = this.db.get<{ price: string; executedAt: number }>(
-            'SELECT price, executed_at AS executedAt FROM exchange_spot_trades WHERE symbol = ? ORDER BY id DESC LIMIT 1',
-            market.symbol,
-          );
-          return { symbol: market.symbol, base: market.base, price: trade?.price ?? null, executedAt: trade?.executedAt ?? null };
-        }),
-      },
+      valuation: this.portfolioMarks(),
     }));
+  }
+
+  private portfolioScope(): string {
+    return JSON.stringify(this.markets().map(market => market.symbol).sort());
+  }
+
+  private readPortfolioHistory(userId: string, serverTime: number) {
+    const quoteAsset = this.settlement.market().quote;
+    const day = Math.floor(serverTime / PORTFOLIO_DAY_MS);
+    const items = this.db.all<{ day: number; capturedAt: number; subtotal: string; unpriced: number }>(
+      `SELECT day, captured_at AS capturedAt, subtotal, unpriced FROM exchange_spot_portfolio_snapshots
+       WHERE user_id = ? AND quote_asset = ? AND market_scope = ? AND day BETWEEN ? AND ?
+         AND captured_at <= ? ORDER BY day ASC LIMIT 90`,
+      userId, quoteAsset, this.portfolioScope(), Math.max(0, day - PORTFOLIO_RETENTION_DAYS + 1), day, serverTime,
+    );
+    return { quoteAsset, serverTime, items };
+  }
+
+  portfolioHistory(userId: string) {
+    return this.db.transaction(() => this.readPortfolioHistory(userId, this.now()));
+  }
+
+  /** Explicit snapshot capture. Server-side only; never accept balances, prices, dates or owner from the client. */
+  capturePortfolioSnapshot(userId: string) {
+    return this.db.transaction(() => {
+      const user = this.db.get<{ suspended_at: number | null }>('SELECT suspended_at FROM users WHERE id = ?', userId);
+      if (!user) throw new AppError(ErrorCodes.UNAUTHORIZED, 'Account no longer exists', 401);
+      if (user.suspended_at !== null) throw new AppError(ErrorCodes.ACCOUNT_SUSPENDED, 'Account is suspended', 403);
+      const { balances, serverTime } = this.balances(userId);
+      const { quoteAsset, marks } = this.portfolioMarks();
+      const byBase = new Map(marks.map(mark => [mark.base, mark]));
+      let subtotal = Decimal.ZERO;
+      let unpriced = 0;
+      for (const balance of balances) {
+        const quantity = Decimal.parse(balance.available).add(Decimal.parse(balance.locked));
+        if (balance.asset === quoteAsset) { subtotal = subtotal.add(quantity); continue; }
+        if (quantity.isZero()) continue;
+        const mark = byBase.get(balance.asset);
+        if (!mark || mark.price === null || mark.executedAt === null ||
+            mark.executedAt > serverTime || serverTime - mark.executedAt > PORTFOLIO_DAY_MS) {
+          unpriced++;
+        } else {
+          subtotal = subtotal.add(quantity.mul(Decimal.parse(mark.price)));
+        }
+      }
+      const day = Math.floor(serverTime / PORTFOLIO_DAY_MS);
+      // One latest observed capture per UTC day. A backward clock cannot overwrite a later observation.
+      this.db.run(`INSERT INTO exchange_spot_portfolio_snapshots(user_id, day, captured_at, quote_asset, market_scope, subtotal, unpriced)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(user_id, day) DO UPDATE SET captured_at=excluded.captured_at,
+          quote_asset=excluded.quote_asset, market_scope=excluded.market_scope, subtotal=excluded.subtotal, unpriced=excluded.unpriced
+        WHERE excluded.captured_at >= exchange_spot_portfolio_snapshots.captured_at`,
+        userId, day, serverTime, quoteAsset, this.portfolioScope(), subtotal.toString(), unpriced);
+      // Bound storage per account even after clock/configuration changes.
+      this.db.run(`DELETE FROM exchange_spot_portfolio_snapshots WHERE user_id = ? AND day NOT IN
+        (SELECT day FROM exchange_spot_portfolio_snapshots WHERE user_id = ? ORDER BY day DESC LIMIT 90)`, userId, userId);
+      return this.readPortfolioHistory(userId, serverTime);
+    });
   }
 
   enqueue(userId: string, key: string, command: SpotCommand) {

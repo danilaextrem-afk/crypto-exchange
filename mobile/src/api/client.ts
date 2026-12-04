@@ -1,3 +1,5 @@
+import { parseSpotPortfolioHistory } from './spotPortfolioHistory.ts';
+import type { IndependentSpotPortfolioHistoryData } from './spotPortfolioHistory.ts';
 import { parseSpotCandles, SPOT_CANDLE_INTERVALS, SPOT_CANDLE_LIMIT } from './spotCandles.ts';
 import type { SpotCandleInterval } from './spotCandles.ts';
 import type { SpotLimit } from './spotLimit.ts';
@@ -489,6 +491,15 @@ export class VeltrixApi {
     const view = parseIndependentSpotAccountView(data, limit);
     if (view === null) throw new ApiError('BAD_RESPONSE', 'Неверный формат тестового счёта VeltriX.', 200);
     return view;
+  }
+
+  async independentSpotPortfolioHistory(signal?: AbortSignal, capture = false): Promise<IndependentSpotPortfolioHistoryData> {
+    const data = await this.call<unknown>(capture ? 'POST' : 'GET', '/v1/exchange/spot/portfolio-history', {
+      signal, sessionVersion: this.sessionVersion, ...(capture ? { body: {} } : {}),
+    });
+    const history = parseSpotPortfolioHistory(data);
+    if (history === null) throw new ApiError('BAD_RESPONSE', 'Неверная история стоимости VeltriX.', 200);
+    return history;
   }
 
   async independentSpotBalances(signal?: AbortSignal): Promise<IndependentSpotBalance[]> {
