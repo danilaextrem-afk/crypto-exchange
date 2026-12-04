@@ -1,5 +1,7 @@
 name: Android notification read recovery
 on:
+  push:
+    branches: [integration/veltrix-2.0-rc1]
   pull_request:
     branches: [dev2/dot-frontend/watchlist-return-all, dev2/dot-frontend/notifications-read-retry]
     paths: ['mobile/src/notifications/**', 'mobile/src/priceAlerts/**', 'tools/android-e2e/price-alerts/**', 'tools/android-e2e/notifications/**', '.github/workflows/notifications-android.yml']
@@ -7,7 +9,7 @@ permissions:
   contents: read
 jobs:
   recovery:
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -15,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:

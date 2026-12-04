@@ -1,5 +1,7 @@
 name: Native independent Spot account QA
 on:
+  push:
+    branches: [integration/veltrix-2.0-rc1]
   pull_request:
     branches: [dev2/dot-frontend/spot-account-design, dev2/dot-frontend/native-spot-account-e2e, dev2/dot-frontend/sandbox-limit-form, dev2/dot-frontend/sandbox-cancel-order, dev2/dot-frontend/spot-sandbox-arm64, dev2/dot-frontend/services-search-controls, dev2/dot-frontend/watchlist-return-all]
     paths: ['tools/android-e2e/independent-spot/**', '.github/workflows/native-spot-account.yml']
@@ -7,7 +9,7 @@ permissions:
   contents: read
 jobs:
   build:
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -21,7 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -98,6 +100,8 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk "$apk"
           abis=$(unzip -Z1 "$apk" | awk -F/ '/^lib\/[^/]+\/[^/]+\.so$/ {print $2}' | sort -u)
           test "$abis" = "${{ matrix.abi }}"
+          apksigner=$(find "${ANDROID_HOME:?}/build-tools" -type f -name apksigner | sort -V | tail -n 1)
+          "$apksigner" verify "$apk"
           printf 'commit=%s\nabi=%s\n' "$(git rev-parse HEAD)" "$abis" > ../../build-info.txt
           cd ../..
           sha256sum VeltriX-e2e.apk >> build-info.txt
@@ -116,9 +120,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
         with:
           ref: 2a8f0d8e0537780f7bfef0bdbe9b883a3b5a2db9
           path: sandbox
@@ -135,9 +140,12 @@ jobs:
           name: native-spot-loopback-x86_64
       - name: Start disposable loopback sandbox and seed two owners
         run: |
-          npm ci --prefix sandbox/backend
+          # Frontend-only draft branches predate the integrated Spot server.
+          backend=backend
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then backend=sandbox/backend; fi
+          npm ci --prefix "$backend"
           mkdir "$RUNNER_TEMP/native-spot"
-          ln -s "$GITHUB_WORKSPACE/sandbox/backend/src" "$RUNNER_TEMP/native-spot/src"
+          ln -s "$GITHUB_WORKSPACE/$backend/src" "$RUNNER_TEMP/native-spot/src"
           cd "$RUNNER_TEMP/native-spot"
           HOST=127.0.0.1 PORT=8080 LIVE_TRADING_ENABLED=false INDEPENDENT_SPOT_SANDBOX=1 EMAIL_VERIFICATION=off PASSWORD_SCRYPT_COST=14 nohup node src/dev/run-fake.ts > server.log 2>&1 &
           curl -fsS --retry 25 --retry-connrefused --retry-delay 1 http://127.0.0.1:8080/health
