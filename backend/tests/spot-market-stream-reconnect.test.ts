@@ -91,7 +91,8 @@ function setup(t: TestContext, maxBufferedBytes = 1 << 20, maxDepth = 10) {
   const clock = new ManualClock();
   const spot = new SandboxSpot(db, instrument, () => clock.now());
   const queue = new SpotCommandQueue(db);
-  spot.fund('maker');
+  // Three makers: one account may rest at most 50 orders, and this test places 110.
+  for (const maker of ['maker-0', 'maker-1', 'maker-2']) spot.fund(maker);
   const server = new WsApiServer({
     config: {
       path: '/ws', maxClients: 4, maxConnectionsPerIp: 2, maxPayloadBytes: 16_384,
@@ -110,7 +111,7 @@ function setup(t: TestContext, maxBufferedBytes = 1 << 20, maxDepth = 10) {
   let placed = 0;
   function place(count: number) {
     for (let i = 0; i < count; i++) {
-      const queued = queue.enqueue('maker', `sell-${++placed}`, {
+      const queued = queue.enqueue(`maker-${placed % 3}`, `sell-${++placed}`, {
         kind: 'place', symbol: instrument.symbol, side: 'SELL', limitPrice: '1000', quantity: '0.001', tif: 'GTC',
       });
       assert.equal(spot.settlement.processNext(), queued.sequence);

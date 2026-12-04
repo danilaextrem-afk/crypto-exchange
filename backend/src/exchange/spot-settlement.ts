@@ -25,6 +25,9 @@ function balance(accountId: string, bucket: SpotBalance['bucket']): SpotBalance 
   return { accountId, bucket };
 }
 
+/** Resting orders one account may have at the same time (the DEMO engine uses the same number). Every placement can scan the book, so it must not be unbounded. */
+export const MAX_OPEN_SPOT_ORDERS_PER_ACCOUNT = 50;
+
 /** Explicitly invoked sandbox worker for one persistently configured instrument. */
 export class SpotSettlement {
   private readonly db: Database;
@@ -145,6 +148,12 @@ export class SpotSettlement {
     const byId = new Map(book.map((order) => [order.id, order]));
     const plan = planSpotMatch({ id, accountId, side, quantity: quantity.toString(), limitPrice: price.toString(), tif },
       book.map((order) => ({ ...order, sequence: BigInt(order.id), remaining: order.resting })));
+
+    // An order that would REST is refused when the account already holds the maximum. Nothing has been reserved yet.
+    if (plan.resting !== '0') {
+      const open = this.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM exchange_spot_orders WHERE account_id = ? AND resting <> '0'", accountId)?.n ?? 0;
+      if (open >= MAX_OPEN_SPOT_ORDERS_PER_ACCOUNT) return rejected('TOO_MANY_OPEN_ORDERS');
+    }
 
     const transfers: Transfer[] = [];
     const move = (asset: string, from: SpotBalance, to: SpotBalance, amount: Decimal) => {

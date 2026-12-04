@@ -40,6 +40,9 @@ export const GITHUB_ASSET_HOSTS = ['https://release-assets.githubusercontent.com
 const MAX_SNAPSHOT_BYTES = 200 * 1024 * 1024;
 const MAGIC = Buffer.from('VXS1');
 const AAD = Buffer.from('veltrix-db-snapshot-v1');
+/** Format 2: the snapshot NAME (which decides "the newest") is part of the authenticated data, so a copy of an old snapshot renamed as newer fails to open. */
+const MAGIC_NAMED = Buffer.from('VXS2');
+const namedAad = (name: string): Buffer => Buffer.from(`veltrix-db-snapshot-v2|${name}`, 'utf8');
 const NAME_RE = /^veltrix-\d{8}-\d{6}\.vxs$/;
 
 export function remoteBackupRules(config: RemoteBackupConfig): OutboundRule[] {
@@ -58,26 +61,31 @@ function keyBytes(secret: string): Buffer {
   return createHash('sha256').update(secret, 'utf8').digest();
 }
 
-/** gzip + AES-256-GCM. Layout: "VXS1" | iv(12) | tag(16) | ciphertext. Returned as base64 text. */
-export function sealSnapshot(plain: Buffer, secret: string): string {
+/**
+ * gzip + AES-256-GCM. Layout: magic(4) | iv(12) | tag(16) | ciphertext, returned as base64 text.
+ * With a `name` the format is "VXS2" and the name is authenticated; without one it is the legacy "VXS1".
+ */
+export function sealSnapshot(plain: Buffer, secret: string, name?: string): string {
   const iv = randomBytes(12);
   const cipher = createCipheriv('aes-256-gcm', keyBytes(secret), iv, { authTagLength: 16 });
-  cipher.setAAD(AAD);
+  cipher.setAAD(name === undefined ? AAD : namedAad(name));
   const body = Buffer.concat([cipher.update(gzipSync(plain)), cipher.final()]);
-  return Buffer.concat([MAGIC, iv, cipher.getAuthTag(), body]).toString('base64');
+  return Buffer.concat([name === undefined ? MAGIC : MAGIC_NAMED, iv, cipher.getAuthTag(), body]).toString('base64');
 }
 
-export function openSnapshot(sealed: string, secret: string): Buffer {
+/** `name` is the file name the snapshot was found under: a "VXS2" snapshot opens only under the name it was sealed with. Legacy "VXS1" snapshots ignore it. */
+export function openSnapshot(sealed: string, secret: string, name?: string): Buffer {
   const raw = Buffer.from(sealed.trim(), 'base64');
-  if (raw.length < 32 || !raw.subarray(0, 4).equals(MAGIC)) throw new Error('not a VeltriX snapshot');
+  const named = raw.length >= 32 && raw.subarray(0, 4).equals(MAGIC_NAMED);
+  if (raw.length < 32 || !(named || raw.subarray(0, 4).equals(MAGIC))) throw new Error('not a VeltriX snapshot');
   const decipher = createDecipheriv('aes-256-gcm', keyBytes(secret), raw.subarray(4, 16), { authTagLength: 16 });
-  decipher.setAAD(AAD);
+  decipher.setAAD(named ? namedAad(name ?? '') : AAD);
   decipher.setAuthTag(raw.subarray(16, 32));
   let packed: Buffer;
   try {
     packed = Buffer.concat([decipher.update(raw.subarray(32)), decipher.final()]);
   } catch {
-    throw new Error('snapshot can not be decrypted: wrong REMOTE_BACKUP_KEY or damaged file');
+    throw new Error('snapshot can not be decrypted: wrong REMOTE_BACKUP_KEY, damaged file, or the snapshot was renamed');
   }
   return gunzipSync(packed);
 }
@@ -241,7 +249,7 @@ export class RemoteBackup {
     for (const asset of assets.slice(0, 3)) {
       const temp = `${this.databasePath}.restore`;
       try {
-        const plain = openSnapshot(await this.store.download(asset), this.key);
+        const plain = openSnapshot(await this.store.download(asset), this.key, asset.name);
         writeFileSync(temp, plain, { mode: 0o600 });
         const report = verifyBackup(temp);
         renameSync(temp, this.databasePath);
@@ -278,7 +286,7 @@ export class RemoteBackup {
       const hash = createHash('sha256').update(plain).digest('hex');
       if (hash === this.lastHash) return { outcome: 'unchanged' };
       const name = `veltrix-${stamp(now)}.vxs`;
-      const sealed = sealSnapshot(plain, this.key);
+      const sealed = sealSnapshot(plain, this.key, name);
       await this.store.upload(name, sealed);
       this.lastHash = hash;
       this.lastUploadAt = now.toISOString();

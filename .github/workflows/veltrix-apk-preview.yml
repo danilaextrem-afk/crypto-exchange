@@ -16,8 +16,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
           cache: npm
@@ -50,8 +50,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
           cache: npm
@@ -73,7 +73,7 @@ jobs:
       - name: Package the tested Web and PWA build
         working-directory: tools/web-site/dist
         run: zip -qr ../../../VeltriX-web-preview.zip .
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: VeltriX-preview-web-pwa
           path: VeltriX-web-preview.zip
@@ -87,17 +87,17 @@ jobs:
     env:
       VELTRIX_APP_VARIANT: staging
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: mobile/package-lock.json
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: "17"
-      - uses: gradle/actions/setup-gradle@v4   # caches the Gradle distribution and dependencies between runs
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4: caches the Gradle distribution and dependencies between runs
       - name: Install app dependencies
         run: npm ci --prefix mobile
       - name: Require configured and reachable public API
@@ -130,12 +130,12 @@ jobs:
           grep -aFq -- "$EXPO_PUBLIC_VELTRIX_API_URL" bundle.hbc || { echo '::error::Public API URL missing from APK bundle'; exit 1; }
           if grep -aE "sk-ant-|gsk_[A-Za-z0-9]{20}|x-api-key|api\.anthropic\.com|api\.groq\.com|api\.resend\.com|OPS_TOKEN|AI_API_KEY" bundle.hbc; then echo "::error::secret-like string in the bundle"; exit 1; fi
           echo "bundle: no secret-like strings"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: VeltriX-preview-apk
           path: VeltriX.apk
           retention-days: 14
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: VeltriX-preview-aab
           path: VeltriX.aab
@@ -149,11 +149,11 @@ jobs:
       SMOKE_EMAIL: android-smoke-${{ github.run_id }}-${{ github.run_attempt }}@example.com
       MAESTRO_CLI_NO_ANALYTICS: "true"
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: VeltriX-preview-apk
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: "17"
@@ -170,7 +170,7 @@ jobs:
           echo "::add-mask::$password"
           echo "SMOKE_PASSWORD=$password" >> "$GITHUB_ENV"
       - name: Clean installation, HTTPS onboarding and persisted session
-        uses: reactivecircus/android-emulator-runner@v2
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
           api-level: 34
           arch: x86_64
@@ -195,7 +195,7 @@ jobs:
       - name: Remove the temporary smoke-test account
         if: always() && env.SMOKE_PASSWORD != ''
         run: node tools/deploy-check/remove-smoke-account.mjs
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: VeltriX-android-public-smoke
