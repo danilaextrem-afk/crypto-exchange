@@ -1,0 +1,90 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { openDatabase } from '../src/db/database.ts';
+import { SpotCommandQueue } from '../src/exchange/spot-command-queue.ts';
+import type { SpotCommand } from '../src/exchange/spot-command-queue.ts';
+import { SpotLedger } from '../src/exchange/spot-ledger.ts';
+import { SpotSettlement } from '../src/exchange/spot-settlement.ts';
+import { checkIntegrity } from '../src/ops/integrity.ts';
+
+const instrument = (base: string) => ({ symbol: base + 'USDT', base, quote: 'USDT', tickSize: '0.01', quantityStep: '0.000000000001', minNotional: '0.000000000001' });
+const place = (symbol: string, side: 'BUY' | 'SELL', limitPrice: string, quantity: string, tif: 'GTC' | 'IOC' = 'GTC'): SpotCommand => ({ kind: 'place', symbol, side, limitPrice, quantity, tif });
+
+test('multiple Spot books preserve exact level quantities, ordering and market-specific cursors after partial fills and cancels', (t) => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  const ledger = new SpotLedger(db);
+  const queue = new SpotCommandQueue(db);
+  const btc = new SpotSettlement(db, instrument('BTC'), () => 1000);
+  const eth = new SpotSettlement(db, instrument('ETH'), () => 1000);
+  ledger.issueSandbox('maker-btc', 'maker', 'BTC', '2');
+  ledger.issueSandbox('maker-eth', 'maker', 'ETH', '2');
+  ledger.issueSandbox('taker-quote', 'buyer', 'USDT', '100');
+  const submit = (worker: SpotSettlement, account: string, key: string, command: SpotCommand) => {
+    const accepted = queue.enqueue(account, key, command, true);
+    assert.equal(worker.processNext(), accepted.sequence);
+    return accepted.sequence;
+  };
+  const first = submit(btc, 'maker', 'first', place('BTCUSDT', 'SELL', '10', '0.123456789001'));
+  const second = submit(btc, 'maker', 'second', place('BTCUSDT', 'SELL', '10', '0.123456789001'));
+  submit(btc, 'maker', 'third', place('BTCUSDT', 'SELL', '10', '0.123456789003'));
+  submit(btc, 'maker', 'later-level', place('BTCUSDT', 'SELL', '100', '0.1'));
+  submit(btc, 'buyer', 'bid', place('BTCUSDT', 'BUY', '9.99', '0.1'));
+  submit(btc, 'buyer', 'low-bid', place('BTCUSDT', 'BUY', '2', '0.2'));
+  submit(eth, 'maker', 'eth-only', place('ETHUSDT', 'SELL', '10', '1'));
+  const initialEth = eth.snapshot();
+  assert.deepEqual(btc.snapshot(), { symbol: 'BTCUSDT', sequence: '6', serverTime: 1000, asks: [{ price: '10', quantity: '0.370370367005' }, { price: '100', quantity: '0.1' }], bids: [{ price: '9.99', quantity: '0.1' }, { price: '2', quantity: '0.2' }] });
+  assert.deepEqual(initialEth.asks, [{ price: '10', quantity: '1' }]);
+  submit(btc, 'buyer', 'take', place('BTCUSDT', 'BUY', '10', '0.1', 'IOC'));
+  assert.equal(btc.snapshot().asks[0]?.quantity, '0.270370367005');
+  assert.equal(db.get<{ maker: string }>('SELECT CAST(maker_seq AS TEXT) AS maker FROM exchange_spot_trades')?.maker, first);
+  submit(btc, 'maker', 'cancel', { kind: 'cancel', symbol: 'BTCUSDT', orderId: second });
+  assert.equal(btc.snapshot().asks[0]?.quantity, '0.146913578004');
+  assert.equal(btc.snapshot().sequence, '9');
+  assert.deepEqual(eth.snapshot(), initialEth);
+  assert.deepEqual(ledger.reconcile(), []);
+  assert.equal(checkIntegrity(db, () => 1000, true).ok, true);
+});
+
+test('shared quote reserves prevent overcommit across instruments, even after restart', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'veltrix-multi-market-'));
+  const path = join(dir, 'spot.db');
+  let db = openDatabase(path);
+  try {
+    let queue = new SpotCommandQueue(db);
+    let ledger = new SpotLedger(db);
+    let btc = new SpotSettlement(db, instrument('BTC'), () => 1000);
+    let eth = new SpotSettlement(db, instrument('ETH'), () => 1000);
+    const quote = (bucket: 'AVAILABLE' | 'LOCKED') => ledger.balance({ accountId: 'buyer', bucket }, 'USDT');
+    ledger.issueSandbox('quote', 'buyer', 'USDT', '100');
+    const first = queue.enqueue('buyer', 'btc', place('BTCUSDT', 'BUY', '60', '1'), true);
+    const second = queue.enqueue('buyer', 'eth', place('ETHUSDT', 'BUY', '60', '1'), true);
+    assert.equal(btc.processNext(), first.sequence);
+    assert.equal(quote('LOCKED'), '60');
+    db.close();
+    db = openDatabase(path);
+    queue = new SpotCommandQueue(db);
+    ledger = new SpotLedger(db);
+    btc = new SpotSettlement(db, instrument('BTC'), () => 1000);
+    eth = new SpotSettlement(db, instrument('ETH'), () => 1000);
+    assert.equal(eth.processNext(), second.sequence);
+    assert.deepEqual(queue.get('buyer', second.sequence)?.result, { reason: 'INSUFFICIENT_FUNDS' });
+    const wrong = queue.enqueue('buyer', 'wrong-market', { kind: 'cancel', symbol: 'ETHUSDT', orderId: first.sequence }, true);
+    eth.processNext();
+    assert.deepEqual(queue.get('buyer', wrong.sequence)?.result, { reason: 'ORDER_NOT_OPEN' });
+    assert.equal(quote('AVAILABLE'), '40');
+    const right = queue.enqueue('buyer', 'right-market', { kind: 'cancel', symbol: 'BTCUSDT', orderId: first.sequence }, true);
+    assert.equal(btc.processNext(), right.sequence);
+    assert.equal(quote('AVAILABLE'), '100');
+    const next = queue.enqueue('buyer', 'eth-retry', place('ETHUSDT', 'BUY', '60', '1'), true);
+    assert.equal(eth.processNext(), next.sequence);
+    assert.equal(quote('LOCKED'), '60');
+    assert.deepEqual(btc.snapshot().bids, []);
+    assert.deepEqual(eth.snapshot().bids, [{ price: '60', quantity: '1' }]);
+    assert.deepEqual(ledger.reconcile(), []);
+    assert.equal(checkIntegrity(db, () => 1000, true).ok, true);
+  } finally { db.close(); rmSync(dir, { recursive: true, force: true }); }
+});

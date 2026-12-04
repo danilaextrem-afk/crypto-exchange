@@ -55,25 +55,37 @@ export function planSpotMatch(incoming: IncomingSpotOrder, book: readonly Restin
       !['GTC', 'IOC', 'FOK', 'POST_ONLY'].includes(incoming.tif)) throw new RangeError('Invalid incoming order');
   const ids = new Set<string>([incoming.id]);
   const sequences = new Set<bigint>();
-  const validated = book.map((order) => {
+  // Repeated levels and quantities are common in a deep book. Reuse only
+  // validated positive values, within this invocation, with a bounded cache.
+  const parsed = new Map<string, Decimal>();
+  const lookup = (value: string): Decimal => {
+    const prior = parsed.get(value);
+    if (prior !== undefined) return prior;
+    const decimal = positive(value);
+    if (parsed.size < 256) parsed.set(value, decimal);
+    return decimal;
+  };
+  const eligible: { order: RestingSpotOrder; price: Decimal; quantity: Decimal }[] = [];
+  let bestBid: Decimal | undefined;
+  let bestAsk: Decimal | undefined;
+  // Validate the ENTIRE book, including orders that will never execute.
+  for (const order of book) {
     if (!identity(order.id) || !identity(order.accountId) || ids.has(order.id) ||
         typeof order.sequence !== 'bigint' || order.sequence <= 0n || sequences.has(order.sequence) ||
         (order.side !== 'BUY' && order.side !== 'SELL')) throw new RangeError('Invalid resting book');
     ids.add(order.id);
     sequences.add(order.sequence);
-    return { order, price: positive(order.price), quantity: positive(order.remaining) };
-  });
-  // A crossed input book is inconsistent; do not create a settlement plan from it.
-  let bestBid: Decimal | undefined;
-  let bestAsk: Decimal | undefined;
-  for (const item of validated) {
-    if (item.order.side === 'BUY' && (bestBid === undefined || item.price.gt(bestBid))) bestBid = item.price;
-    if (item.order.side === 'SELL' && (bestAsk === undefined || item.price.lt(bestAsk))) bestAsk = item.price;
+    const price = lookup(order.price);
+    const quantity = lookup(order.remaining);
+    if (order.side === 'BUY' && (bestBid === undefined || price.gt(bestBid))) bestBid = price;
+    if (order.side === 'SELL' && (bestAsk === undefined || price.lt(bestAsk))) bestAsk = price;
+    if (order.side !== incoming.side && (incoming.side === 'BUY' ? price.lte(limit) : price.gte(limit))) {
+      eligible.push({ order, price, quantity });
+    }
   }
+  // A crossed input book is inconsistent; do not create a settlement plan from it.
   if (bestBid !== undefined && bestAsk !== undefined && bestBid.gte(bestAsk)) throw new RangeError('Crossed resting book');
 
-  const eligible = validated.filter(({ order, price }) =>
-    order.side !== incoming.side && (incoming.side === 'BUY' ? price.lte(limit) : price.gte(limit)));
   eligible.sort((a, b) => {
     const priceOrder = incoming.side === 'BUY' ? a.price.cmp(b.price) : b.price.cmp(a.price);
     return priceOrder !== 0 ? priceOrder : a.order.sequence < b.order.sequence ? -1 : 1;

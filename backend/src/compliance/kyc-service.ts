@@ -129,6 +129,7 @@ export class KycService {
   async start(userId: string, level: KycLevel, ip: string | null): Promise<{ status: KycStatus; redirectUrl: string | null; expiresAt: number | null }> {
     const { db, clock, audit } = this.deps;
     if (!KYC_LEVELS.includes(level)) throw new AppError(ErrorCodes.INVALID_REQUEST, 'Unknown verification level', 400);
+    const before = db.get<KycRow>('SELECT * FROM compliance_kyc WHERE user_id = ?', userId);
     const current = this.get(userId);
     const from: KycStatus = current?.status ?? 'NOT_STARTED';
     const grantedLevel = current?.level ?? null;
@@ -151,6 +152,15 @@ export class KycService {
     }
     const now = clock.now();
     db.transaction(() => {
+      // A provider request can return after another start or a webhook has
+      // changed this identity. Never replace the newer committed session.
+      const latest = db.get<KycRow>('SELECT * FROM compliance_kyc WHERE user_id = ?', userId);
+      if (JSON.stringify(latest) !== JSON.stringify(before)) {
+        throw new AppError(ErrorCodes.INVALID_REQUEST, 'Verification state changed; refresh and retry', 409, { reason: 'KYC_STATE_CHANGED' });
+      }
+      if (before?.provider_ref === session.providerRef) {
+        throw new AppError(ErrorCodes.UPSTREAM_UNAVAILABLE, 'Identity verification is temporarily unavailable', 503);
+      }
       db.run(
         `INSERT INTO compliance_kyc (user_id, provider, provider_ref, status, requested_level, level, country, age_verified, reason_codes, started_at, decided_at, expires_at, last_event_at, updated_at)
          VALUES (?, ?, ?, 'PENDING', ?, NULL, NULL, 0, '[]', ?, NULL, NULL, NULL, ?)
