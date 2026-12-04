@@ -2,19 +2,21 @@ import { useFocusEffect } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
 import { AppState, Text, View, StyleSheet } from 'react-native';
 
-import type { IndependentSpotExecutionFilter } from '../api/independentSpotAccount';
+import type { IndependentSpotMarket } from '../api/independentSpot';
+import type { IndependentSpotExecutionPage, IndependentSpotExecutionFilter } from '../api/independentSpotAccount';
 import { api } from '../api/runtime';
 import { spotExecutionAnalytics, SPOT_ANALYTICS_LIMIT } from '../api/spotExecutionAnalytics';
+import { spotSettlementFlows } from '../api/spotSettlementFlows';
 import { spotExecutionActivity } from '../api/spotTurnoverChart';
 import { IndependentSpotTurnoverChart } from './IndependentSpotTurnoverChart';
 import { Button, LoadingState } from '../components';
 import { colors, spacing, typography } from '../theme';
 
 type Analytics = ReturnType<typeof spotExecutionAnalytics>;
-type Status = { kind: 'loading' | 'error' } | { kind: 'ready'; value: Analytics; activity: ReturnType<typeof spotExecutionActivity> };
+type Status = { kind: 'loading' | 'error' } | { kind: 'ready'; value: Analytics; activity: ReturnType<typeof spotExecutionActivity>; page: IndependentSpotExecutionPage };
 
 /** Only mounted on explicit request while balances are visible, under the account/filter key. */
-export function IndependentSpotAnalytics({ filter }: { filter: IndependentSpotExecutionFilter }) {
+export function IndependentSpotAnalytics({ filter, markets }: { filter: IndependentSpotExecutionFilter; markets: readonly IndependentSpotMarket[] | null }) {
   const [status, setStatus] = useState<Status>({ kind: 'loading' });
   const [attempt, setAttempt] = useState(0);
   const active = useRef<AbortController | null>(null);
@@ -31,13 +33,14 @@ export function IndependentSpotAnalytics({ filter }: { filter: IndependentSpotEx
       active.current = controller;
       setStatus({ kind: 'loading' });
       void api.independentSpotExecutions(SPOT_ANALYTICS_LIMIT, null, controller.signal, { symbol, side, role })
-        .then(page => { if (!controller.signal.aborted) setStatus({ kind: 'ready', value: spotExecutionAnalytics(page), activity: spotExecutionActivity(page) }); })
+        .then(page => { if (!controller.signal.aborted) setStatus({ kind: 'ready', value: spotExecutionAnalytics(page), activity: spotExecutionActivity(page), page }); })
         .catch(() => { if (!controller.signal.aborted) setStatus({ kind: 'error' }); });
     };
     if (AppState.currentState === 'active' || AppState.currentState == null) start();
     const subscription = AppState.addEventListener('change', state => { if (state === 'active') start(); else stop(); });
     return () => { subscription.remove(); stop(); };
   }, [attempt, symbol, side, role]));
+  const flows = status.kind === 'ready' && markets !== null ? spotSettlementFlows(status.page, markets) : null;
   return <View style={styles.section} testID="independent-spot-analytics">
     <Text accessibilityRole="header" style={styles.heading}>Торговая статистика</Text>
     <Text style={styles.note}>Снимок по выбранным фильтрам · до {SPOT_ANALYTICS_LIMIT} последних исполнений.</Text>
@@ -49,6 +52,22 @@ export function IndependentSpotAnalytics({ filter }: { filter: IndependentSpotEx
       <Text style={styles.heading}>Исполнений: {status.value.count}</Text>
       <Text style={styles.note}>{status.value.hasEarlier ? 'Есть более ранние исполнения вне этого снимка.' : 'В снимок вошли все исполнения по выбранным фильтрам на момент загрузки.'}</Text>
       <IndependentSpotTurnoverChart activity={status.activity} />
+      <View style={styles.section} testID="independent-spot-settlement-flows">
+        <Text style={styles.heading}>Изменение активов по сделкам</Text>
+        <Text style={styles.note}>Входящие и исходящие суммы исполнений, комиссии и чистое изменение в каждом активе; не остаток счёта и не прибыль.</Text>
+        {flows === null ? <Text style={styles.note}>Справочник пар недоступен. Расчёт не выполняется.</Text> : <>
+          <Text style={styles.note}>Учтено исполнений: {flows.included} из {status.page.items.length}.</Text>
+          {flows.excluded > 0 && <Text style={styles.note}>Данные неполные: исключено {flows.excluded} исполнений с неизвестной парой или неподдерживаемой комиссией.
+            {flows.unsupportedSymbols.length > 0 ? ' Пары: ' + flows.unsupportedSymbols.join(', ') : ''}</Text>}
+          {flows.assets.map(row => <View style={styles.metrics} key={row.asset}>
+            <Text style={styles.heading}>{row.asset} · {row.net}</Text>
+            <Text style={styles.note}>Входящие (до комиссии): {row.incoming}</Text>
+            <Text style={styles.note}>Исходящие: {row.outgoing}</Text>
+            <Text style={styles.note}>Комиссия: {row.fees}</Text>
+          </View>)}
+        </>}
+        <Text style={styles.note}>Реализованная и нереализованная прибыль недоступны: нет подтверждённой себестоимости начальных активов и полного журнала движения средств в этом снимке.</Text>
+      </View>
       {status.value.markets.map(market => <View style={styles.section} key={market.symbol}>
         <Text style={styles.heading}>{market.symbol} · Maker {market.maker} / Taker {market.taker}</Text>
         {([{ label: 'Покупки', value: market.buy }, { label: 'Продажи', value: market.sell }]).map(({ label, value }) =>

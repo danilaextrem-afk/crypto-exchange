@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, Platform, Text, View, StyleSheet } from 'react-native';
 import { api } from '../api/runtime';
 import type { IndependentSpotExecutionPage, IndependentSpotExecutionFilter } from '../api/independentSpotAccount';
+import type { IndependentSpotMarket } from '../api/independentSpot';
 import { startSpotAccountRefresh } from '../api/spotAccountRefresh';
 import { spotExecutionFees, spotExecutionNotional } from '../api/spotPortfolio';
 import { Button, LoadingState } from '../components';
@@ -20,7 +21,7 @@ export function IndependentSpotExecutions({ refreshVersion, hideBalances }: { re
   const [analyticsOpen, setAnalyticsOpen] = useState(false);
   const [before, setBefore] = useState<string | null>(null);
   const [filter, setFilter] = useState<IndependentSpotExecutionFilter>({});
-  const [markets, setMarkets] = useState<string[] | null>(null);
+  const [markets, setMarkets] = useState<IndependentSpotMarket[] | null>(null);
   const [marketError, setMarketError] = useState(false);
   const [marketAttempt, setMarketAttempt] = useState(0);
   useEffect(() => { if (hideBalances) setAnalyticsOpen(false); }, [hideBalances]);
@@ -28,7 +29,7 @@ export function IndependentSpotExecutions({ refreshVersion, hideBalances }: { re
     const controller = new AbortController();
     setMarketError(false);
     void api.independentSpotMarkets(controller.signal).then(
-      rows => { if (!controller.signal.aborted) setMarkets(rows.map(row => row.symbol)); },
+      rows => { if (!controller.signal.aborted) setMarkets(rows); },
       () => { if (!controller.signal.aborted) setMarketError(true); },
     );
     return () => controller.abort();
@@ -43,8 +44,8 @@ export function IndependentSpotExecutions({ refreshVersion, hideBalances }: { re
     <Text style={styles.note}>Фильтры по всей истории</Text>
     <View style={styles.filters}>
       <Chip label="Все пары" selected={filter.symbol === undefined} onPress={() => updateFilter({ ...filter, symbol: undefined })} />
-      {markets?.map(symbol => <Chip key={symbol} label={symbol} selected={filter.symbol === symbol}
-        onPress={() => updateFilter({ ...filter, symbol })} />)}
+      {markets?.map(market => <Chip key={market.symbol} label={market.symbol} selected={filter.symbol === market.symbol}
+        onPress={() => updateFilter({ ...filter, symbol: market.symbol })} />)}
     </View>
     {marketError && <Button label="Повторить загрузку пар" variant="secondary" onPress={() => setMarketAttempt(n => n + 1)} />}
     <Segmented options={[{ value: 'all', label: 'Все стороны' }, { value: 'BUY', label: 'Покупки' }, { value: 'SELL', label: 'Продажи' }] as const}
@@ -56,7 +57,7 @@ export function IndependentSpotExecutions({ refreshVersion, hideBalances }: { re
     <Button label={analyticsOpen && !hideBalances ? 'Скрыть статистику' : 'Показать статистику'} variant="secondary"
       disabled={hideBalances} onPress={() => setAnalyticsOpen(open => !open)} />
     {hideBalances && <Text style={styles.note}>Статистика недоступна, пока суммы скрыты.</Text>}
-    {analyticsOpen && !hideBalances && <IndependentSpotAnalytics key={JSON.stringify([filter.symbol, filter.side, filter.role])} filter={filter} />}
+    {analyticsOpen && !hideBalances && <IndependentSpotAnalytics key={JSON.stringify([filter.symbol, filter.side, filter.role])} filter={filter} markets={marketError ? null : markets} />}
     {before !== null && <Button label="К последним исполнениям" variant="secondary" onPress={() => setBefore(null)} />}
     <ExecutionPage key={JSON.stringify([filter.symbol, filter.side, filter.role, before])} filter={filter} before={before} refreshVersion={refreshVersion} hideBalances={hideBalances} onOlder={setBefore} />
   </Card></View>;
