@@ -90,7 +90,7 @@ export interface AppDeps {
    */
   readonly complianceProviders?: Partial<ComplianceProviders>;
   /** One local sandbox instrument, supplied only by the development runner or tests. */
-  readonly sandboxSpot?: SpotInstrument;
+  readonly sandboxSpot?: SpotInstrument | readonly SpotInstrument[];
 }
 
 export interface App {
@@ -168,7 +168,7 @@ export function createRemoteBackup(config: AppConfig, logger: Logger, http: Outb
   if (rb.provider === 'off' || rb.key === undefined) return null;
   const snapshots = store ?? (rb.repo !== undefined && rb.token !== undefined ? new GithubReleaseStore({ http, repo: rb.repo, token: rb.token, tag: rb.tag }) : null);
   if (snapshots === null) return null;
-  return new RemoteBackup({ store: snapshots, key: rb.key, databasePath: config.databasePath, keep: rb.keep, logger });
+  return new RemoteBackup({ store: snapshots, key: rb.key, databasePath: config.databasePath, keep: rb.keep, logger, minSnapshot: rb.minSnapshot });
 }
 
 /**
@@ -531,7 +531,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
     flags,
     // The SESSION must have been authenticated with a second factor (TOTP step or passkey), still enrolled.
     strongAuth: (userId, sessionId) => {
-      const factor = accounts.sessionSecondFactor(sessionId);
+      const factor = accounts.sessionSecondFactor(sessionId, userId);
       return factor === 'totp' ? (accounts.mfaService?.enabledFor(userId) ?? false) : factor === 'passkey' ? passkeys.hasUsable(userId) : false;
     },
     priceReference: (symbol) => {
@@ -605,6 +605,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
   let snapshotTimer: unknown = null;
   let matchTimer: unknown = null;
   let sandboxSpotTimer: unknown = null;
+  let sandboxPortfolioTimer: unknown = null;
   let backupTimer: unknown = null;
   let remoteTimer: unknown = null;
   let watchTimer: unknown = null;
@@ -735,6 +736,16 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
       });
       const address = server.address() as AddressInfo;
       if (sandboxSpot) {
+        const captureDuePortfolios = () => {
+          if (flags.isOn('maintenance')) return;
+          try {
+            sandboxSpot.processPortfolioAutoCaptureBatch(() => logger.warn('Sandbox portfolio observation deferred'));
+          } catch (error) {
+            logger.warn('Sandbox portfolio scheduler failed', { error });
+          }
+        };
+        captureDuePortfolios();
+        sandboxPortfolioTimer = clock.setInterval(captureDuePortfolios, 60_000);
         sandboxSpotTimer = clock.setInterval(() => {
           try {
             sandboxSpot.processBatch();
@@ -759,6 +770,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
       if (snapshotTimer !== null) clock.clearInterval(snapshotTimer);
       if (matchTimer !== null) clock.clearInterval(matchTimer);
       if (sandboxSpotTimer !== null) clock.clearInterval(sandboxSpotTimer);
+      if (sandboxPortfolioTimer !== null) clock.clearInterval(sandboxPortfolioTimer);
       if (backupTimer !== null) clock.clearInterval(backupTimer);
       if (remoteTimer !== null) clock.clearInterval(remoteTimer);
       alertMonitor.stop();

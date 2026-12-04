@@ -129,7 +129,7 @@ describe('Schema: no personal data beyond the allowed fields', () => {
   /** The complete list of columns the compliance tables may have. Adding a column means reviewing this list. */
   const ALLOWED_COLUMNS: Record<string, string[]> = {
     compliance_kyc: ['user_id', 'provider', 'provider_ref', 'status', 'requested_level', 'level', 'country', 'age_verified', 'reason_codes', 'started_at', 'decided_at', 'expires_at', 'last_event_at', 'updated_at'],
-    compliance_screening: ['user_id', 'status', 'screened_at', 'provider', 'reference', 'lists_version', 'reason_codes'],
+    compliance_screening: ['user_id', 'status', 'screened_at', 'provider', 'reference', 'lists_version', 'reason_codes', 'kyc_provider_ref'],
     compliance_cases: ['seq', 'id', 'user_id', 'kind', 'status', 'reason_codes', 'opened_at', 'opened_by', 'decided_at', 'decided_by', 'decision_reason_code'],
     compliance_decisions: ['seq', 'user_id', 'at', 'kind', 'outcome', 'actor', 'reason_codes', 'ref'],
     compliance_consents: ['user_id', 'doc_key', 'version', 'accepted_at', 'ip_hash'],
