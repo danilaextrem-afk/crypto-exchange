@@ -54,16 +54,19 @@ export function verifySpotBackupSchema(archive: DatabaseSync): void {
   if (spotMigrations.length !== LAST_SPOT_MIGRATION - FIRST_SPOT_MIGRATION + 1) {
     throw new Error('This build has no complete independent Spot migration contract');
   }
-  // Legacy v35/v36 snapshots are supported. Require each optional schema and
+  // Legacy v35/v36/v37 snapshots are supported. Require each optional schema and
   // migration marker together as soon as either is found.
   const enqueueTime = MIGRATIONS.find(({ version }) => version === 36)!;
   const deposits = MIGRATIONS.find(({ version }) => version === 37)!;
+  const openAccountIndex = MIGRATIONS.find(({ version }) => version === 38)!;
   const hasTimestamp = columns(archive, 'exchange_spot_commands').some(c => c.name === 'enqueued_at');
   const objects = schemaObjects(archive);
   const requiredMigrations = [...spotMigrations];
-  const hasDeposits = applied.get(37) || objects.some(({ name }) => name === 'exchange_spot_deposits' || name === 'exchange_spot_deposit_addresses');
+  const hasOpenIndex = applied.get(38) || objects.some(({ name }) => name === 'exchange_spot_orders_open_account');
+  const hasDeposits = hasOpenIndex || applied.get(37) || objects.some(({ name }) => name === 'exchange_spot_deposits' || name === 'exchange_spot_deposit_addresses');
   if (applied.get(36) || hasTimestamp || hasDeposits) requiredMigrations.push(enqueueTime);
   if (hasDeposits) requiredMigrations.push(deposits);
+  if (hasOpenIndex) requiredMigrations.push(openAccountIndex);
   for (const migration of requiredMigrations) {
     if (applied.get(migration.version)?.name !== migration.name) {
       incompatible('missing or mismatched migration ' + migration.version);
