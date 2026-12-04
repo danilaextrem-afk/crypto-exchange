@@ -3,7 +3,7 @@ import { SpotLimitForm } from './SpotLimitForm';
 import { useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
-import type { IndependentSpotBook, IndependentSpotLevel, IndependentSpotMarket as Market } from '../api/independentSpot';
+import type { SpotExecution, IndependentSpotBook, IndependentSpotLevel, IndependentSpotMarket as Market } from '../api/independentSpot';
 import { api } from '../api/runtime';
 import { Button, LoadingState } from '../components';
 import { colors, spacing, typography } from '../theme';
@@ -49,7 +49,8 @@ export function IndependentSpotMarket({ initialSymbol, onRefresh, onCommitted }:
         <ListRow key={row.symbol} title={pairName(row)} subtitle={selected?.symbol === row.symbol ? 'Выбрана' : undefined}
           onPress={() => setSelectedSymbol(row.symbol)} />
       )) : null}
-      {selected ? <OrderBook key={selected.symbol} market={selected} /> : null}
+      {selected ? <OrderBook key={`book:${selected.symbol}`} market={selected} /> : null}
+      {selected ? <RecentTrades key={`trades:${selected.symbol}`} market={selected} /> : null}
       {selected && state.status === 'signedIn' && api.sandboxOrderEntryEnabled ? (
         <SpotLimitForm key={state.user.id + selected.symbol} owner={state.user.id} market={selected} onCommitted={onCommitted} />
       ) : null}
@@ -92,6 +93,51 @@ function OrderBook({ market }: { market: Market }) {
           </>}
         </View>
       ) : null}
+    </View>
+  );
+}
+
+function RecentTrades({ market }: { market: Market }) {
+  const [trades, setTrades] = useState<Load<SpotExecution[]>>({ kind: 'loading' });
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    void api.independentSpotTrades(market.symbol, controller.signal).then(
+      (value) => { if (!controller.signal.aborted) setTrades({ kind: 'ready', value }); },
+      () => { if (!controller.signal.aborted) setTrades({ kind: 'error' }); },
+    );
+    return () => controller.abort();
+  }, [market.symbol, attempt]);
+
+  return (
+    <View style={styles.side} testID="spot-recent-trades">
+      <Text accessibilityRole="header" style={styles.title}>Последние сделки · {pairName(market)}</Text>
+      {trades.kind === 'loading' && <LoadingState message="Загружаем сделки…" />}
+      {trades.kind === 'error' && <>
+        <Text accessibilityRole="alert" style={styles.body}>Не удалось загрузить сделки.</Text>
+        <Button label="Повторить загрузку сделок" variant="secondary" onPress={() => {
+          setTrades({ kind: 'loading' });
+          setAttempt(n => n + 1);
+        }} />
+      </>}
+      {trades.kind === 'ready' && trades.value.length === 0 &&
+        <Text accessibilityLiveRegion="polite" style={styles.body}>По этой паре пока нет сделок.</Text>}
+      {trades.kind === 'ready' && trades.value.map(trade => {
+        const side = trade.takerSide === 'BUY' ? 'Покупка' : 'Продажа';
+        const time = formatTime(new Date(trade.executedAt));
+        return (
+          <View key={trade.id} accessible accessibilityLabel={`${time}, ${side}, цена ${trade.price} ${market.quote}, объём ${trade.quantity} ${market.base}`} style={styles.head}>
+            <View>
+              <Text style={styles.title}>{side}</Text>
+              <Text style={styles.body}>{time}</Text>
+            </View>
+            <View style={{ flexShrink: 1 }}>
+              <Text style={[styles.value, styles.right]}>{trade.price} {market.quote}</Text>
+              <Text style={[styles.body, styles.right]}>{trade.quantity} {market.base}</Text>
+            </View>
+          </View>
+        );
+      })}
     </View>
   );
 }

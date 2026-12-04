@@ -1,0 +1,23 @@
+appId: com.veltrix.app
+---
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible: "У меня есть аккаунт"
+    timeout: 90000
+- tapOn: "У меня есть аккаунт"
+- tapOn: "Почта"
+- inputText: "alice@example.com"
+- tapOn: "Пароль"
+- inputText: "sandbox-test-pass-2026"
+- hideKeyboard
+- tapOn: "Войти"
+- extendedWaitUntil:
+    visible: "Торговля"
+    timeout: 60000
+- tapOn: "Торговля"
+- scrollUntilVisible:
+    element: "По этой паре пока нет сделок."
+    centerElement: true
+    timeout: 60000
+- takeScreenshot: empty-tape
