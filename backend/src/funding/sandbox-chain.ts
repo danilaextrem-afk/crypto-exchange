@@ -19,7 +19,7 @@ interface Stored {
 }
 
 export class SandboxChain implements ChainAdapter {
-  readonly network = 'sandbox';
+  readonly network: string = 'sandbox';
   readonly sandbox = true;
   readonly finality: number;
   private readonly namespace = randomBytes(8).toString('hex');
