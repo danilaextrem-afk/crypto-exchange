@@ -13,7 +13,7 @@ import {
 } from '../services/converterService';
 import { ConverterError } from '../types/converter';
 import type { CoinQuote, CryptoCurrency } from '../types/converter';
-import { parseAmountInput, sanitizeAmountInput } from '../utils/amountInput';
+import { parseAmountInput, validateAmountInput } from '../utils/amountInput';
 import { DECIMAL_ONE, DECIMAL_ZERO, div, fromNumber, mul, parseDecimal, roundToPlaces, toPlainString } from '../utils/decimal';
 import type { Decimal } from '../utils/decimal';
 import { formatAmount, formatRate } from '../utils/format';
@@ -83,26 +83,32 @@ describe('decimal', () => {
 });
 
 describe('amount input', () => {
-  it('blocks negative sign and junk', () => {
-    expect(sanitizeAmountInput('-5')).toBe('5');
-    expect(sanitizeAmountInput('abc')).toBe('');
-    expect(sanitizeAmountInput('1e5')).toBe('15');
+  it('rejects invalid and ambiguous changes without deriving a different amount', () => {
+    for (const input of ['-5', 'USD 12', '0.0.1', '1,234e-3', '1e-', '1 23e-3']) {
+      expect(validateAmountInput(input)).toEqual({ text: null, error: 'format' });
+    }
   });
 
-  it('normalises leading zeros and separators', () => {
-    expect(sanitizeAmountInput('007')).toBe('7');
-    expect(sanitizeAmountInput('00')).toBe('0');
-    expect(sanitizeAmountInput('.5')).toBe('0.5');
-    expect(sanitizeAmountInput(',5')).toBe('0,5');
-    expect(sanitizeAmountInput('1 234,56')).toBe('1234,56');
-    expect(sanitizeAmountInput('1,234.56')).toBe('1234.56');
-    expect(sanitizeAmountInput('1.234,56')).toBe('1234,56');
-    expect(sanitizeAmountInput('0.0.1')).toBe('0.01');
+  it('expands pasted exponents exactly within the supported precision', () => {
+    expect(validateAmountInput('1e5')).toEqual({ text: '100000', error: null });
+    expect(validateAmountInput('1,2e-3')).toEqual({ text: '0.0012', error: null });
+    expect(validateAmountInput('+1\u202f234,56e-3')).toEqual({ text: '1.23456', error: null });
+    expect(validateAmountInput('100e-20')).toEqual({ text: '0.000000000000000001', error: null });
   });
 
-  it('limits length', () => {
-    expect(sanitizeAmountInput('1234567890123456789')).toBe('123456789012345');
-    expect(sanitizeAmountInput('0.1234567890123456789')).toBe('0.123456789012345678');
+  it('preserves ordinary edits and validates grouping before removing it', () => {
+    const accepted = [
+      ['', ''], ['007', '7'], ['00', '0'], ['.5', '0.5'], [',5', '0,5'],
+      ['12,', '12,'], ['1,234', '1,234'], ['1 234,56', '1234,56'], ['1,234.56', '1234.56'],
+      ['1.234,56', '1234,56'], ['1,234,567', '1234567'],
+    ];
+    for (const [input, text] of accepted) expect(validateAmountInput(input)).toEqual({ text, error: null });
+  });
+
+  it('rejects excess precision instead of truncating the amount', () => {
+    for (const input of ['1E+15', '1e-19', '1234567890123456789', '0.1234567890123456789', '0'.repeat(129) + '1']) {
+      expect(validateAmountInput(input)).toEqual({ text: null, error: 'range' });
+    }
   });
 
   it('empty is null, zero is zero', () => {

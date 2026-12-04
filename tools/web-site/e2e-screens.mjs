@@ -302,7 +302,7 @@ export async function runNewScreens(c) {
   let emailA = '';
   let emailB = '';
   let staffReady = false;
-  await step('staff account: the admin role comes from ADMIN_EMAILS, two-factor is on (a recovery code is the second step), the site session is a cookie', async () => {
+  await step('staff account: the admin role comes from ADMIN_EMAILS, recovery signs in without staff access and TOTP grants the admin role', async () => {
     S = await newUserContext('staff');
     const email = c.adminEmail;
     const reg = await S.ctx.request.post(`${base}/v1/auth/register`, { headers: WEB, data: { email, password: PASSWORD } });
@@ -313,11 +313,21 @@ export async function runNewScreens(c) {
     const recovery = enable.data.recoveryCodes;
     if (!Array.isArray(recovery) || recovery.length !== 8) throw new Error('no recovery codes');
     await S.ctx.request.post(`${base}/v1/auth/logout`, { headers: WEB, data: {} });
-    const login = await S.ctx.request.post(`${base}/v1/auth/login`, { headers: WEB, data: { email, password: PASSWORD } });
-    if (login.status() !== 401) throw new Error(`staff login without the second step answered ${login.status()}`);
-    const challenge = (await login.json()).error.details.challenge;
-    const done = await S.ctx.request.post(`${base}/v1/auth/mfa`, { headers: WEB, data: { challenge, code: recovery[0] } });
-    if (!done.ok()) throw new Error(`staff second step ${done.status()} ${await done.text()}`);
+    const signInWith = async (code) => {
+      const login = await S.ctx.request.post(`${base}/v1/auth/login`, { headers: WEB, data: { email, password: PASSWORD } });
+      if (login.status() !== 401) throw new Error(`staff login without the second step answered ${login.status()}`);
+      const challenge = (await login.json()).error.details.challenge;
+      const done = await S.ctx.request.post(`${base}/v1/auth/mfa`, { headers: WEB, data: { challenge, code } });
+      if (!done.ok()) throw new Error(`staff second step ${done.status()}`);
+    };
+    await signInWith(recovery[0]);
+    const restricted = await S.ctx.request.get(`${base}/v1/admin/me`, { headers: WEB });
+    if (restricted.status() !== 403 || (await restricted.json()).error.details?.reason !== 'STRONG_AUTH_REQUIRED') {
+      throw new Error('recovery sign-in did not enforce the staff gate');
+    }
+    await S.ctx.request.post(`${base}/v1/auth/logout`, { headers: WEB, data: {} });
+    // The enrollment consumed the current code. Use the next accepted step.
+    await signInWith(totp(secret, 1));
     await markSignedIn(S.ctx);
     const me = await (await S.ctx.request.get(`${base}/v1/admin/me`, { headers: WEB })).json();
     if (!me.data.roles.includes('admin')) throw new Error(`no admin role: ${JSON.stringify(me)}`);
@@ -812,7 +822,7 @@ export async function runNewScreens(c) {
       await page.getByRole('button', { name: /Выйти/ }).first().click();
       const dialog = page.getByRole('alertdialog');
       if (await dialog.isVisible().catch(() => false)) await dialog.getByRole('button', { name: /Выйти/ }).last().click();
-      await text(page, 'Торгуйте как профи').waitFor({ timeout: 15_000 });
+      await text(page, 'Рынок и торговля.').waitFor({ timeout: 15_000 });
       await page.getByRole('button', { name: 'У меня есть аккаунт' }).click();
       await page.getByRole('button', { name: 'Войти с ключом доступа' }).click();
       await text(page, 'Демо-счёт').waitFor({ timeout: 20_000 });
@@ -830,13 +840,21 @@ export async function runNewScreens(c) {
       await page.goto(`${base}/profile`);
       await page.getByRole('button', { name: /Выйти/ }).first().click();
       if (await dialog.isVisible().catch(() => false)) await dialog.getByRole('button', { name: /Выйти/ }).last().click();
-      await text(page, 'Торгуйте как профи').waitFor({ timeout: 15_000 });
+      await text(page, 'Рынок и торговля.').waitFor({ timeout: 15_000 });
       await page.getByRole('button', { name: 'У меня есть аккаунт' }).click();
       page.__allow.push(/status of 4\d\d/);
+      const rejected = page.waitForResponse(response => new URL(response.url()).pathname === '/v1/auth/passkey' && response.request().method() === 'POST');
       await page.getByRole('button', { name: 'Войти с ключом доступа' }).click();
-      await page.getByText(/не удалось|не найден|не подош|отклон|Ключ|ключ/i).filter({ hasNotText: 'Войти с ключом доступа' }).first().waitFor({ timeout: 15_000 });
+      const denied = await rejected;
+      if (denied.status() !== 401 || (await denied.json()).error?.code !== 'INVALID_CREDENTIALS') throw new Error(`deleted credential denial: ${denied.status()}`);
+      await page.getByText('Не удалось войти с ключом доступа', { exact: true }).waitFor({ timeout: 15_000 });
+      if ((await ctx.cookies(base)).some(x => x.name === 'vx_session')) throw new Error('a deleted passkey issued a session cookie');
       if (await page.getByText('Демо-счёт (USDT)').count()) throw new Error('a deleted passkey still signed in');
       await shot(page, '44-passkey-deleted-signin-refused');
+    } catch (error) {
+      console.error(page.url(), (await page.locator('body').innerText()).slice(0, 1000));
+      await shot(page, 'passkey-test-failure');
+      throw error;
     } finally {
       await ctx.close();
     }

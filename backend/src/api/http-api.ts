@@ -417,10 +417,10 @@ function symbolFilter(url: URL): string | null {
   };
 
   /** Final release: the gate of every staff request (role + permission + two-factor sign-in). */
-  const staff = (userId: string, permission: Permission, ip: string | null) => {
+  const staff = (auth: AuthContext, permission: Permission, ip: string | null) => {
     const admin = options.admin;
     if (admin === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
-    admin.require(userId, permission, ip, accounts.mfaService?.enabledFor(userId) ?? false);
+    admin.require(auth.userId, permission, ip, accounts.mfaService?.enabledFor(auth.userId) ?? false, accounts.sessionSecondFactor(auth.sessionId) !== null);
     return admin;
   };
   /** Critical staff actions: the password again (with the re-check lockout). */
@@ -1371,17 +1371,17 @@ function symbolFilter(url: URL): string | null {
       pattern: /^\/v1\/admin\/me$/,
       auth: true,
       handler: ({ auth, ip }) => {
-        const admin = staff(auth.userId, 'overview.read', ip);
+        const admin = staff(auth, 'overview.read', ip);
         return ok({ roles: admin.rolesOf(auth.userId), permissions: admin.permissionsOf(auth.userId) });
       },
     },
-    { method: 'GET', pattern: /^\/v1\/admin\/overview$/, auth: true, handler: ({ auth, ip }) => ok(staff(auth.userId, 'overview.read', ip).overview(options.adminStatus?.() ?? {})) },
+    { method: 'GET', pattern: /^\/v1\/admin\/overview$/, auth: true, handler: ({ auth, ip }) => ok(staff(auth, 'overview.read', ip).overview(options.adminStatus?.() ?? {})) },
     {
       method: 'GET',
       pattern: /^\/v1\/admin\/users$/,
       auth: true,
       handler: ({ auth, ip, url }) => {
-        const admin = staff(auth.userId, 'users.read', ip);
+        const admin = staff(auth, 'users.read', ip);
         const q = url.searchParams.get('q') ?? '';
         if (q.length > 254) throw badRequest('q is too long');
         return ok({ items: admin.searchUsers(q, intParam(url, 'limit', 50, 1, 200), admin.permissionsOf(auth.userId).includes('users.email')) });
@@ -1392,7 +1392,7 @@ function symbolFilter(url: URL): string | null {
       pattern: /^\/v1\/admin\/users\/([^/]+)$/,
       auth: true,
       handler: ({ auth, ip, params }) => {
-        const admin = staff(auth.userId, 'users.read', ip);
+        const admin = staff(auth, 'users.read', ip);
         return ok(admin.user(userParam(params), admin.permissionsOf(auth.userId).includes('users.email')));
       },
     },
@@ -1401,7 +1401,7 @@ function symbolFilter(url: URL): string | null {
       pattern: /^\/v1\/admin\/users\/([^/]+)\/suspend$/,
       auth: true,
       handler: async ({ auth, ip, params, body }) => {
-        const admin = staff(auth.userId, 'users.suspend', ip);
+        const admin = staff(auth, 'users.suspend', ip);
         const reader = await body();
         const password = reader.string('password', PASSWORD_FIELD);
         const reason = reader.string('reason', { max: 200, hint: 'reason: up to 200 characters' });
@@ -1416,7 +1416,7 @@ function symbolFilter(url: URL): string | null {
       pattern: /^\/v1\/admin\/users\/([^/]+)\/restore$/,
       auth: true,
       handler: async ({ auth, ip, params, body }) => {
-        const admin = staff(auth.userId, 'users.suspend', ip);
+        const admin = staff(auth, 'users.suspend', ip);
         const reader = await body();
         const password = reader.string('password', PASSWORD_FIELD);
         reader.finish();
@@ -1430,7 +1430,7 @@ function symbolFilter(url: URL): string | null {
       pattern: /^\/v1\/admin\/users\/([^/]+)\/sessions\/revoke$/,
       auth: true,
       handler: async ({ auth, ip, params, body }) => {
-        const admin = staff(auth.userId, 'users.sessions', ip);
+        const admin = staff(auth, 'users.sessions', ip);
         const reader = await body();
         const password = reader.string('password', PASSWORD_FIELD);
         reader.finish();
@@ -1443,7 +1443,7 @@ function symbolFilter(url: URL): string | null {
       pattern: /^\/v1\/admin\/users\/([^/]+)\/roles$/,
       auth: true,
       handler: async ({ auth, ip, params, body }) => {
-        const admin = staff(auth.userId, 'roles.manage', ip);
+        const admin = staff(auth, 'roles.manage', ip);
         const reader = await body();
         const roles = reader.optionalStringArray('roles', { max: 20, maxItems: 3, pattern: /^(support|moderator|admin)$/, hint: 'roles: support, moderator, admin' }) ?? [];
         const password = reader.string('password', PASSWORD_FIELD);
@@ -1457,7 +1457,7 @@ function symbolFilter(url: URL): string | null {
       pattern: /^\/v1\/admin\/flags$/,
       auth: true,
       handler: ({ auth, ip }) => {
-        staff(auth.userId, 'overview.read', ip);
+        staff(auth, 'overview.read', ip);
         return ok({ items: options.flags?.list() ?? [] });
       },
     },
@@ -1466,7 +1466,7 @@ function symbolFilter(url: URL): string | null {
       pattern: /^\/v1\/admin\/flags\/([^/]+)$/,
       auth: true,
       handler: async ({ auth, ip, params, body }) => {
-        staff(auth.userId, 'flags.manage', ip);
+        staff(auth, 'flags.manage', ip);
         const key = params[0] ?? '';
         if (!(FLAGS as readonly string[]).includes(key) || options.flags === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
         const reader = await body();
@@ -1485,7 +1485,7 @@ function symbolFilter(url: URL): string | null {
       pattern: /^\/v1\/admin\/tickets$/,
       auth: true,
       handler: ({ auth, ip, url }) => {
-        const admin = staff(auth.userId, 'tickets.read', ip);
+        const admin = staff(auth, 'tickets.read', ip);
         const progress = url.searchParams.get('progress');
         if (progress !== null && !(TICKET_PROGRESS as readonly string[]).includes(progress)) throw badRequest('progress: open, in_progress or resolved');
         return ok({ items: admin.tickets(progress as (typeof TICKET_PROGRESS)[number] | null, intParam(url, 'limit', 50, 1, 200), admin.permissionsOf(auth.userId).includes('users.email')) });
@@ -1496,7 +1496,7 @@ function symbolFilter(url: URL): string | null {
       pattern: /^\/v1\/admin\/tickets\/([^/]+)$/,
       auth: true,
       handler: async ({ auth, ip, params, body }) => {
-        const admin = staff(auth.userId, 'tickets.update', ip);
+        const admin = staff(auth, 'tickets.update', ip);
         const id = idParam(params, 'tkt');
         const reader = await body();
         const progress = reader.optionalString('progress', { max: 20, pattern: /^(open|in_progress|resolved)$/, hint: 'progress: open, in_progress or resolved' });
@@ -1513,7 +1513,7 @@ function symbolFilter(url: URL): string | null {
       pattern: /^\/v1\/admin\/security-events$/,
       auth: true,
       handler: ({ auth, ip, url }) => {
-        staff(auth.userId, 'security.read', ip);
+        staff(auth, 'security.read', ip);
         const event = url.searchParams.get('event') ?? undefined;
         if (event !== undefined && !/^[a-z_.]{3,40}$/.test(event)) throw badRequest('event must look like auth.login');
         return ok({ items: audit === undefined ? [] : audit.recent({ limit: intParam(url, 'limit', 100, 1, 500), ...(event !== undefined ? { event } : {}) }) });
@@ -1631,7 +1631,7 @@ function symbolFilter(url: URL): string | null {
     // Passkeys (WebAuthn): see passkey-routes.ts and docs/security/PASSKEYS.md.
     // LIVE trading (/v1/live/*, /v1/admin/live/*): see src/live-trading/live-routes.ts and docs/live/.
     ...(options.live !== undefined && options.flags !== undefined
-      ? liveModeRoutes<Result>({ live: options.live, flags: options.flags, ok, now, confirmPassword: (userId, password, ip) => accounts.confirmPassword(userId, password, ip), staff: (userId, permission, ip) => staff(userId, permission, ip), audit: (event, context) => audit?.record(event, context) })
+      ? liveModeRoutes<Result>({ live: options.live, flags: options.flags, ok, now, confirmPassword: (userId, password, ip) => accounts.confirmPassword(userId, password, ip), staff, audit: (event, context) => audit?.record(event, context) })
       : []),
     ...(options.passkeys !== undefined ? passkeyRoutes<Result>({ accounts, passkeys: options.passkeys, ok, sessionResult, throttleAuth, client, notFound: () => new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404) }) : []),
   ];

@@ -3,13 +3,19 @@ on:
   push:
     branches: ['integration/veltrix-2.0-rc*']
   pull_request:
-    branches: [dev2/dot-frontend/spot-account-design, dev2/dot-frontend/native-spot-account-e2e, dev2/dot-frontend/sandbox-limit-form, dev2/dot-frontend/sandbox-cancel-order, dev2/dot-frontend/spot-sandbox-arm64, dev2/dot-frontend/services-search-controls, dev2/dot-frontend/watchlist-return-all]
-    paths: ['tools/android-e2e/independent-spot/**', '.github/workflows/native-spot-account.yml']
+    branches: [dev2/dot-frontend/spot-account-design, dev2/dot-frontend/native-spot-account-e2e, dev2/dot-frontend/sandbox-limit-form, dev2/dot-frontend/sandbox-cancel-order, dev2/dot-frontend/spot-sandbox-arm64, dev2/dot-frontend/services-search-controls, dev2/dot-frontend/watchlist-return-all, integration/veltrix-2.0-rc2]
+    paths:
+      - 'mobile/src/features/converter/**'
+      - 'tools/android-e2e/converter/**'
+      - 'tools/android-e2e/independent-spot/**'
+      - 'tools/web-site/converter-amount-e2e.mjs'
+      - 'tools/web-site/independent-spot-account-e2e.mjs'
+      - '.github/workflows/native-spot-account.yml'
 permissions:
   contents: read
 jobs:
   build:
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && !startsWith(github.head_ref, 'integration/veltrix-2.0-rc'))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -116,14 +122,16 @@ jobs:
   smoke:
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
+    env:
+      VERIFY_CANDIDATE: ${{ github.event_name == 'push' || github.head_ref == 'dev2/dot-frontend/rc2-converter-acceptance' }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: actions/checkout@v4
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && github.head_ref != 'dev2/dot-frontend/rc2-converter-acceptance'
         with:
           ref: 2a8f0d8e0537780f7bfef0bdbe9b883a3b5a2db9
           path: sandbox
@@ -138,11 +146,21 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: native-spot-loopback-x86_64
+      - name: Export candidate web app and install browser tests
+        if: env.VERIFY_CANDIDATE == 'true'
+        run: |
+          npm ci --prefix mobile
+          (cd mobile && npx expo export --platform web --output-dir "$RUNNER_TEMP/candidate-web")
+          npm install --prefix tools/web-preview --no-save --no-audit --no-fund playwright@1.63.0
+          npx --prefix tools/web-preview playwright install --with-deps chromium
       - name: Start disposable loopback sandbox and seed two owners
         run: |
           # Frontend-only draft branches predate the integrated Spot server.
           backend=backend
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then backend=sandbox/backend; fi
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$VERIFY_CANDIDATE" != true ]; then backend=sandbox/backend; fi
+          if [ "$VERIFY_CANDIDATE" = true ]; then
+            export WEB_DIST_DIR="$RUNNER_TEMP/candidate-web" WEB_COOKIE_SECURE=false
+          fi
           npm ci --prefix "$backend"
           mkdir "$RUNNER_TEMP/native-spot"
           ln -s "$GITHUB_WORKSPACE/$backend/src" "$RUNNER_TEMP/native-spot/src"
@@ -150,6 +168,21 @@ jobs:
           HOST=127.0.0.1 PORT=8080 LIVE_TRADING_ENABLED=false INDEPENDENT_SPOT_SANDBOX=1 EMAIL_VERIFICATION=off PASSWORD_SCRYPT_COST=14 nohup node src/dev/run-fake.ts > server.log 2>&1 &
           curl -fsS --retry 25 --retry-connrefused --retry-delay 1 http://127.0.0.1:8080/health
           node "$GITHUB_WORKSPACE/tools/android-e2e/independent-spot/seed.mjs"
+          if [ "$VERIFY_CANDIDATE" = true ]; then
+            curl -fsS -o /dev/null -H 'Content-Type: application/json' -d '{"email":"notice@example.com","password":"notice-test-only-2026"}' http://127.0.0.1:8080/v1/auth/register
+          fi
+      - name: Check web Converter and Spot against the current sandbox build
+        if: env.VERIFY_CANDIDATE == 'true'
+        env:
+          VELTRIX_TEST_ORIGIN: http://127.0.0.1:8080
+        run: |
+          export VELTRIX_TEST_SHOTS="$GITHUB_WORKSPACE/evidence/web-converter"
+          export VELTRIX_SPOT_SCREENSHOT="$GITHUB_WORKSPACE/evidence/web-spot.png"
+          export VELTRIX_WEB_DIST="$RUNNER_TEMP/candidate-web"
+          node tools/web-site/converter-amount-e2e.mjs
+          node tools/web-site/independent-spot-e2e.mjs
+          export VELTRIX_SPOT_SCREENSHOT="$GITHUB_WORKSPACE/evidence/web-spot-account.png"
+          node tools/web-site/independent-spot-account-e2e.mjs
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -191,6 +224,7 @@ jobs:
             maestro test tools/android-e2e/independent-spot/assets-entry.yaml --format junit --output evidence/assets.xml --test-output-dir "$GITHUB_WORKSPACE/evidence" --debug-output "$GITHUB_WORKSPACE/evidence"
             maestro test tools/android-e2e/tab-keyboard/flow.yaml --format junit --output evidence/tabs.xml --test-output-dir "$GITHUB_WORKSPACE/evidence" --debug-output "$GITHUB_WORKSPACE/evidence"
             maestro test tools/android-e2e/independent-spot/flow.yaml --format junit --output evidence/report.xml --test-output-dir "$GITHUB_WORKSPACE/evidence" --debug-output "$GITHUB_WORKSPACE/evidence"
+            if [ "$VERIFY_CANDIDATE" = true ]; then bash tools/android-e2e/converter/run.sh; fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:

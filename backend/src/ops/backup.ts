@@ -76,6 +76,8 @@ export async function backupDatabase(databasePath: string, outDir: string, keep 
   try {
     const source = new DatabaseSync(databasePath, { readOnly: true });
     try {
+      // Respect the same bounded lock wait as the main database during concurrent WAL access.
+      source.exec('PRAGMA busy_timeout = 5000');
       await backup(source, temp);
     } finally {
       source.close();

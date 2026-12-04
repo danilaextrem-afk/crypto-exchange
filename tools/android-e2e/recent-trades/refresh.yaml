@@ -1,0 +1,6 @@
+appId: com.veltrix.app
+---
+- scrollUntilVisible:
+    element: "Обновить рынок VeltriX"
+    timeout: 60000
+- tapOn: "Обновить рынок VeltriX"

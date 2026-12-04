@@ -1,0 +1,7 @@
+appId: com.veltrix.app
+---
+- tapOn: "Повторить загрузку сделок"
+- extendedWaitUntil:
+    visible: ".*, Покупка, цена 45000[.]06 USDT, объём 0[.]001 BTC"
+    timeout: 30000
+- takeScreenshot: recovered-tape

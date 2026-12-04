@@ -88,6 +88,8 @@ export class MfaService {
     if (step === null) return this.fail(userId, ip, 'Код не подошёл. Проверьте время на телефоне и введите новый код.');
     const codes = Array.from({ length: RECOVERY_CODES }, recoveryCode);
     db.transaction(() => {
+      // Changing the factor never elevates an existing bearer token. Require fresh strong sign-in.
+      db.run('UPDATE sessions SET second_factor = NULL WHERE user_id = ?', userId);
       db.run('UPDATE users SET totp_secret = totp_pending, totp_pending = NULL, totp_enabled_at = ?, totp_last_step = ? WHERE id = ?', clock.now(), step, userId);
       db.run('DELETE FROM mfa_recovery_codes WHERE user_id = ?', userId);
       for (const c of codes) db.run('INSERT INTO mfa_recovery_codes (user_id, code_hash) VALUES (?, ?)', userId, secrets.hash('mfa-recovery', c));
@@ -102,6 +104,8 @@ export class MfaService {
     if (!this.enabledFor(userId)) throw new AppError(ErrorCodes.INVALID_REQUEST, 'Двухфакторный вход не включён', 409);
     this.verify(userId, code, ip);
     this.options.db.transaction(() => {
+      // Changing the factor never elevates an existing bearer token. Require fresh strong sign-in.
+      this.options.db.run('UPDATE sessions SET second_factor = NULL WHERE user_id = ?', userId);
       this.options.db.run('UPDATE users SET totp_secret = NULL, totp_pending = NULL, totp_enabled_at = NULL, totp_last_step = 0 WHERE id = ?', userId);
       this.options.db.run('DELETE FROM mfa_recovery_codes WHERE user_id = ?', userId);
       this.options.db.run('DELETE FROM mfa_challenges WHERE user_id = ?', userId);

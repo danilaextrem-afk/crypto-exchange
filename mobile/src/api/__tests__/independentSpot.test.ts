@@ -1,7 +1,8 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { ApiError, createMemoryTokenStore, VeltrixApi } from '../client';
-import { parseIndependentSpotBook, parseIndependentSpotMarkets } from '../independentSpot';
+import { parseSpotExecutions, parseIndependentSpotBook, parseIndependentSpotMarkets } from '../independentSpot';
+import { parseSpotHours } from '../spotCandles';
 
 const market = {
   symbol: 'BTCUSDT', base: 'BTC', quote: 'USDT', tickSize: '0.01', qtyStep: '0.00000001',
@@ -56,4 +57,28 @@ test('independent market reads are public and never touch DEMO, LIVE or an exter
   await assert.rejects(api.independentSpotBook(market.symbol), (error) =>
     error instanceof ApiError && error.status === 503 && error.code === 'FEATURE_DISABLED');
   assert.deepEqual(calls, [...urls, urls[1]]);
+});
+
+test('recent executions keep exact wire amounts and reject another market or a damaged row', () => {
+  const row = { id: 'execution-1', symbol: 'BTCUSDT', price: '123456789012345.12345678',
+    quantity: '0.00000001', takerSide: 'SELL', executedAt: 1700000000000 };
+  const parsed = parseSpotExecutions({ items: [row] }, row.symbol);
+  assert.equal(parsed?.[0].price, row.price);
+  assert.equal(parsed?.[0].quantity, row.quantity);
+  assert.deepEqual(parseSpotExecutions({ items: [] }, row.symbol), []);
+  assert.equal(parseSpotExecutions({ items: [row] }, 'ETHUSDT'), null);
+  assert.equal(parseSpotExecutions({ items: [{ ...row, price: 42 }] }, row.symbol), null);
+  assert.equal(parseSpotExecutions({ items: [row, row] }, row.symbol), null);
+});
+
+test('independent candles require a displayable UTC window and exact OHLC bounds', () => {
+  const hourMs = 3_600_000;
+  const candle = { openTime: 0, open: '1.0000000000000001', high: '1.0000000000000002',
+    low: '1.0000000000000000', close: '1.0000000000000002', volume: '0.1' };
+  const window = { symbol: market.symbol, interval: '1h', from: 0, until: 24 * hourMs, candles: [candle] };
+  assert.deepEqual(parseSpotHours(window, market.symbol)?.candles, [candle]);
+  assert.equal(parseSpotHours({ ...window, candles: [{ ...candle, high: '1.0000000000000001' }] }, market.symbol), null);
+  assert.equal(parseSpotHours({ ...window, candles: [{ ...candle, low: '1.0000000000000002' }] }, market.symbol), null);
+  const from = 8_640_000_000_000_000 + hourMs;
+  assert.equal(parseSpotHours({ ...window, from, until: from + 24 * hourMs, candles: [{ ...candle, openTime: from }] }, market.symbol), null);
 });

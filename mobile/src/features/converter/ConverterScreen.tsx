@@ -21,6 +21,7 @@ import { useCurrencyCatalog } from './hooks/useCurrencyCatalog';
 import { resolveTheme } from './theme/converterTheme';
 import type { ConverterTheme } from './theme/converterTheme';
 import type { Currency } from './types/converter';
+import { MAX_FRACTION_DIGITS, MAX_INTEGER_DIGITS } from './utils/amountInput';
 import { enrichCurrency } from './utils/currency';
 import { describeError } from './utils/errorMessages';
 import { formatAmount, formatTime } from './utils/format';
@@ -71,7 +72,7 @@ export function ConverterScreen({
 
   const catalog = useCurrencyCatalog();
   const converter = useConverter({ initialFrom, initialTo, initialAmount, isConnected, autoRefreshMs, staleAfterMs });
-  const { from, to, rate, result, error, isLoading, isStale, amount, amountText } = converter;
+  const { from, to, rate, result, error, isLoading, isStale, amount, amountText, amountInputError } = converter;
 
   // Подставляем логотипы из загруженного каталога (по CoinGecko ID).
   const fromView = useMemo(() => enrichCurrency(from, catalog.coins), [from, catalog.coins]);
@@ -121,7 +122,11 @@ export function ConverterScreen({
       return <ActivityIndicator color={theme.accent} accessibilityLabel="Загрузка курса" />;
     }
     if (rate && amount === null) {
-      return <Text style={[styles.result, { color: theme.textMuted, fontSize: 28 }]}>0</Text>;
+      return (
+        <Text accessibilityLabel="Введите сумму для расчёта" style={[styles.result, { color: theme.textMuted, fontSize: 28 }]}>
+          —
+        </Text>
+      );
     }
     return (
       <Text style={[styles.result, { color: theme.textMuted, fontSize: 28 }]} accessibilityLabel="Результат недоступен">
@@ -167,10 +172,20 @@ export function ConverterScreen({
             keyboardType="decimal-pad"
             autoCorrect={false}
             selectTextOnFocus
-            maxLength={40}
             accessibilityLabel={`Сумма в ${from.symbol}`}
             style={[styles.input, { color: theme.text, fontSize: amountFontSize(amountText.length) }]}
           />
+          {amountInputError !== null ? (
+            <Text
+              accessibilityRole="alert"
+              accessibilityLiveRegion="polite"
+              style={[styles.amountError, { color: theme.danger }]}
+            >
+              {amountInputError === 'range'
+                ? `Сумма не изменена. До ${MAX_INTEGER_DIGITS} цифр до разделителя и до ${MAX_FRACTION_DIGITS} после него.`
+                : 'Сумма не изменена. Проверьте формат числа и разделители.'}
+            </Text>
+          ) : null}
         </ConverterCard>
 
         <View style={styles.swapWrap}>
@@ -242,6 +257,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 0,
     minWidth: 80,
   },
+  amountError: { alignSelf: 'stretch', textAlign: 'right', fontSize: 12, lineHeight: 16 },
   result: { fontWeight: '700', textAlign: 'right', alignSelf: 'stretch' },
   swapWrap: { alignItems: 'center', marginVertical: -26, zIndex: 2, elevation: 3 },
   swap: {

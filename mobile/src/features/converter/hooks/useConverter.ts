@@ -5,7 +5,8 @@ import { DEFAULT_FROM, DEFAULT_TO } from '../constants/currencies';
 import { fetchRate, invertRate, toConverterError } from '../services/converterService';
 import { ConverterError } from '../types/converter';
 import type { ConversionRate, Currency } from '../types/converter';
-import { parseAmountInput, sanitizeAmountInput } from '../utils/amountInput';
+import { parseAmountInput, validateAmountInput } from '../utils/amountInput';
+import type { AmountInputError } from '../utils/amountInput';
 import { currencyKey } from '../utils/currency';
 import type { Decimal } from '../utils/decimal';
 import { mul } from '../utils/decimal';
@@ -31,6 +32,7 @@ export interface UseConverterResult {
   from: Currency;
   to: Currency;
   amountText: string;
+  amountInputError: AmountInputError | null;
   /** Разобранная сумма; null — поле пустое. */
   amount: Decimal | null;
   setAmountText: (text: string) => void;
@@ -66,7 +68,10 @@ export function useConverter(options: UseConverterOptions = {}): UseConverterRes
 
   const [from, setFromState] = useState<Currency>(initialFrom);
   const [to, setToState] = useState<Currency>(initialTo);
-  const [amountText, setAmountTextState] = useState(() => sanitizeAmountInput(initialAmount));
+  const [{ text: amountText, error: amountInputError }, setAmountInput] = useState(() => {
+    const { text, error } = validateAmountInput(initialAmount);
+    return { text: text ?? '', error };
+  });
   const [loadedRate, setLoadedRate] = useState<ConversionRate | null>(null);
   const [error, setError] = useState<ConverterError | null>(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -168,7 +173,8 @@ export function useConverter(options: UseConverterOptions = {}): UseConverterRes
   const result = useMemo(() => (amount !== null && rate !== null ? mul(amount, rate.rate) : null), [amount, rate]);
 
   const setAmountText = useCallback((text: string) => {
-    setAmountTextState(sanitizeAmountInput(text));
+    const next = validateAmountInput(text);
+    setAmountInput((previous) => ({ text: next.text ?? previous.text, error: next.error }));
   }, []);
 
   const swap = useCallback(() => {
@@ -208,6 +214,7 @@ export function useConverter(options: UseConverterOptions = {}): UseConverterRes
     from,
     to,
     amountText,
+    amountInputError,
     amount,
     setAmountText,
     setFrom,
