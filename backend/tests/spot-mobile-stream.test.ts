@@ -72,6 +72,7 @@ test('focused private account refresh follows a fill on another market without a
 test('mobile chart intervals and exclusive trade cursor work against committed local markets', { skip: !existsSync(clientUrl) }, async () => {
   const { VeltrixApi, createMemoryTokenStore } = await import(new URL('../../mobile/src/api/client.ts', import.meta.url).href) as typeof import('../../mobile/src/api/client.ts');
   const { SPOT_CANDLE_INTERVALS } = await import(new URL('../../mobile/src/api/spotCandles.ts', import.meta.url).href) as typeof import('../../mobile/src/api/spotCandles.ts');
+  const { spotMarketAnalytics } = await import(new URL('../../mobile/src/api/spotMarketAnalytics.ts', import.meta.url).href) as typeof import('../../mobile/src/api/spotMarketAnalytics.ts');
   const stack = await startStack('ws://127.0.0.1:1', { MARKET_DATA_MODE: 'simulated' }, undefined, { sandboxSpot: [btc, eth] });
   try {
     const alice = await register(stack);
@@ -98,7 +99,12 @@ test('mobile chart intervals and exclusive trade cursor work against committed l
       const window = await api.independentSpotCandles(eth.symbol, interval);
       assert.ok(window.candles.length >= 1);
       assert.ok(window.candles.every(c => c.open === '2000'));
-      assert.equal((await api.independentSpotCandles(btc.symbol, interval)).candles.length, 0);
+      const analytics = spotMarketAnalytics(window);
+      assert.equal(analytics?.last, '2000');
+      assert.equal(analytics?.volume, '0.2');
+      assert.equal(analytics?.changePercent, '0.00');
+      assert.equal(analytics?.points.at(-1)?.rsi14, null);
+      assert.equal(spotMarketAnalytics(await api.independentSpotCandles(btc.symbol, interval)), null);
     }
   } finally { await stack.app.stop(); }
 });

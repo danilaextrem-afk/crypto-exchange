@@ -191,6 +191,12 @@ try {
   const last = hours.at(-1);
   const details = `Открытие ${last.open} · Максимум ${last.high} · Минимум ${last.low} · Закрытие ${last.close} USDT · Объём ${last.volume} BTC`;
   await chart.getByText(details, { exact: false }).waitFor();
+  await chart.getByTestId('spot-market-analytics').getByText('Объём периода').waitFor();
+  await chart.getByTestId('spot-market-analytics').getByText('0.003 BTC', { exact: true }).waitFor();
+  await chart.getByTestId('spot-volume-bars').waitFor();
+  await chart.getByTestId('spot-indicator-sma14').click();
+  assert.equal(await chart.getByTestId('spot-indicator-sma14').getAttribute('aria-selected'), 'true');
+  await chart.getByTestId('spot-selected-indicators').getByText('RSI 14').waitFor();
   await chart.screenshot({ path: screenshot.replace(/\.png$/, '-candles.png') });
   console.log('Verified sandbox candles:', JSON.stringify(hours));
   await chart.getByTestId('spot-candle-interval-5m').click();
