@@ -1,5 +1,5 @@
 import type { Decimal } from './decimal';
-import { parseDecimal } from './decimal';
+import { parseDecimal, toPlainString } from './decimal';
 
 export const MAX_INTEGER_DIGITS = 15;
 export const MAX_FRACTION_DIGITS = 18;
@@ -15,6 +15,14 @@ export const MAX_FRACTION_DIGITS = 18;
  * считается последний разделитель, второй — разделитель тысяч.
  */
 export function sanitizeAmountInput(raw: string): string {
+  // Preserve the magnitude of an exponential amount pasted from another app.
+  if (/^[+-]?[\d.,]+[eE]/.test(raw.trim())) {
+    const amount = parseDecimal(raw);
+    if (!amount || amount.scale > MAX_FRACTION_DIGITS) return '';
+    const expanded = toPlainString(amount);
+    return expanded.split('.')[0].length <= MAX_INTEGER_DIGITS ? expanded : '';
+  }
+
   let text = raw.replace(/[^0-9.,]/g, '');
 
   if (text.includes('.') && text.includes(',')) {

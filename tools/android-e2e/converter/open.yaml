@@ -1,0 +1,16 @@
+appId: com.veltrix.app
+---
+- tapOn: "Почта"
+- eraseText
+- inputText: "notice@example.com"
+- tapOn: "Пароль"
+- inputText: "notice-test-only-2026"
+- hideKeyboard
+- tapOn: "Войти"
+- extendedWaitUntil:
+    visible: "Конвертер"
+    timeout: 60000
+- tapOn: "Конвертер"
+- tapOn: "Сумма в .*"
+- eraseText
+- inputText: "12,5"
