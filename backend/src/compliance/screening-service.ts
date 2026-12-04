@@ -12,6 +12,8 @@ export interface ScreeningRecord {
   readonly screenedAt: number;
   readonly provider: string;
   readonly reference: string | null;
+  /** Null for legacy results: never sufficient to grant access. */
+  readonly kycProviderRef: string | null;
   readonly listsVersion: string | null;
   readonly reasonCodes: string[];
 }
@@ -22,6 +24,7 @@ interface ScreeningRow {
   screened_at: number;
   provider: string;
   reference: string | null;
+  kyc_provider_ref: string | null;
   lists_version: string | null;
   reason_codes: string;
 }
@@ -46,7 +49,7 @@ export class ScreeningService {
 
   get(userId: string): ScreeningRecord | null {
     const row = this.deps.db.get<ScreeningRow>('SELECT * FROM compliance_screening WHERE user_id = ?', userId);
-    return row === undefined ? null : { userId: row.user_id, status: row.status, screenedAt: row.screened_at, provider: row.provider, reference: row.reference, listsVersion: row.lists_version, reasonCodes: parseCodes(row.reason_codes) };
+    return row === undefined ? null : { userId: row.user_id, status: row.status, screenedAt: row.screened_at, provider: row.provider, reference: row.reference, kycProviderRef: row.kyc_provider_ref, listsVersion: row.lists_version, reasonCodes: parseCodes(row.reason_codes) };
   }
 
   async screenUser(userId: string, trigger: 'APPROVAL' | 'PERIODIC'): Promise<ScreeningResult> {
@@ -66,14 +69,22 @@ export class ScreeningService {
       audit('compliance.screening', { userId, details: { result: 'NOT_SCREENED', trigger, reasons: joinCodes(codes) } });
       return 'NOT_SCREENED';
     }
-    const previous = this.get(userId);
-    // A provider's CLEAR does not lift a pending or confirmed match.
-    const effective: StoredScreeningStatus = outcome.result === 'CLEAR' && previous !== null && previous.status !== 'CLEAR' ? previous.status : outcome.result;
-    const now = clock.now();
-    db.transaction(() => {
-      db.run(
-        `INSERT INTO compliance_screening (user_id, status, screened_at, provider, reference, lists_version, reason_codes) VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(user_id) DO UPDATE SET status = excluded.status, screened_at = excluded.screened_at, provider = excluded.provider, reference = excluded.reference, lists_version = excluded.lists_version, reason_codes = excluded.reason_codes`,
+    const applied = db.transaction(() => {
+      // Provider I/O can complete after a new identity session was started.
+      // Only the same currently approved identity may receive this result.
+      const latest = this.kyc.get(userId);
+      if (latest?.status !== 'APPROVED' || this.kyc.providerRefOf(userId) !== ref ||
+          latest.country !== record.country || latest.level !== record.level ||
+          latest.decidedAt !== record.decidedAt || latest.expiresAt !== record.expiresAt) return false;
+      const previous = this.get(userId);
+      // A new CLEAR cannot lift an existing review or match, including when
+      // the user re-verifies. Preserve the original screening provenance.
+      const held = outcome.result === 'CLEAR' && previous !== null && previous.status !== 'CLEAR';
+      const effective = held ? previous.status : outcome.result;
+      const now = clock.now();
+      if (!held) db.run(
+        `INSERT INTO compliance_screening (user_id, status, screened_at, provider, reference, lists_version, reason_codes, kyc_provider_ref) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET status = excluded.status, screened_at = excluded.screened_at, provider = excluded.provider, reference = excluded.reference, lists_version = excluded.lists_version, reason_codes = excluded.reason_codes, kyc_provider_ref = excluded.kyc_provider_ref`,
         userId,
         effective,
         now,
@@ -81,10 +92,16 @@ export class ScreeningService {
         outcome.reference !== null && /^[A-Za-z0-9_.:-]{1,100}$/.test(outcome.reference) ? outcome.reference : null,
         outcome.listsVersion !== null && /^[A-Za-z0-9_.:-]{1,60}$/.test(outcome.listsVersion) ? outcome.listsVersion : null,
         JSON.stringify(codes),
+        ref,
       );
       recordDecision(this.deps, { userId, kind: 'SCREENING', outcome: `${outcome.result}${effective === outcome.result ? '' : `>${effective}`}`, actor: 'system', reasonCodes: [`TRIGGER_${trigger}`, ...codes] });
       if (outcome.result !== 'CLEAR') this.cases.open(userId, 'SANCTIONS_REVIEW', codes, 'system');
+      return true;
     });
+    if (!applied) {
+      audit('compliance.screening', { userId, details: { result: 'STALE_IDENTITY', trigger } });
+      return 'NOT_SCREENED';
+    }
     audit('compliance.screening', { userId, details: { result: outcome.result, trigger } });
     return outcome.result;
   }
@@ -97,7 +114,7 @@ export class ScreeningService {
       `SELECT k.user_id FROM compliance_kyc k LEFT JOIN compliance_screening s ON s.user_id = k.user_id
        WHERE k.status = 'APPROVED' AND (k.expires_at IS NULL OR k.expires_at > ?)
          AND EXISTS (SELECT 1 FROM users u WHERE u.id = k.user_id)
-         AND NOT EXISTS (SELECT 1 FROM compliance_profiles p WHERE p.user_id = k.user_id AND p.erasure_requested_at IS NOT NULL) AND (s.user_id IS NULL OR (s.status = 'CLEAR' AND s.screened_at <= ?))
+         AND NOT EXISTS (SELECT 1 FROM compliance_profiles p WHERE p.user_id = k.user_id AND p.erasure_requested_at IS NOT NULL) AND (s.user_id IS NULL OR (s.status = 'CLEAR' AND (s.kyc_provider_ref IS NOT k.provider_ref OR s.screened_at <= ?)))
        ORDER BY COALESCE(s.screened_at, 0) LIMIT ?`,
       now,
       now - config.screeningIntervalMs,

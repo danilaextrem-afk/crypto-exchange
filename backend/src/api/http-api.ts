@@ -420,7 +420,7 @@ function symbolFilter(url: URL): string | null {
   const staff = (auth: AuthContext, permission: Permission, ip: string | null) => {
     const admin = options.admin;
     if (admin === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
-    admin.require(auth.userId, permission, ip, accounts.mfaService?.enabledFor(auth.userId) ?? false, accounts.sessionSecondFactor(auth.sessionId) !== null);
+    admin.require(auth.userId, permission, ip, accounts.mfaService?.enabledFor(auth.userId) ?? false, accounts.sessionSecondFactor(auth.sessionId, auth.userId) !== null);
     return admin;
   };
   /** Critical staff actions: the password again (with the re-check lockout). */
