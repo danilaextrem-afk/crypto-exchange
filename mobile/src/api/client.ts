@@ -11,8 +11,8 @@ import type { SpotLimit } from './spotLimit.ts';
  * for the screen. A 401 UNAUTHORIZED on a signed-in call clears the stored session and calls
  * `onSessionExpired`, so the app returns to the sign-in screen instead of failing silently.
  */
-import { independentSpotSequence, parseIndependentSpotBalances, parseIndependentSpotOrders, parseIndependentSpotAccountView } from './independentSpotAccount.ts';
-import type { IndependentSpotBalance, IndependentSpotOrderPage, IndependentSpotAccountView } from './independentSpotAccount.ts';
+import { independentSpotSequence, parseIndependentSpotBalances, parseIndependentSpotOrders, parseIndependentSpotAccountView, parseIndependentSpotExecutions } from './independentSpotAccount.ts';
+import type { IndependentSpotBalance, IndependentSpotOrderPage, IndependentSpotAccountView, IndependentSpotExecutionPage } from './independentSpotAccount.ts';
 import { parseSpotTradePage, parseIndependentSpotBook, parseIndependentSpotMarkets } from './independentSpot.ts';
 import type { IndependentSpotBook, IndependentSpotMarket } from './independentSpot.ts';
 import type {
@@ -507,6 +507,18 @@ export class VeltrixApi {
     });
     const page = parseIndependentSpotOrders(data, before, limit);
     if (page === null) throw new ApiError('BAD_RESPONSE', 'Неверный формат спотовых заявок VeltriX.', 200);
+    return page;
+  }
+
+  async independentSpotExecutions(limit: number, before: string | null = null, signal?: AbortSignal): Promise<IndependentSpotExecutionPage> {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 200 || (before !== null && !independentSpotSequence(before))) {
+      throw new ApiError('BAD_RESPONSE', 'Неверная страница исполнений.', 0);
+    }
+    const data = await this.call<unknown>('GET', `/v1/exchange/spot/executions${query({ limit, before })}`, {
+      signal, sessionVersion: this.sessionVersion,
+    });
+    const page = parseIndependentSpotExecutions(data, before, limit);
+    if (page === null) throw new ApiError('BAD_RESPONSE', 'Неверный формат исполнений VeltriX.', 200);
     return page;
   }
 

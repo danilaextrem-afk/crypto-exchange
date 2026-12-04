@@ -7,6 +7,8 @@ import type { IndependentSpotBalance, IndependentSpotOrder, IndependentSpotOrder
 import { newClientOrderId, ApiError } from '../api/client';
 import { api } from '../api/runtime';
 import { startSpotAccountRefresh } from '../api/spotAccountRefresh';
+import { spotAssetAllocation } from '../api/spotPortfolio';
+import { IndependentSpotExecutions } from './IndependentSpotExecutions';
 import { useAuth } from '../auth/AuthProvider';
 import { Button, LoadingState } from '../components';
 import { colors, numeric, radius, sizes, spacing, typography } from '../theme';
@@ -147,7 +149,9 @@ function AccountContent({ hideBalances, owner, refreshVersion }: { hideBalances:
         ) : null}
         {balances.kind === 'ready' && balances.value.length === 0 ? <Text style={styles.muted}>Нет тестовых балансов.</Text> : null}
         {balances.kind === 'ready' && balances.value.length > 0 ? (
-          <View style={styles.assetGrid}>{balances.value.map((row) => (
+          <View style={styles.assetGrid}>{balances.value.map((row) => {
+            const allocation = spotAssetAllocation(row);
+            return (
             <View style={styles.assetTile} key={row.asset}>
               <View style={styles.assetHead}>
                 <View style={[styles.assetGlyph, row.asset === 'BTC' && styles.assetGlyphBtc]}>
@@ -157,6 +161,11 @@ function AccountContent({ hideBalances, owner, refreshVersion }: { hideBalances:
                 </View>
                 <Text style={styles.assetName}>{row.asset}</Text>
               </View>
+              <Text style={styles.metricLabel}>Всего · {row.asset}</Text>
+              <Text style={styles.assetValue} selectable>{hideBalances ? '••••' : displayDecimal(allocation.total) + ' ' + row.asset}</Text>
+              {!hideBalances && <View style={styles.allocationTrack} accessibilityLabel={`В заявках ${allocation.lockedPercent}% от баланса ${row.asset}`}>
+                <View style={[styles.allocationFill, { width: `${allocation.lockedPercent}%` }]} />
+              </View>}
               <Text style={styles.metricLabel}>Доступно</Text>
               <Text style={styles.assetValue} selectable>{hideBalances ? '••••' : displayDecimal(row.available)}</Text>
               <View style={styles.reserve}>
@@ -164,7 +173,7 @@ function AccountContent({ hideBalances, owner, refreshVersion }: { hideBalances:
                 <Text style={styles.reserveValue} selectable>{hideBalances ? '••••' : displayDecimal(row.locked)}</Text>
               </View>
             </View>
-          ))}</View>
+          ); })}</View>
         ) : null}
       </Card></View>
       <View testID="independent-spot-orders"><Card style={styles.ordersCard}>
@@ -197,6 +206,7 @@ function AccountContent({ hideBalances, owner, refreshVersion }: { hideBalances:
             disabled={orders.loadingMore || refreshing} onPress={() => loadOrders(orders.value.nextCursor)} /></View>
         ) : null}
       </Card></View>
+      <IndependentSpotExecutions refreshVersion={refreshVersion} hideBalances={hideBalances} />
     </View>
   );
 }
@@ -368,6 +378,8 @@ const styles = StyleSheet.create({
   assetName: { ...typography.label, color: colors.textPrimary, flexShrink: 1 },
   assetValue: { ...typography.heading, ...numeric, color: colors.textPrimary },
   metricLabel: { ...typography.label, color: colors.textTertiary },
+  allocationTrack: { height: 4, borderRadius: 2, backgroundColor: colors.positiveMuted, overflow: 'hidden', marginVertical: spacing.xs },
+  allocationFill: { height: 4, backgroundColor: colors.warning },
   reserve: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'baseline',
     gap: spacing.xs, paddingTop: spacing.xs, marginTop: spacing.xs, borderTopColor: colors.hairline, borderTopWidth: 1 },
   reserveValue: { ...typography.label, ...numeric, color: colors.textSecondary, flexShrink: 1 },

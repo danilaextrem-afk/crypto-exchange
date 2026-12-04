@@ -94,6 +94,20 @@ test('mobile chart intervals and exclusive trade cursor work against committed l
     const older = await api.independentSpotTrades(eth.symbol, 1, latest.nextCursor);
     assert.equal(older.nextCursor, null);
     assert.notEqual(latest.items[0]?.id, older.items[0]?.id);
+    const executions = await api.independentSpotExecutions(1);
+    assert.ok(executions.nextCursor);
+    assert.equal(executions.items[0]?.side, 'SELL');
+    assert.equal(executions.items[0]?.role, 'maker');
+    assert.equal(executions.items[0]?.feeAsset, 'USDT');
+    assert.equal(executions.items[0]?.fee, '0.2');
+    const earlier = await api.independentSpotExecutions(1, executions.nextCursor);
+    assert.equal(earlier.nextCursor, null);
+    assert.notEqual(earlier.items[0]?.id, executions.items[0]?.id);
+    const buyer = new VeltrixApi({ baseUrl: stack.base, tokens: createMemoryTokenStore(bob.token) });
+    assert.equal((await buyer.independentSpotExecutions(10)).items[0]?.feeAsset, 'ETH');
+    const stranger = await register(stack);
+    const strangerApi = new VeltrixApi({ baseUrl: stack.base, tokens: createMemoryTokenStore(stranger.token) });
+    assert.deepEqual(await strangerApi.independentSpotExecutions(10), { items: [], nextCursor: null });
     assert.deepEqual(await api.independentSpotTrades(btc.symbol, 1, null), { items: [], nextCursor: null });
     for (const interval of SPOT_CANDLE_INTERVALS) {
       const window = await api.independentSpotCandles(eth.symbol, interval);

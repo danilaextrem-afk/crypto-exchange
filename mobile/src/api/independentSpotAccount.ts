@@ -61,7 +61,7 @@ export function parseIndependentSpotBalances(value: unknown): IndependentSpotBal
   for (const raw of body.balances) {
     const row = record(raw);
     if (!row || row.account !== 'spot' || typeof row.asset !== 'string' || !asset.test(row.asset) ||
-        seen.has(row.asset) || !amount(row.available) || !amount(row.locked)) return null;
+        seen.has(row.asset) || !amount(row.available) || !amount(row.locked) || row.available.length > 100 || row.locked.length > 100) return null;
     seen.add(row.asset);
     result.push({ asset: row.asset, available: row.available, locked: row.locked });
   }
@@ -106,4 +106,47 @@ export function parseIndependentSpotAccountView(value: unknown, limit: number): 
   const balances = parseIndependentSpotBalances(body);
   const orders = parseIndependentSpotOrders(body.orders, null, limit);
   return balances === null || orders === null ? null : { balances, orders };
+}
+
+export interface IndependentSpotExecution {
+  readonly id: string;
+  readonly orderId: string;
+  readonly symbol: string;
+  readonly side: 'BUY' | 'SELL';
+  readonly role: 'maker' | 'taker';
+  readonly price: string;
+  readonly quantity: string;
+  readonly fee: string;
+  readonly feeAsset: string;
+  readonly executedAt: number;
+}
+
+export interface IndependentSpotExecutionPage {
+  readonly items: readonly IndependentSpotExecution[];
+  readonly nextCursor: string | null;
+}
+
+/** Private executions carry trade IDs (not public outbox cursors). */
+export function parseIndependentSpotExecutions(value: unknown, before: string | null, limit: number): IndependentSpotExecutionPage | null {
+  const body = record(value);
+  if (!body || !Number.isInteger(limit) || limit < 1 || limit > 200 ||
+      (before !== null && !independentSpotSequence(before)) || !Array.isArray(body.items) ||
+      body.items.length > limit || (body.nextCursor !== null && !independentSpotSequence(body.nextCursor))) return null;
+  let previous = before;
+  const items: IndependentSpotExecution[] = [];
+  for (const raw of body.items) {
+    const row = record(raw);
+    if (!row || !independentSpotSequence(row.id) || !independentSpotSequence(row.orderId) ||
+        (previous !== null && !strictlyBefore(row.id, previous)) || typeof row.symbol !== 'string' || !asset.test(row.symbol) ||
+        (row.side !== 'BUY' && row.side !== 'SELL') || (row.role !== 'maker' && row.role !== 'taker') ||
+        !amount(row.price) || !/[1-9]/.test(row.price) || !amount(row.quantity) || !/[1-9]/.test(row.quantity) ||
+        !amount(row.fee) || row.price.length > 100 || row.quantity.length > 100 || row.fee.length > 100 ||
+        typeof row.feeAsset !== 'string' || !/^[A-Z0-9]{1,16}$/.test(row.feeAsset) ||
+        !timestamp(row.executedAt)) return null;
+    previous = row.id;
+    items.push({ id: row.id, orderId: row.orderId, symbol: row.symbol, side: row.side, role: row.role,
+      price: row.price, quantity: row.quantity, fee: row.fee, feeAsset: row.feeAsset, executedAt: row.executedAt });
+  }
+  if (body.nextCursor !== null && (items.length !== limit || body.nextCursor !== previous)) return null;
+  return { items, nextCursor: body.nextCursor };
 }
