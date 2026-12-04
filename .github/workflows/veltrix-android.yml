@@ -12,6 +12,11 @@ on:
   push:
     branches: [veltrix, veltrix-final-release]
     paths-ignore: ["**.md", "docs/**", ".github/workflows/veltrix-release.yml", ".github/workflows/veltrix-final-release.yml", ".github/workflows/veltrix-ai-live.yml", "RELEASE_VERSION"]
+  pull_request:
+    branches: [integration/veltrix-2.0-rc3, veltrix, veltrix-final-release]
+    paths:
+      - '.github/workflows/veltrix-android.yml'
+      - 'tools/android-release/**'
   workflow_dispatch:
 
 # Least privilege: nothing here writes to the repository. The docker job adds packages: write itself.
@@ -57,6 +62,7 @@ jobs:
           npm audit --prefix mobile --omit=dev || true
 
   website:
+    if: github.event_name != 'pull_request'
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -100,6 +106,7 @@ jobs:
 
           retention-days: 14
   docker:
+    if: github.event_name != 'pull_request'
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -192,6 +199,7 @@ jobs:
 
           retention-days: 14
   ai-live:
+    if: github.event_name != 'pull_request'
     # REAL model answers for AI Assistant and AI Support. The key lives ONLY in the repository secret
     # VELTRIX_AI_API_KEY (Settings → Secrets and variables → Actions); the app and the site never see it.
     # Without the secret the live suites are reported as SKIPPED (never as passed) and a notice says so.
@@ -278,6 +286,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
@@ -291,19 +301,18 @@ jobs:
       - name: Install app dependencies
         run: npm ci --prefix mobile
       - name: Require configured and reachable public API
+        if: github.event_name != 'pull_request'
         env:
-          EXPO_PUBLIC_VELTRIX_API_URL: ${{ vars.VELTRIX_API_URL }}
+          EXPO_PUBLIC_VELTRIX_API_URL: ${{ github.event_name == 'pull_request' && 'https://veltrix.invalid' || vars.VELTRIX_API_URL }}
         run: node tools/deploy-check/public-api.mjs
       - name: Generate the native Android project
         working-directory: mobile
         env:
           # Required public backend URL, not a secret. Never put credentials here.
-          EXPO_PUBLIC_VELTRIX_API_URL: ${{ vars.VELTRIX_API_URL }}
+          EXPO_PUBLIC_VELTRIX_API_URL: ${{ github.event_name == 'pull_request' && 'https://veltrix.invalid' || vars.VELTRIX_API_URL }}
         run: |
           npx expo prebuild --platform android --no-install --clean
-          # services.gradle.org timed out at the wrapper's 10 s limit on 9 Nov: give it 2 minutes.
-          sed -i 's/^networkTimeout=.*/networkTimeout=120000/' android/gradle/wrapper/gradle-wrapper.properties
-          grep -q '^networkTimeout' android/gradle/wrapper/gradle-wrapper.properties || echo 'networkTimeout=120000' >> android/gradle/wrapper/gradle-wrapper.properties
+          bash ../tools/android-release/pin-gradle.sh android/gradle/wrapper
       - name: Require an unsigned release build
         working-directory: mobile/android
         run: |
@@ -327,7 +336,7 @@ jobs:
         working-directory: mobile/android
         env:
           # EXPO_PUBLIC_ values are inlined when Gradle bundles the JavaScript.
-          EXPO_PUBLIC_VELTRIX_API_URL: ${{ vars.VELTRIX_API_URL }}
+          EXPO_PUBLIC_VELTRIX_API_URL: ${{ github.event_name == 'pull_request' && 'https://veltrix.invalid' || vars.VELTRIX_API_URL }}
         # Phones are arm64; x86_64 is only for the emulator test below.
         # The Gradle download from GitHub returned 504 twice on 9 Nov: retry instead of failing the build.
         run: |
@@ -336,7 +345,7 @@ jobs:
       - name: Inspect unsigned packages and record build inputs
         id: manifest
         env:
-          EXPO_PUBLIC_VELTRIX_API_URL: ${{ vars.VELTRIX_API_URL }}
+          EXPO_PUBLIC_VELTRIX_API_URL: ${{ github.event_name == 'pull_request' && 'https://veltrix.invalid' || vars.VELTRIX_API_URL }}
         run: |
           ./mobile/android/gradlew --project-dir mobile/android --no-daemon :app:dependencies --configuration releaseRuntimeClasspath > unsigned-android/android-runtime.txt
           cp mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk unsigned-android/unsigned.apk
