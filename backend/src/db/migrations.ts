@@ -1278,4 +1278,41 @@ CREATE TRIGGER exchange_spot_withdrawal_destinations_no_deletes BEFORE DELETE ON
 BEGIN SELECT RAISE(ABORT, 'Spot destination decisions are immutable'); END;
 `,
   },
+  {
+    version: 47,
+    name: 'two-person offline spot withdrawal approval',
+    sql: `
+ALTER TABLE exchange_spot_withdrawal_approvals ADD COLUMN approved_by TEXT CHECK(
+  approved_by IS NULL OR (length(approved_by) BETWEEN 3 AND 64 AND approved_by GLOB '[a-z0-9]*' AND approved_by NOT GLOB '*[^a-z0-9_-]*')
+);
+CREATE TABLE exchange_spot_withdrawal_reviews (
+  operation_id TEXT PRIMARY KEY NOT NULL REFERENCES exchange_spot_withdrawal_approvals(operation_id) ON DELETE RESTRICT,
+  reviewer TEXT NOT NULL CHECK(
+    length(reviewer) BETWEEN 3 AND 64 AND reviewer GLOB '[a-z0-9]*' AND reviewer NOT GLOB '*[^a-z0-9_-]*'
+  ),
+  decision TEXT NOT NULL CHECK(decision IN ('ALLOW', 'DENY')),
+  expires_at INTEGER NOT NULL CHECK(expires_at BETWEEN 1 AND 9007199254740991)
+) STRICT;
+CREATE TRIGGER exchange_spot_withdrawal_reviews_independent BEFORE INSERT ON exchange_spot_withdrawal_reviews
+WHEN NOT EXISTS (
+  SELECT 1 FROM exchange_spot_withdrawal_approvals
+  WHERE operation_id = NEW.operation_id AND approved_by IS NOT NULL AND approved_by <> NEW.reviewer
+) OR EXISTS (
+  SELECT 1 FROM exchange_spot_withdrawal_reviews WHERE operation_id = NEW.operation_id
+)
+BEGIN SELECT RAISE(ABORT, 'Spot withdrawal review requires a distinct operator and is immutable'); END;
+CREATE TRIGGER exchange_spot_withdrawal_reviews_no_updates BEFORE UPDATE ON exchange_spot_withdrawal_reviews
+BEGIN SELECT RAISE(ABORT, 'Spot withdrawal review is immutable'); END;
+CREATE TRIGGER exchange_spot_withdrawal_reviews_no_deletes BEFORE DELETE ON exchange_spot_withdrawal_reviews
+BEGIN SELECT RAISE(ABORT, 'Spot withdrawal review is immutable'); END;
+CREATE TRIGGER exchange_spot_withdrawals_review_required BEFORE INSERT ON exchange_spot_withdrawals
+WHEN NOT EXISTS (
+  SELECT 1 FROM exchange_spot_withdrawal_approvals a JOIN exchange_spot_withdrawal_reviews r USING (operation_id)
+  WHERE a.operation_id = NEW.operation_id AND a.approved_by <> r.reviewer
+    AND a.decision = 'ALLOW' AND r.decision = 'ALLOW'
+    AND a.expires_at > NEW.admitted_at AND r.expires_at > NEW.admitted_at
+)
+BEGIN SELECT RAISE(ABORT, 'Spot withdrawal needs two current approvals'); END;
+`,
+  },
 ];

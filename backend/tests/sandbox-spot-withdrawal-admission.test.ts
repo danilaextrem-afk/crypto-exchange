@@ -42,6 +42,14 @@ function allowDestination(service: SandboxSpotWithdrawals, permit: ReturnType<ty
   });
 }
 
+const primaryOperator = 'offline-operator-a';
+const reviewOperator = 'offline-operator-b';
+
+function approve(service: SandboxSpotWithdrawals, permit: ReturnType<typeof approval>) {
+  service.recordApproval(permit, primaryOperator);
+  service.recordReview(permit, reviewOperator);
+}
+
 test('one approved intent can reserve once and an exact replay receives the recorded hold', t => {
   const db = openDatabase(':memory:');
   t.after(() => db.close());
@@ -53,12 +61,12 @@ test('one approved intent can reserve once and an exact replay receives the reco
   const permit = approval(chain);
   assert.equal(service.admit(wallet, permit, rules), null);
   allowDestination(service, permit);
-  service.recordApproval(permit);
-  service.recordApproval(permit);
+  approve(service, permit);
+  approve(service, permit);
   const denied = { ...permit, operationId: 'offline-denied', decision: 'DENY' };
-  service.recordApproval(denied);
+  service.recordApproval(denied, primaryOperator);
   assert.equal(service.admit(wallet, denied, rules), null);
-  assert.throws(() => service.recordApproval({ ...denied, decision: 'ALLOW' }), /approval conflict/);
+  assert.throws(() => service.recordApproval({ ...denied, decision: 'ALLOW' }, primaryOperator), /approval conflict/);
   for (const clock of [2000, NaN, -1]) {
     now = clock;
     assert.equal(service.admit(wallet, permit, rules), null);
@@ -99,7 +107,7 @@ test('an exact withdrawal approval cannot reserve to an unlisted destination', t
   const service = new SandboxSpotWithdrawals(db, chain, () => 1);
   const permit = approval(chain);
   ledger.issueSandbox('seed', wallet, 'BTC', '1');
-  service.recordApproval(permit);
+  approve(service, permit);
   assert.equal(service.admit(wallet, permit, rules), null);
   assert.equal(ledger.balance(available, 'BTC'), '1');
 });
@@ -118,7 +126,7 @@ test('destination policy binds the wallet and asset, and enforces validity and r
     decision: 'ALLOW' as const, startsAtMs: 10, expiresAtMs: 20,
   };
   ledger.issueSandbox('seed', wallet, 'BTC', '1');
-  for (const permit of [first, second]) service.recordApproval(permit);
+  for (const permit of [first, second]) approve(service, permit);
   service.recordDestinationDecision({ ...entry, wallet: 'different-wallet', startsAtMs: 0 });
   service.recordDestinationDecision({ ...entry, asset: 'USDT', startsAtMs: 0 });
   assert.equal(service.admit(wallet, first, rules), null);
@@ -144,6 +152,54 @@ test('destination policy binds the wallet and asset, and enforces validity and r
   assert.deepEqual(ledger.reconcile(), []);
 });
 
+test('a single operator approval cannot reserve funds for a listed destination', t => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  const chain = new SandboxChain();
+  const ledger = new SpotLedger(db);
+  const service = new SandboxSpotWithdrawals(db, chain, () => 1);
+  const permit = approval(chain);
+  ledger.issueSandbox('seed', wallet, 'BTC', '1');
+  allowDestination(service, permit);
+  service.recordApproval(permit, primaryOperator);
+  assert.equal(service.admit(wallet, permit, rules), null);
+  assert.equal(ledger.balance(available, 'BTC'), '1');
+});
+
+test('a second decision binds the original intent and uses a distinct operator', t => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  const chain = new SandboxChain();
+  let now = 9;
+  const service = new SandboxSpotWithdrawals(db, chain, () => now);
+  const ledger = new SpotLedger(db);
+  const permit = approval(chain);
+  const expiredReview = { ...permit, operationId: 'offline-hold-expired' };
+  const deniedReview = { ...permit, operationId: 'offline-hold-denied' };
+  ledger.issueSandbox('seed', wallet, 'BTC', '1');
+  allowDestination(service, permit);
+  for (const intent of [permit, expiredReview, deniedReview]) service.recordApproval(intent, primaryOperator);
+
+  assert.throws(() => service.recordReview(permit, primaryOperator), /independent approval/);
+  assert.throws(() => service.recordReview(permit, primaryOperator + "\n"), /Invalid sandbox withdrawal review/);
+  assert.throws(() => service.recordReview({ ...permit, gross: '0.25' }, reviewOperator), /independent approval/);
+  assert.throws(() => service.recordReview({ ...permit, address: chain.newAddress('BTC', 'other') }, reviewOperator), /independent approval/);
+  service.recordReview({ ...expiredReview, expiresAtMs: 9 }, reviewOperator);
+  service.recordReview({ ...deniedReview, decision: 'DENY' }, reviewOperator);
+  assert.equal(service.admit(wallet, expiredReview, rules), null, 'review expiry is exclusive');
+  assert.equal(service.admit(wallet, deniedReview, rules), null);
+  assert.throws(() => service.recordReview(deniedReview, reviewOperator), /review conflict/);
+
+  const review = { ...permit, expiresAtMs: 10 };
+  service.recordReview(review, reviewOperator);
+  service.recordReview(review, reviewOperator);
+  assert.equal(service.admit(wallet, permit, rules)?.status, 'HELD');
+  now = 10;
+  assert.equal(service.admit(wallet, permit, rules)?.status, 'HELD', 'a replay only reads an existing hold');
+  assert.equal(ledger.balance(reserve, 'BTC'), permit.gross);
+  assert.deepEqual(ledger.reconcile(), []);
+});
+
 test('an aborted reservation restores the approval, operation and exact balance', t => {
   const db = openDatabase(':memory:');
   t.after(() => db.close());
@@ -152,7 +208,7 @@ test('an aborted reservation restores the approval, operation and exact balance'
   const ledger = new SpotLedger(db);
   const permit = approval(chain);
   allowDestination(service, permit);
-  service.recordApproval(permit);
+  approve(service, permit);
   ledger.issueSandbox('seed', wallet, 'BTC', '1');
   assert.throws(() => ledger.reserveSandboxWithdrawal(permit.operationId), /admitted wallet operation/);
   assert.throws(() => ledger.issueSandbox('seed', reserve.accountId, 'BTC', '1'), /require a held operation/);
@@ -185,8 +241,8 @@ test('the per-wallet daily limit uses committed gross amounts and exact decimals
   const firstPermit = { ...approval(chain), expiresAtMs: 86_400_010 };
   const secondPermit = { ...firstPermit, operationId: 'offline-hold-02', gross: '0.15' };
   allowDestination(original, firstPermit);
-  original.recordApproval(firstPermit);
-  original.recordApproval(secondPermit);
+  approve(original, firstPermit);
+  approve(original, secondPermit);
   new SpotLedger(db).issueSandbox('seed', wallet, 'BTC', '1');
   const limited = { ...rules, dailyLimit: D('0.4') };
   assert.equal(original.admit(wallet, firstPermit, limited)?.status, 'HELD');
@@ -217,7 +273,7 @@ test('a shared daily asset limit counts exact committed withdrawals across walle
   ledger.issueSandbox('seed-other', otherAsset.wallet, 'USDT', '1');
   for (const permit of [firstPermit, secondPermit, otherAsset]) {
     allowDestination(original, permit);
-    original.recordApproval(permit);
+    approve(original, permit);
   }
 
   const limited = { ...rules, globalDailyLimit: D('0.4') };
@@ -247,7 +303,7 @@ test('concurrent processes contend for one approval and return the same single c
     new SpotLedger(db).issueSandbox('seed', wallet, 'BTC', '1');
     const service = new SandboxSpotWithdrawals(db, chain, () => 1);
     allowDestination(service, permit);
-    service.recordApproval(permit);
+    approve(service, permit);
   } finally { db.close(); }
   const [holder, contender] = await Promise.allSettled([
     runAdmissionChild(dir, 'holder', permit, rules),
@@ -284,7 +340,7 @@ test('two processes cannot consume the same asset budget with different approval
     for (const permit of [first, second]) {
       ledger.issueSandbox(permit.operationId, permit.wallet, permit.asset, '1');
       allowDestination(service, permit);
-      service.recordApproval(permit);
+      approve(service, permit);
     }
   } finally { db.close(); }
 
@@ -327,7 +383,7 @@ test('separate order and withdrawal reserves survive verified reopen and restore
     assert.equal(worker.processNext(), command.sequence);
     const service = new SandboxSpotWithdrawals(db, chain, () => 1);
     allowDestination(service, permit);
-    service.recordApproval(permit);
+    approve(service, permit);
     assert.equal(service.admit(wallet, permit, rules)?.status, 'HELD');
     assert.equal(ledger.balance(orderLock, 'USDT'), '10');
     const spendsReserve = queue.enqueue(wallet, 'spend-withdrawal-reserve',
@@ -357,7 +413,11 @@ test('separate order and withdrawal reserves survive verified reopen and restore
   copyFileSync(backup.file, copy);
   const oldLayout = openDatabase(copy);
   try {
-    oldLayout.exec(`DROP TABLE exchange_spot_withdrawal_destinations;
+    oldLayout.exec(`DROP TRIGGER exchange_spot_withdrawals_review_required;
+      DROP TABLE exchange_spot_withdrawal_reviews;
+      ALTER TABLE exchange_spot_withdrawal_approvals DROP COLUMN approved_by;
+      DELETE FROM schema_migrations WHERE version = 47;
+      DROP TABLE exchange_spot_withdrawal_destinations;
       DELETE FROM schema_migrations WHERE version = 46;
       DROP INDEX exchange_spot_orders_open_account;
       DELETE FROM schema_migrations WHERE version = 38;
