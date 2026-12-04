@@ -6,7 +6,10 @@ import { SpotLedger } from './spot-ledger.ts';
 import type { SpotBalance } from './spot-ledger.ts';
 import { planSpotMatch } from './spot-match.ts';
 import type { SpotSide } from './spot-match.ts';
-import { spotFee, SPOT_FEE_ACCOUNT } from './spot-fees.ts';
+import { spotFee, SPOT_FEE_ACCOUNT, SPOT_FEE_SCHEDULE } from './spot-fees.ts';
+
+/** Sandbox abuse guard, account-wide across instruments. Existing orders are never cancelled by this rule. */
+export const SPOT_MAX_OPEN_ORDERS_PER_ACCOUNT = 200;
 
 export interface SpotInstrument {
   symbol: string;
@@ -77,24 +80,30 @@ export class SpotSettlement {
 
   market() {
     const { symbol, base, quote, tickSize, quantityStep, minNotional } = this.instrument;
-    return { symbol, base, quote, tickSize, qtyStep: quantityStep, minQty: quantityStep, minNotional, state: 'AVAILABLE' as const };
+    return { symbol, base, quote, tickSize, qtyStep: quantityStep, minQty: quantityStep, minNotional, ...SPOT_FEE_SCHEDULE, state: 'AVAILABLE' as const };
   }
 
   /** Read a consistent book and outbox cursor for recovery or resubscription. */
   snapshot() {
     const { symbol } = this.instrument;
     return this.db.transaction(() => {
-      const orders = this.openOrders();
+      // Group identical text values in SQLite to avoid materializing every
+      // individual order in JavaScript. Never use SQLite SUM/REAL for money.
+      const groups = this.db.all<{ side: SpotSide; price: string; resting: string; count: string }>(
+        `SELECT side, price, resting, CAST(COUNT(*) AS TEXT) AS count
+           FROM exchange_spot_orders WHERE symbol = ? AND resting <> '0'
+          GROUP BY side, price, resting`, symbol,
+      );
       const levels = { BUY: new Map<string, Decimal>(), SELL: new Map<string, Decimal>() };
-      for (const { side, price, resting } of orders) {
+      for (const { side, price, resting, count } of groups) {
         const byPrice = levels[side];
-        byPrice.set(price, (byPrice.get(price) ?? Decimal.ZERO).add(Decimal.parse(resting)));
+        const quantity = Decimal.parse(resting).mul(Decimal.fromInt(BigInt(count)));
+        byPrice.set(price, (byPrice.get(price) ?? Decimal.ZERO).add(quantity));
       }
       const sorted = (side: SpotSide) => [...levels[side]]
-        .map(([price, quantity]) => ({ price, quantity: quantity.toString() }))
-        .sort((a, b) => side === 'BUY'
-          ? Decimal.parse(b.price).cmp(Decimal.parse(a.price))
-          : Decimal.parse(a.price).cmp(Decimal.parse(b.price)));
+        .map(([price, quantity]) => ({ price, quantity: quantity.toString(), sortPrice: Decimal.parse(price) }))
+        .sort((a, b) => side === 'BUY' ? b.sortPrice.cmp(a.sortPrice) : a.sortPrice.cmp(b.sortPrice))
+        .map(({ price, quantity }) => ({ price, quantity }));
       const cursor = this.db.get<{ sequence: string }>(
         'SELECT CAST(COALESCE(MAX(seq), 0) AS TEXT) AS sequence FROM exchange_spot_outbox WHERE symbol = ?', symbol,
       )!;
@@ -140,6 +149,16 @@ export class SpotSettlement {
     }
     const notional = price.mul(quantity);
     if (notional.lt(this.minNotional) || Decimal.tryParse(notional.toString()) === null) return rejected('INVALID_ORDER');
+
+    // Admission and the eventual order write run inside the SAME settlement transaction.
+    // Check before loading/planning the book to bound work from accounts already at the cap.
+    // GTC/POST_ONLY can add a resting row; IOC/FOK never do, so they remain available.
+    if ((tif === 'GTC' || tif === 'POST_ONLY') && this.db.get(
+      "SELECT 1 FROM exchange_spot_orders WHERE account_id = ? AND resting <> '0' LIMIT 1 OFFSET ?",
+      accountId, SPOT_MAX_OPEN_ORDERS_PER_ACCOUNT - 1,
+    ) !== undefined) {
+      return rejected('OPEN_ORDER_LIMIT_REACHED');
+    }
 
     const book = this.matchingOrders(side, quantity, id);
     const byId = new Map(book.map((order) => [order.id, order]));
