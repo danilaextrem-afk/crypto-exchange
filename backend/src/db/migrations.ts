@@ -1211,4 +1211,12 @@ CREATE TABLE exchange_spot_deposits (
 ) STRICT;
 `,
   },
+  {
+    // 38 is reserved by independent Spot open-order cap PR #118.
+    version: 39,
+    name: 'bind sanctions screening to KYC session',
+    sql: `
+ALTER TABLE compliance_screening ADD COLUMN kyc_provider_ref TEXT;
+`,
+  },
 ];
