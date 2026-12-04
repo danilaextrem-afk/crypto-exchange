@@ -167,22 +167,24 @@ export class PasskeyService {
     const { db, clock, secrets } = this.options;
     const now = clock.now();
     const challenge = randomBytes(32).toString('base64url');
-    db.run('DELETE FROM webauthn_challenges WHERE expires_at <= ?', now);
-    if (ceremony === 'login') {
-      const open = Number(db.get<{ n: number }>("SELECT COUNT(*) AS n FROM webauthn_challenges WHERE ceremony = 'login'")?.n ?? 0);
-      if (open >= MAX_OPEN_LOGIN_CHALLENGES) {
-        db.run("DELETE FROM webauthn_challenges WHERE challenge_hash IN (SELECT challenge_hash FROM webauthn_challenges WHERE ceremony = 'login' ORDER BY expires_at LIMIT ?)", open - MAX_OPEN_LOGIN_CHALLENGES + 1);
+    db.transaction(() => {
+      db.run('DELETE FROM webauthn_challenges WHERE expires_at <= ?', now);
+      if (ceremony === 'login') {
+        const open = Number(db.get<{ n: number }>("SELECT COUNT(*) AS n FROM webauthn_challenges WHERE ceremony = 'login'")?.n ?? 0);
+        if (open >= MAX_OPEN_LOGIN_CHALLENGES) {
+          db.run("DELETE FROM webauthn_challenges WHERE challenge_hash IN (SELECT challenge_hash FROM webauthn_challenges WHERE ceremony = 'login' ORDER BY expires_at LIMIT ?)", open - MAX_OPEN_LOGIN_CHALLENGES + 1);
+        }
       }
-    }
-    db.run(
-      'INSERT INTO webauthn_challenges (challenge_hash, ceremony, user_id, session_id, bound_to, expires_at) VALUES (?, ?, ?, ?, ?, ?)',
-      secrets.hash('webauthn-challenge', challenge),
-      ceremony,
-      binding.userId ?? null,
-      binding.sessionId ?? null,
-      binding.boundTo ?? null,
-      now + CHALLENGE_TTL_MS,
-    );
+      db.run(
+        'INSERT INTO webauthn_challenges (challenge_hash, ceremony, user_id, session_id, bound_to, expires_at) VALUES (?, ?, ?, ?, ?, ?)',
+        secrets.hash('webauthn-challenge', challenge),
+        ceremony,
+        binding.userId ?? null,
+        binding.sessionId ?? null,
+        binding.boundTo ?? null,
+        now + CHALLENGE_TTL_MS,
+      );
+    });
     return challenge;
   }
 
@@ -202,11 +204,11 @@ export class PasskeyService {
     if (challenge === null) throw new WebAuthnError('challenge', 'no challenge');
     const hash = secrets.hash('webauthn-challenge', challenge);
     const row = db.get<{ ceremony: string; user_id: string | null; session_id: string | null; bound_to: string | null; expires_at: number }>(
-      'SELECT ceremony, user_id, session_id, bound_to, expires_at FROM webauthn_challenges WHERE challenge_hash = ?',
+      `DELETE FROM webauthn_challenges WHERE challenge_hash = ?
+       RETURNING ceremony, user_id, session_id, bound_to, expires_at`,
       hash,
     );
     if (row === undefined) throw new WebAuthnError('challenge', 'unknown or already used challenge');
-    db.run('DELETE FROM webauthn_challenges WHERE challenge_hash = ?', hash);
     const matches =
       row.ceremony === ceremony &&
       Number(row.expires_at) > clock.now() &&
