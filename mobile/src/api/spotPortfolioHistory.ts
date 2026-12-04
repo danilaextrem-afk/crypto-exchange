@@ -1,4 +1,4 @@
-import { compare, DECIMAL_ZERO, parseDecimal } from '../features/converter/utils/decimal.ts';
+import { compare, DECIMAL_ZERO, parseDecimal, toPlainString } from '../features/converter/utils/decimal.ts';
 import type { Decimal } from '../features/converter/utils/decimal.ts';
 
 export const PORTFOLIO_HISTORY_WINDOWS = [7, 30, 90] as const;
@@ -39,6 +39,37 @@ function basisPoints(value: Decimal, peak: Decimal): number {
   return Number(value.units * 10n ** BigInt(scale - value.scale) * 10_000n / (peak.units * 10n ** BigInt(scale - peak.scale)));
 }
 
+export interface PortfolioValueChange {
+  from: number;
+  to: number;
+  direction: 'up' | 'down' | 'flat';
+  absolute: string;
+  percent: string | null;
+  belowDisplayPercent: boolean;
+}
+
+/** Exact signed difference, with half-up percentage rounding and no zero-baseline ratio. */
+function valueChange(from: PortfolioHistoryPoint, to: PortfolioHistoryPoint): PortfolioValueChange {
+  const base = parseDecimal(from.subtotal)!;
+  const current = parseDecimal(to.subtotal)!;
+  const scale = Math.max(base.scale, current.scale);
+  const baseline = base.units * 10n ** BigInt(scale - base.scale);
+  const delta = current.units * 10n ** BigInt(scale - current.scale) - baseline;
+  const direction = delta > 0n ? 'up' : delta < 0n ? 'down' : 'flat';
+  const sign = direction === 'up' ? '+' : direction === 'down' ? '-' : '';
+  const magnitude = delta < 0n ? -delta : delta;
+  const absolute = sign + toPlainString(parseDecimal(toPlainString({ units: magnitude, scale }))!);
+  let percent: string | null = null;
+  let belowDisplayPercent = false;
+  if (baseline !== 0n) {
+    const numerator = magnitude * 10_000n;
+    const rounded = numerator / baseline + (numerator % baseline * 2n >= baseline ? 1n : 0n);
+    belowDisplayPercent = magnitude !== 0n && rounded === 0n;
+    percent = (rounded === 0n ? '' : sign) + toPlainString({ units: rounded, scale: 2 });
+  }
+  return { from: from.capturedAt, to: to.capturedAt, direction, absolute, percent, belowDisplayPercent };
+}
+
 /** Chart only observed complete snapshots; partial points stay visibly separate, no interpolation. */
 export function spotPortfolioHistoryChart(history: IndependentSpotPortfolioHistoryData, window: PortfolioHistoryWindow) {
   const end = Math.floor(history.serverTime / DAY_MS);
@@ -50,7 +81,14 @@ export function spotPortfolioHistoryChart(history: IndependentSpotPortfolioHisto
     const value = parseDecimal(row.subtotal)!;
     if (compare(value, peak) > 0) peak = value;
   }
-  return { days: end - start + 1, recorded: selected.length, complete: selected.filter(row => row.unpriced === 0).length,
-    items: selected.map(row => ({ ...row, date: new Date(row.day * DAY_MS).toISOString().split('T')[0]!,
-      basisPoints: row.unpriced === 0 ? basisPoints(parseDecimal(row.subtotal)!, peak) : null })) };
+  const complete = selected.filter(row => row.unpriced === 0);
+  let previous: PortfolioHistoryPoint | undefined;
+  const items = selected.map(row => {
+    const changeFromPrevious = row.unpriced === 0 && previous ? valueChange(previous, row) : null;
+    if (row.unpriced === 0) previous = row;
+    return { ...row, date: new Date(row.day * DAY_MS).toISOString().split('T')[0]!,
+      basisPoints: row.unpriced === 0 ? basisPoints(parseDecimal(row.subtotal)!, peak) : null, changeFromPrevious };
+  });
+  return { days: end - start + 1, recorded: selected.length, complete: complete.length, items,
+    change: complete.length >= 2 ? valueChange(complete[0]!, complete[complete.length - 1]!) : null };
 }

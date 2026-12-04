@@ -28,6 +28,64 @@ test('daily history only compares complete saved observations, filters windows a
   assert.equal(spotPortfolioHistoryChart({ ...history, items: [] }, 90).recorded, 0);
 });
 
+test('period change and individual changes use only complete observations inside the chosen window', () => {
+  const history = parseSpotPortfolioHistory(wire)!;
+  const week = spotPortfolioHistoryChart(history, 7);
+  const expected = { from: (day - 2) * DAY, to: now, direction: 'up', absolute: '+20',
+    percent: '+100.00', belowDisplayPercent: false };
+  assert.deepEqual(week.change, expected);
+  assert.deepEqual(week.items.map(row => row.changeFromPrevious), [null, null, expected]);
+  const month = spotPortfolioHistoryChart(history, 30);
+  assert.equal(month.change?.from, (day - 8) * DAY);
+  assert.equal(month.change?.absolute, '-9007199254740953.01');
+  const partialLast = spotPortfolioHistoryChart({ ...history, items: history.items.slice(0, 3) }, 30);
+  assert.equal(partialLast.change?.to, (day - 2) * DAY);
+  assert.equal(partialLast.items[2]?.changeFromPrevious, null);
+  assert.equal(spotPortfolioHistoryChart({ ...history, items: history.items.slice(1, 3) }, 7).change, null);
+  assert.equal(spotPortfolioHistoryChart({ ...history, items: [] }, 90).change, null);
+});
+
+function compareValues(start: string, end: string) {
+  const history = parseSpotPortfolioHistory({ ...wire, items: [
+    { ...wire.items[1]!, subtotal: start }, { ...wire.items[3]!, subtotal: end },
+  ] })!;
+  return spotPortfolioHistoryChart(history, 7).change!;
+}
+
+test('percentage arithmetic handles signed gains, losses, exact zero and half-up ties', () => {
+  for (const [start, end, absolute, percent, direction] of [
+    ['200', '250', '+50', '+25.00', 'up'],
+    ['200', '150', '-50', '-25.00', 'down'],
+    ['8.00', '8.0', '0', '0.00', 'flat'],
+    ['20000', '20001', '+1', '+0.01', 'up'],
+    ['20000', '19999', '-1', '-0.01', 'down'],
+    ['12.345', '0', '-12.345', '-100.00', 'down'],
+    ['3', '4', '+1', '+33.33', 'up'],
+  ]) {
+    const result = compareValues(start!, end!);
+    assert.deepEqual([result.absolute, result.percent, result.direction, result.belowDisplayPercent],
+      [absolute, percent, direction, false]);
+  }
+});
+
+test('zero starting value does not fabricate a percentage, even when both values are zero', () => {
+  for (const [end, absolute, direction] of [['10.10', '+10.1', 'up'], ['0', '0', 'flat']]) {
+    const result = compareValues('0.00', end!);
+    assert.deepEqual([result.absolute, result.percent, result.direction, result.belowDisplayPercent],
+      [absolute, null, direction, false]);
+  }
+});
+
+test('very large balances and very small changes retain every decimal digit without negative zero', () => {
+  const up = compareValues('9007199254740993.0000000000001', '9007199254740993.0000000000002');
+  assert.deepEqual([up.absolute, up.percent, up.direction, up.belowDisplayPercent], ['+0.0000000000001', '0.00', 'up', true]);
+  const down = compareValues('9007199254740993.0000000000002', '9007199254740993.0000000000001');
+  assert.deepEqual([down.absolute, down.percent, down.direction, down.belowDisplayPercent], ['-0.0000000000001', '0.00', 'down', true]);
+  const enormous = compareValues('0.00000000000000000001', '1' + '0'.repeat(100));
+  assert.equal(enormous.percent, '+' + '9'.repeat(120) + '00.00');
+  assert.equal(enormous.belowDisplayPercent, false);
+});
+
 test('history validation rejects future, duplicate, out-of-range or corrupted observations', () => {
   const row = wire.items[3]!;
   for (const items of [

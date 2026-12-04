@@ -3,10 +3,23 @@ import { useCallback, useRef, useState } from 'react';
 import { AppState, StyleSheet, Text, View } from 'react-native';
 import { api } from '../api/runtime';
 import { PORTFOLIO_HISTORY_WINDOWS, spotPortfolioHistoryChart } from '../api/spotPortfolioHistory';
-import type { IndependentSpotPortfolioHistoryData, PortfolioHistoryWindow } from '../api/spotPortfolioHistory';
+import type { IndependentSpotPortfolioHistoryData, PortfolioHistoryWindow, PortfolioValueChange } from '../api/spotPortfolioHistory';
 import { Button, LoadingState } from '../components';
 import { Chip } from '../ui/kit';
 import { colors, radius, spacing, typography } from '../theme';
+
+function formatTime(timestamp: number): string {
+  return new Date(timestamp).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+}
+function changeText(change: PortfolioValueChange, quote: string): string {
+  const percent = change.percent === null ? 'процент недоступен (начальная оценка 0)'
+    : change.belowDisplayPercent ? (change.direction === 'down' ? 'снижение' : 'рост') + ' менее 0,01%'
+    : change.percent + '%';
+  return change.absolute + ' ' + quote + ' · ' + percent;
+}
+function changeColor(change: PortfolioValueChange) {
+  return change.direction === 'up' ? colors.positive : change.direction === 'down' ? colors.negative : colors.textSecondary;
+}
 
 type Status = { kind: 'loading' | 'error' } | { kind: 'ready'; history: IndependentSpotPortfolioHistoryData };
 export function IndependentSpotPortfolioHistory() {
@@ -61,11 +74,20 @@ export function IndependentSpotPortfolioHistory() {
       <Text style={styles.note}>Снимков: {chart.recorded} из {chart.days} дней · полных: {chart.complete}. Тестовые {status.history.quoteAsset}, не прибыль.</Text>
       {chart.recorded === 0 && <Text style={styles.note}>Нет сохранённых снимков за этот период.</Text>}
       {chart.recorded > 0 && chart.complete === 0 && <Text style={styles.note}>Нет полных оценок для диаграммы.</Text>}
+      {chart.change ? <View style={styles.row}>
+        <Text style={styles.heading}>Изменение между полными снимками</Text>
+        <Text style={[styles.heading, { color: changeColor(chart.change) }]}>{changeText(chart.change, status.history.quoteAsset)}</Text>
+        <Text style={styles.note}>{formatTime(chart.change.from)} — {formatTime(chart.change.to)}</Text>
+        <Text style={styles.note}>Изменение оценки учитывает как цены, так и изменение балансов. Это не прибыль и не доходность. Пропущенные дни и частичные оценки исключены.</Text>
+      </View> : <Text style={styles.note}>Для сравнения нужны минимум два полных снимка в выбранном периоде.</Text>}
       {chart.items.map(row => <View key={row.day} style={styles.row} accessible
-        accessibilityLabel={`${row.date}, ${row.subtotal} ${status.history.quoteAsset}, ${row.unpriced ? 'частичная оценка' : 'полная оценка'}`}>
-        <View style={styles.line}><Text style={styles.note}>{new Date(row.capturedAt).toISOString().slice(0, 16).replace('T', ' ')} UTC</Text><Text style={styles.heading}>{row.subtotal}</Text></View>
+        accessibilityLabel={`${row.date}, ${row.subtotal} ${status.history.quoteAsset}, ${row.unpriced ? 'частичная оценка' : 'полная оценка'}${row.changeFromPrevious ? ', изменение с ' + formatTime(row.changeFromPrevious.from) + ': ' + changeText(row.changeFromPrevious, status.history.quoteAsset) : ''}`}>
+        <View style={styles.line}><Text style={styles.note}>{formatTime(row.capturedAt)}</Text><Text style={styles.heading}>{row.subtotal}</Text></View>
         {row.basisPoints === null ? <Text style={styles.warning}>Частичная оценка: не учтено {row.unpriced}; не сравнивается с полными.</Text> :
           <View style={styles.track}><View style={[styles.bar, { width: `${row.basisPoints / 100}%` }]} /></View>}
+        {row.changeFromPrevious && <Text style={[styles.note, { color: changeColor(row.changeFromPrevious) }]}>
+          С {formatTime(row.changeFromPrevious.from)}: {changeText(row.changeFromPrevious, status.history.quoteAsset)}
+        </Text>}
       </View>)}
     </>}
   </View>;
