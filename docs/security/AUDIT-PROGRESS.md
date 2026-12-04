@@ -4,7 +4,7 @@ Branch `security/independent-audit`, based on `integration/veltrix-2.0-rc2` @ `c
 
 ## Baseline (re-run, not trusted)
 Backend 1140/1140 + app logic 311/311 = **1451** (matches the stated RC2 baseline). Backend `tsc`: 0 errors.
-After this audit's changes: backend 1143/1143, app 311/311, `tsc` 0 errors. CI could not be used (see blockers).
+After this audit's changes: backend 1145/1145, app 311/311, `tsc` 0 errors. CI could not be used (see blockers).
 
 ## Findings
 | ID | Severity | CVSS 3.1 | Component | Status |
@@ -13,6 +13,7 @@ After this audit's changes: backend 1143/1143, app 311/311, `tsc` 0 errors. CI c
 | SA-02 | Low | 3.1 | `exchange/` spot: no cap on open orders per account | Open (documented) |
 | SA-03 | Low | 3.7 | CI: third-party actions pinned by tag, signing key on disk during build | Open |
 | SA-04 | Info | – | Custody and withdrawals | Not implemented (blocker for real funds) |
+| SA-06 | Low–Medium | 4.9 `AV:N/AC:L/PR:H/UI:N/S:U/C:N/I:H/A:N` | `ops/remote-backup.ts` snapshot rollback | **Fixed** (legacy window remains) |
 | SA-05 | Hypothesis, not a defect | – | Admin gate vs. sessions made before 2FA | Already mitigated; now pinned by a test |
 
 **SA-01 — unbounded write buffer on PING flood (CWE-400).** The slow-consumer limit (`maxBufferedBytes`) was checked only in `send()`. A client that sent PING frames (125-byte payloads) and never read the PONGs made the server buffer every echo: 10.16 MB held by one connection against a 64 KB limit in the reproduction. Fix: the same check now runs before each PONG (`dropIfSlow`). Regression test `backend/tests/ws-ping-flood.test.ts` fails on the old code (10 160 000 bytes buffered) and passes now. Related earlier fix on this branch lineage: fragment-count cap (`ws-fragment-flood.test.ts`).
@@ -22,6 +23,8 @@ After this audit's changes: backend 1143/1143, app 311/311, `tsc` 0 errors. CI c
 **SA-03.** Actions use mutable tags (`softprops/action-gh-release@v2`, `reactivecircus/android-emulator-runner@v2`, `gradle/actions/setup-gradle@v4`). The release keystore is written to disk before `npm`/Gradle build steps run. Suggested: pin by commit SHA; sign in a separate job that downloads the unsigned artifact.
 
 **SA-04 (custody).** There are no withdrawal routes: `/v1/exchange/availability` reports funding, deposits, withdrawals and transfers as closed. `funding/processing.ts` holds pure state machines only (hold → broadcast → settle, unknown outcome stays held, one-time approval bound to wallet/operation/address/amount/expiry). Missing for any real-money use: key custody (HSM/MPC/multisig), hot/cold split, independent second approval, per-asset velocity limits across all admins, an emergency freeze that an admin cannot lift alone. Today a compromised server or one admin cannot move real funds only because no such path exists.
+
+**SA-06 — rollback of off-site snapshots (CWE-345).** Snapshots are AES-GCM authenticated, but "the newest" is chosen by FILE NAME and the name was not part of the authenticated data. Anyone who can write to the store (a leaked `REMOTE_BACKUP_TOKEN`) could re-upload an old valid snapshot under a newer name; after the next disk loss the server would restore stale state (spent balances back, bans undone). Reproduced: the forged name `…230000` was restored instead of the real newest `…110000`. Fix: new format `VXS2` binds the name into the GCM additional data; restore passes the name it found the file under. Legacy `VXS1` snapshots still open so that disaster recovery keeps working across the upgrade. Tests: `backend/tests/audit-snapshot-rollback.test.ts` (fails on the old code). **Residual:** until the old `VXS1` snapshots are rotated out (`REMOTE_BACKUP_KEEP`), a legacy snapshot can still be replayed under a newer name; afterwards the rollback is closed. Also not covered: deleting the newest snapshots (availability) and a store that serves a stale listing.
 
 **SA-05 (checked and refuted).** `staff()` (admin gate) asks whether the ACCOUNT has 2FA, not whether the SESSION passed a second factor (LIVE does check the session). That would let a password-only session made before 2FA into the panel. It does not: `POST /v1/me/mfa/enable` and `/disable` call `revokeOtherSessions`, so such a session dies. Nothing tested this, so `backend/tests/audit-mfa-session.test.ts` now does; it fails if the revoke is removed. Residual: the one session that enabled 2FA stays password-flagged but has just proved the TOTP code. Hardening idea: make `staff()` use `sessionSecondFactor` like LIVE (needs test helper changes: many tests reuse the enabling session).
 
