@@ -203,6 +203,8 @@ try {
   await page.getByText('ETH/USDT', { exact: true }).click();
   await chart.getByText('ETH/USDT · Часовые свечи').waitFor();
   await chart.getByRole('alert').waitFor();
+  assert.equal(await chart.count(), 1);
+  assert.equal(await page.getByText('BTC/USDT · Часовые свечи', { exact: true }).count(), 0);
   assert.equal(await chart.getByText(details, { exact: false }).count(), 0);
   await page.unroute(catalogUrl);
 
