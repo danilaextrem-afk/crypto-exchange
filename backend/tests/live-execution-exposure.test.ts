@@ -70,6 +70,38 @@ describe('LIVE realized execution exposure', () => {
     assert.equal(calls('/v5/order/amend'), sent);
   });
 
+  it('final authorization and execution-aware reservation are checked together before amendment', async () => {
+    const { order } = await place(a, 'exec-gate-001'); // reserved 60
+    await place(b, 'exec-gate-002'); // global total 120
+    h.live.orders.applyExecutions([execution(order.orderId, 'gate-partial-fill', '0.0005', '40')], 'venue_ws', link());
+    const venue = h.live.venue;
+    const normal = venue.getInstrument.bind(venue);
+    let authorized = true;
+    const authorize = () => { if (!authorized) throw new Error('authorization revoked'); };
+    venue.getInstrument = async (...args) => {
+      const rules = await normal(...args);
+      authorized = false; // revoke while asynchronous validation is in flight
+      return rules;
+    };
+    const sent = calls('/v5/order/amend');
+    const events = h.live.store.events(order.orderId).length;
+    try {
+      await assert.rejects(h.live.orders.amend(a, order.orderId, { qty: '0.0012', price: null }, authorize), /authorization revoked/);
+      assert.equal(calls('/v5/order/amend'), sent);
+      assert.equal(h.live.store.events(order.orderId).length, events);
+      assert.equal(h.live.store.order(a, order.orderId)?.notional_estimate, '60');
+      assert.equal(h.live.store.dailyNotional(null, day()).toString(), '120');
+    } finally {
+      venue.getInstrument = normal;
+    }
+    authorized = true;
+    await h.live.orders.amend(a, order.orderId, { qty: '0.0012', price: null }, authorize);
+    assert.equal(calls('/v5/order/amend'), sent + 1);
+    assert.equal(h.live.store.order(a, order.orderId)?.notional_estimate, '82'); // 40 realized + 42 remaining
+    assert.equal(h.live.store.dailyNotional(null, day()).toString(), '142');
+    await assert.rejects(place(b, 'exec-gate-003'), limit('DAILY_GLOBAL_NOTIONAL'));
+  });
+
   it('execution feed alone prevents an amendment below already filled quantity', async () => {
     const { order } = await place(a, 'exec-amend-002', '0.0015');
     h.live.orders.applyExecutions([execution(order.orderId, 'filled-before-status', '0.001', '90')], 'venue_ws', link());

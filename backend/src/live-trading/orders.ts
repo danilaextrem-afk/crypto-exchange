@@ -176,7 +176,7 @@ export class LiveOrderService {
   }
 
   // ------------------------------------------------------------------ validation and risk
-  private checkStatic(input: PlaceInput): void {
+  private checkStatic(input: Pick<PlaceInput, 'category' | 'symbol'>): void {
     if (input.category !== 'spot' && !this.o.risk.derivativesAllowed()) throw riskError('CATEGORY', 'Only spot is enabled for LIVE trading', { category: input.category });
     if (!this.o.risk.allowedSymbols.includes(input.symbol)) throw riskError('SYMBOL', 'This symbol is not enabled for LIVE trading', { symbol: input.symbol });
   }
@@ -262,7 +262,7 @@ export class LiveOrderService {
   }
 
   // ------------------------------------------------------------------ commands
-  async place(userId: string, input: PlaceInput): Promise<{ order: LiveOrderView; replayed: boolean }> {
+  async place(userId: string, input: PlaceInput, authorize?: (category: LiveCategory) => void): Promise<{ order: LiveOrderView; replayed: boolean }> {
     const { link, creds } = this.creds(userId);
     if (link.can_trade !== 1) throw new AppError(ErrorCodes.FORBIDDEN, 'The linked key is read-only (no SpotTrade permission)', 403);
     const hash = requestHash({ c: input.category, s: input.symbol, side: input.side, t: input.type, q: input.qty, p: input.price, tif: input.timeInForce, x: input.conditions ?? {} });
@@ -283,7 +283,10 @@ export class LiveOrderService {
     // The instrument lookup yielded: a concurrent identical request may already have reserved the full daily limit.
     // Replay before price/risk checks, otherwise an identical retry can incorrectly fail instead of returning its order.
     const concurrentReplay = this.replay(userId, input.idempotencyKey, hash);
-    if (concurrentReplay !== null) return concurrentReplay;
+    if (concurrentReplay !== null) {
+      authorize?.(input.category);
+      return concurrentReplay;
+    }
     this.validateAgainstRules(rules, qty, price, input.type);
     this.validateConditions(input, rules, price);
     const triggerPrice = input.conditions?.trigger === undefined ? null : Decimal.parse(input.conditions.trigger.price);
@@ -296,6 +299,10 @@ export class LiveOrderService {
     try {
       // Synchronous transaction: limits are checked and the order is persisted atomically (no interleaving).
       row = this.store.db.transaction(() => {
+        // Recheck the HTTP caller's current session and category-specific compliance
+        // inside the final synchronous transaction, after the instrument await.
+        authorize?.(input.category);
+        this.checkStatic(input);
         // The instrument lookup yields. A concurrent unlink or deletion must invalidate captured credentials.
         if (this.store.activeLink(userId)?.id !== link.id) {
           throw new AppError(ErrorCodes.LIVE_TRADING_CLOSED, 'The venue link changed before the order was sent', 403, { reasons: [{ code: 'ACCOUNT_NOT_LINKED' }] });
@@ -386,18 +393,18 @@ export class LiveOrderService {
 
   private readonly amendInFlight = new Set<string>();
 
-  async amend(userId: string, orderId: string, change: { qty: string | null; price: string | null; triggerPrice?: string | null }): Promise<LiveOrderView> {
+  async amend(userId: string, orderId: string, change: { qty: string | null; price: string | null; triggerPrice?: string | null }, authorize?: (category: LiveCategory) => void): Promise<LiveOrderView> {
     const key = JSON.stringify([userId, orderId]);
     if (this.amendInFlight.has(key)) throw new AppError(ErrorCodes.ORDER_OUTCOME_PENDING, 'An amendment is already in progress', 409);
     this.amendInFlight.add(key);
     try {
-      return await this.amendOnce(userId, orderId, change);
+      return await this.amendOnce(userId, orderId, change, authorize);
     } finally {
       this.amendInFlight.delete(key);
     }
   }
 
-  private async amendOnce(userId: string, orderId: string, change: { qty: string | null; price: string | null; triggerPrice?: string | null }): Promise<LiveOrderView> {
+  private async amendOnce(userId: string, orderId: string, change: { qty: string | null; price: string | null; triggerPrice?: string | null }, authorize?: (category: LiveCategory) => void): Promise<LiveOrderView> {
     const row = this.store.order(userId, orderId);
     if (row === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
     if (row.state !== 'ACKED' && row.state !== 'PARTIALLY_FILLED' && row.state !== 'UNTRIGGERED') throw new AppError(ErrorCodes.ORDER_NOT_OPEN, 'Only open orders can be amended', 409);
@@ -405,6 +412,7 @@ export class LiveOrderService {
     // A trigger can be moved only while the order still waits for it; a MARKET order can be amended only then.
     if (newTrigger !== null && row.state !== 'UNTRIGGERED') throw new AppError(ErrorCodes.INVALID_REQUEST, 'triggerPrice can be changed only before the trigger', 409);
     if (row.order_type !== 'LIMIT' && (row.state !== 'UNTRIGGERED' || change.price !== null)) throw new AppError(ErrorCodes.INVALID_REQUEST, 'Only LIMIT orders (or the qty / trigger of an untriggered order) can be amended', 400);
+    this.checkStatic(row);
     const creds = this.credsForOrder(row);
     const rules = await this.o.venue.getInstrument(row.category, row.symbol).catch((error: unknown) => {
       throw error instanceof LiveClosedError ? error : toAppError(error);
@@ -443,6 +451,8 @@ export class LiveOrderService {
     // Check and reserve atomically: keep the order's daily high-water notional.
     // A smaller amendment cannot undo exposure that may already have traded.
     this.store.db.transaction(() => {
+      authorize?.(row.category);
+      this.checkStatic(row);
       const increase = notional.gt(effectiveBefore) ? notional.sub(effectiveBefore) : Decimal.ZERO;
       if (increase.isPositive()) this.checkLimits(userId, increase);
       this.store.setNotional(row.id, (notional.gt(before) ? notional : before).toString());

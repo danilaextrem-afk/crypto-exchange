@@ -72,6 +72,8 @@ There are **no deposit, withdrawal or transfer routes** and the LIVE HTTP client
 
 ## 5. Failure handling
 
+New order and amendment requests re-evaluate current session assurance and category-specific compliance after asynchronous instrument validation, before persisting a reservation or sending a trade. Amendments also re-check the current allowed symbols and derivatives flag; cancellation remains exempt from these risk-increasing gates.
+
 | Failure | Behaviour |
 |---|---|
 | Gates close mid-request | `gatedVenue` throws before sending; an order already `SENT` is marked `REJECTED` (`LIVE_TRADING_CLOSED`) only when nothing left the process |

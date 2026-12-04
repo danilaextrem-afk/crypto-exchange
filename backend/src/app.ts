@@ -531,7 +531,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
     flags,
     // The SESSION must have been authenticated with a second factor (TOTP step or passkey), still enrolled.
     strongAuth: (userId, sessionId) => {
-      const factor = accounts.sessionSecondFactor(sessionId);
+      const factor = accounts.sessionSecondFactor(sessionId, userId);
       return factor === 'totp' ? (accounts.mfaService?.enabledFor(userId) ?? false) : factor === 'passkey' ? passkeys.hasUsable(userId) : false;
     },
     priceReference: (symbol) => {
