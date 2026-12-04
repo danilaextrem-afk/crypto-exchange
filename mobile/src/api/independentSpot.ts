@@ -79,3 +79,28 @@ export function parseIndependentSpotBook(value: unknown, symbol: string): Indepe
   if (!bids || !asks) return null;
   return { symbol, sequence: row.sequence, serverTime: row.serverTime, bids, asks };
 }
+
+export interface SpotExecution {
+  id: string;
+  price: string;
+  quantity: string;
+  takerSide: 'BUY' | 'SELL';
+  executedAt: number;
+}
+
+export function parseSpotExecutions(value: unknown, symbol: string): SpotExecution[] | null {
+  const rows = object(value)?.items;
+  if (!Array.isArray(rows) || rows.length > 5) return null;
+  const result: SpotExecution[] = [];
+  const ids = new Set<string>();
+  for (const entry of rows) {
+    const row = object(entry);
+    if (!row || row.symbol !== symbol || typeof row.id !== 'string' || !row.id || ids.has(row.id) ||
+        !amount(row.price) || !amount(row.quantity) || (row.takerSide !== 'BUY' && row.takerSide !== 'SELL') ||
+        typeof row.executedAt !== 'number' || !Number.isSafeInteger(row.executedAt) ||
+        row.executedAt <= 0 || row.executedAt >= 8.64e15) return null;
+    ids.add(row.id);
+    result.push({ id: row.id, price: row.price, quantity: row.quantity, takerSide: row.takerSide, executedAt: row.executedAt });
+  }
+  return result;
+}

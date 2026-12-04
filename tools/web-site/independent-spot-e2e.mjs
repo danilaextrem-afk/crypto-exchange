@@ -1,5 +1,5 @@
 // Tests the Expo web export against the real independent Spot engine in an isolated loopback sandbox.
-// Run after the web export; VELTRIX_SANDBOX_BACKEND points at an installed backend supporting #32+.
+// Run after the web export; VELTRIX_SANDBOX_BACKEND points at an installed backend supporting #33+.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -76,6 +76,8 @@ try {
   };
   page.on('request', pageOnlyGets);
   await page.getByRole('tab', { name: /Торговля/ }).click();
+  const trades = page.getByTestId('spot-recent-trades');
+  await trades.getByText('По этой паре пока нет сделок.').waitFor();
   const book = page.getByTestId('independent-spot-book');
   await book.getByText('В стакане пока нет заявок.', { exact: true }).waitFor();
   await page.getByText('Тестовая среда', { exact: true }).waitFor();
@@ -117,6 +119,33 @@ try {
   await page.unroute(base + bookPath);
   await page.getByRole('button', { name: 'Обновить рынок VeltriX' }).click();
   await book.getByText('45000.01', { exact: true }).waitFor();
+
+  const buyer = await responseJson(await post('/v1/auth/register', {
+    email: 'independent-buyer@example.com', password: 'sandbox-test-pass-2026',
+  }), 201);
+  await responseJson(await post('/v1/exchange/spot/orders', {
+    clientRequestId: 'independent-web-trades-buy', symbol: 'BTCUSDT', type: 'LIMIT', side: 'BUY',
+    limitPrice: '45000.01', quantity: '0.001', timeInForce: 'GTC',
+  }, buyer.session.token), 202);
+  const tradesUrl = base + '/v1/exchange/markets/BTCUSDT/trades?limit=5';
+  let fill;
+  for (let attempt = 0; attempt < 50 && !fill; attempt++) {
+    [fill] = (await responseJson(await fetch(tradesUrl), 200)).items;
+    if (!fill) await sleep(100);
+  }
+  assert.ok(fill, 'Local matching engine did not publish the fill');
+  assert.equal(fill.price, '45000.01');
+  assert.equal(fill.quantity, '0.001');
+  await page.route(tradesUrl, route => route.abort('connectionfailed'));
+  await page.getByRole('button', { name: 'Обновить рынок VeltriX' }).click();
+  await trades.getByRole('alert').waitFor();
+  assert.equal(await trades.getByText('По этой паре пока нет сделок.').count(), 0);
+  await page.unroute(tradesUrl);
+  await trades.getByRole('button', { name: 'Повторить загрузку сделок' }).click();
+  await trades.getByText(fill.price + ' USDT', { exact: true }).waitFor();
+  await trades.getByText(fill.quantity + ' BTC', { exact: true }).waitFor();
+  await trades.getByText('Покупка', { exact: true }).waitFor();
+  await trades.screenshot({ path: screenshot.replace(/\.png$/, '-trades.png') });
 
   await page.route(base + '/v1/exchange/availability', (route) => route.fulfill({ status: 200,
     json: { ok: true, data: { version: 1, capabilities: { spot: { state: 'CLOSED', reason: 'ENGINE_NOT_ENABLED' } } } } }));
