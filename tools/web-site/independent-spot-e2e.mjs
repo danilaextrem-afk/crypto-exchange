@@ -78,6 +78,8 @@ try {
   await page.getByRole('tab', { name: /Торговля/ }).click();
   const trades = page.getByTestId('spot-recent-trades');
   await trades.getByText('По этой паре пока нет сделок.').waitFor();
+  const chart = page.getByTestId('spot-hour-candles');
+  await chart.getByText('За 24 часа сделок не было.').waitFor();
   const book = page.getByTestId('independent-spot-book');
   await book.getByText('В стакане пока нет заявок.', { exact: true }).waitFor();
   await page.getByText('Тестовая среда', { exact: true }).waitFor();
@@ -146,6 +148,63 @@ try {
   await trades.getByText(fill.quantity + ' BTC', { exact: true }).waitFor();
   await trades.getByText('Покупка', { exact: true }).waitFor();
   await trades.screenshot({ path: screenshot.replace(/\.png$/, '-trades.png') });
+
+  // A lower resting ask supplies a second, distinct execution price.
+  for (const [side, token] of [['SELL', seller.session.token], ['BUY', buyer.session.token]]) {
+    const command = await responseJson(await post('/v1/exchange/spot/orders', {
+      clientRequestId: 'candle-second-' + side, symbol: 'BTCUSDT', side, type: 'LIMIT',
+      limitPrice: '44000.02', quantity: '0.002', timeInForce: 'GTC',
+    }, token), 202);
+    for (let i = 0; i < 50; i++) {
+      const receipt = await responseJson(await fetch(base + '/v1/exchange/spot/commands/' + command.sequence,
+        { headers: { authorization: 'Bearer ' + token } }), 200);
+      if (receipt.state === 'PROCESSED') { assert.ok(receipt.result.orderId); break; }
+      assert.ok(i < 49);
+      await sleep(100);
+    }
+  }
+  const candleUrl = base + '/v1/exchange/markets/BTCUSDT/candles?interval=1h&limit=24';
+  const hours = (await responseJson(await fetch(candleUrl), 200)).candles;
+  const fills = (await responseJson(await fetch(tradesUrl), 200)).items;
+  assert.equal(fills.length, 2);
+  assert.equal(fills[0].price, '44000.02');
+  if (hours.length === 1) {
+    const {open,high,low,close,volume} = hours[0];
+    assert.deepEqual([open,high,low,close,volume], ['45000.01','45000.01','44000.02','44000.02','0.003']);
+  } else {
+    assert.equal(hours.length, 2);
+    for (const [i, c] of hours.entries()) {
+      const f = fills[1-i];
+      assert.deepEqual([c.open,c.high,c.low,c.close,c.volume], [f.price,f.price,f.price,f.price,f.quantity]);
+    }
+  }
+  await page.route(candleUrl, route => route.abort('connectionfailed'));
+  await page.getByRole('button', { name: 'Обновить рынок VeltriX' }).click();
+  await chart.getByRole('alert').waitFor();
+  await page.unroute(candleUrl);
+  await chart.getByRole('button', { name: 'Повторить загрузку свечей' }).click();
+  const last = hours.at(-1);
+  const details = `Открытие ${last.open} · Максимум ${last.high} · Минимум ${last.low} · Закрытие ${last.close} USDT · Объём ${last.volume} BTC`;
+  await chart.getByText(details, { exact: false }).waitFor();
+  await chart.screenshot({ path: screenshot.replace(/\.png$/, '-candles.png') });
+  console.log('Verified sandbox candles:', JSON.stringify(hours));
+
+  // #38 lists one independent instrument. Inject only the second picker entry;
+  // the subsequent ETH request goes to the real sandbox and must fail closed.
+  const catalogUrl = base + '/v1/exchange/markets';
+  await page.route(catalogUrl, async route => {
+    const response = await route.fetch();
+    const payload = await response.json();
+    payload.data.items.push({ ...payload.data.items[0], symbol: 'ETHUSDT', base: 'ETH' });
+    await route.fulfill({ response, json: payload });
+  });
+  await page.getByRole('button', { name: 'Обновить рынок VeltriX' }).click();
+  await chart.getByText(details, { exact: false }).waitFor();
+  await page.getByText('ETH/USDT', { exact: true }).click();
+  await chart.getByText('ETH/USDT · Часовые свечи').waitFor();
+  await chart.getByRole('alert').waitFor();
+  assert.equal(await chart.getByText(details, { exact: false }).count(), 0);
+  await page.unroute(catalogUrl);
 
   await page.route(base + '/v1/exchange/availability', (route) => route.fulfill({ status: 200,
     json: { ok: true, data: { version: 1, capabilities: { spot: { state: 'CLOSED', reason: 'ENGINE_NOT_ENABLED' } } } } }));
