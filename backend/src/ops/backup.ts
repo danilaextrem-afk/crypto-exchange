@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 import { requireStandaloneSpotBackup, verifySpotBackupSchema } from './spot-restore-schema.ts';
@@ -66,8 +66,8 @@ export async function backupDatabase(databasePath: string, outDir: string, keep 
   mkdirSync(outDir, { recursive: true, mode: 0o700 });
   const target = join(outDir, `veltrix-${stamp(now)}.db`);
   if (resolve(target) === resolve(databasePath)) throw new Error('backup target equals the database');
-  const temp = `${target}.partial`;
-  rmSync(temp, { force: true });
+  const staging = mkdtempSync(join(outDir, '.veltrix-backup-'));
+  const temp = join(staging, 'snapshot.db');
   let report: VerifyReport;
   try {
     const source = new DatabaseSync(databasePath, { readOnly: true });
@@ -84,12 +84,19 @@ export async function backupDatabase(databasePath: string, outDir: string, keep 
       copy.close();
     }
     report = verifyBackup(temp);
-  } catch (error) {
-    for (const f of [temp, `${temp}-wal`, `${temp}-shm`, `${temp}-journal`]) rmSync(f, { force: true });
-    throw error;
+    chmodSync(temp, 0o600);
+    // Staging is on the same filesystem. Unlike rename, link fails atomically on EEXIST.
+    try {
+      linkSync(temp, target);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+        throw new Error('A backup file already exists for this UTC second; retry with a later timestamp', { cause: error });
+      }
+      throw error;
+    }
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
   }
-  chmodSync(temp, 0o600);
-  renameSync(temp, target);
   const backups = readdirSync(outDir)
     .filter((name) => NAME_RE.test(name))
     .sort();
