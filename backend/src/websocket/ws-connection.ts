@@ -67,13 +67,17 @@ export class WsConnection {
   /** Sends a text message. Returns false if the connection is not open or was dropped as too slow. */
   send(text: string): boolean {
     if (this.state !== 'open') return false;
-    if (this.socket.writableLength > this.options.maxBufferedBytes) {
-      this.options.logger.warn('Dropping slow WebSocket client', { connectionId: this.id, buffered: this.socket.writableLength });
-      this.closeInfo = { code: CloseCode.POLICY_VIOLATION, reason: 'slow consumer' };
-      this.terminate();
-      return false;
-    }
+    if (this.dropIfSlow()) return false;
     return this.write(encodeFrame(Opcode.TEXT, Buffer.from(text, 'utf8')));
+  }
+
+  /** A peer that does not read what we write is cut off once the unsent bytes pass the limit. */
+  private dropIfSlow(): boolean {
+    if (this.socket.writableLength <= this.options.maxBufferedBytes) return false;
+    this.options.logger.warn('Dropping slow WebSocket client', { connectionId: this.id, buffered: this.socket.writableLength });
+    this.closeInfo = { code: CloseCode.POLICY_VIOLATION, reason: 'slow consumer' };
+    this.terminate();
+    return true;
   }
 
   /** Sends a ping. If the previous ping was never answered, the peer is considered dead. */
@@ -146,7 +150,8 @@ export class WsConnection {
   private handleFrame(frame: Frame): void {
     switch (frame.opcode) {
       case Opcode.PING:
-        if (this.state === 'open') this.write(encodeFrame(Opcode.PONG, frame.payload));
+        // A flood of PINGs from a client that never reads the PONGs must not grow our write buffer without limit.
+        if (this.state === 'open' && !this.dropIfSlow()) this.write(encodeFrame(Opcode.PONG, frame.payload));
         return;
       case Opcode.PONG:
         this.awaitingPong = false;
