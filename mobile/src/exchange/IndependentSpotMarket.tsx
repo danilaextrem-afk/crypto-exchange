@@ -21,6 +21,7 @@ export function IndependentSpotMarket({ initialSymbol, onRefresh, onCommitted }:
   const { state } = useAuth();
   const [markets, setMarkets] = useState<Load<Market[]>>({ kind: 'loading' });
   const [selectedSymbol, setSelectedSymbol] = useState<string | undefined>();
+  const [marketRevision, setMarketRevision] = useState(0);
   const selected = markets.kind === 'ready'
     ? markets.value.find((row) => row.symbol === (selectedSymbol ?? initialSymbol)) ?? markets.value[0]
     : undefined;
@@ -33,6 +34,11 @@ export function IndependentSpotMarket({ initialSymbol, onRefresh, onCommitted }:
     );
     return () => controller.abort();
   }, []);
+
+  function handleOrderCommitted() {
+    setMarketRevision((revision) => revision + 1);
+    onCommitted();
+  }
 
   return (
     <Card style={styles.card}>
@@ -50,12 +56,12 @@ export function IndependentSpotMarket({ initialSymbol, onRefresh, onCommitted }:
         <ListRow key={row.symbol} title={pairName(row)} subtitle={selected?.symbol === row.symbol ? 'Выбрана' : undefined}
           onPress={() => setSelectedSymbol(row.symbol)} />
       )) : null}
-      {selected ? <OrderBook key={`book:${selected.symbol}`} market={selected} /> : null}
-      {selected ? <RecentTrades key={`trades:${selected.symbol}`} market={selected} /> : null}
+      {selected ? <OrderBook key={`book:${selected.symbol}:${marketRevision}`} market={selected} /> : null}
+      {selected ? <RecentTrades key={`trades:${selected.symbol}:${marketRevision}`} market={selected} /> : null}
       {selected && state.status === 'signedIn' && api.sandboxOrderEntryEnabled ? (
-        <SpotLimitForm key={state.user.id + selected.symbol} owner={state.user.id} market={selected} onCommitted={onCommitted} />
+        <SpotLimitForm key={state.user.id + selected.symbol} owner={state.user.id} market={selected} onCommitted={handleOrderCommitted} />
       ) : null}
-      {selected ? <SpotCandleChart key={`candles:${selected.symbol}`} market={selected} /> : null}
+      {selected ? <SpotCandleChart key={`candles:${selected.symbol}:${marketRevision}`} market={selected} /> : null}
       <Button label="Обновить рынок VeltriX" variant="secondary" onPress={onRefresh} />
     </Card>
   );

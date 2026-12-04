@@ -168,6 +168,10 @@ try {
   await order(bobOrders, other).waitFor();
   for (const id of own) assert.equal(await order(bobOrders, id).count(), 0, 'Owner isolation violated');
 
+  const book = b.page.getByTestId('independent-spot-book');
+  await book.getByText('45000.01', { exact: true }).waitFor();
+  assert.equal(await book.getByText('42000.01', { exact: true }).count(), 0);
+
   // Drop the first response after the sandbox has accepted the request.
   const form = b.page.getByTestId('sandbox-limit-form');
   await form.getByLabel('Лимитная цена').fill('42000,01');
@@ -195,9 +199,10 @@ try {
   await newOrder.waitFor();
   assert.equal(await newOrder.count(), 1);
   await b.page.getByTestId('independent-spot-balances').getByText('84,00002', { exact: true }).waitFor();
+  await book.getByText('42000.01', { exact: true }).waitFor();
   await form.scrollIntoViewIfNeeded();
   await b.page.screenshot({ path: join(dirname(screenshot), 'VeltriX-Test-Limit-Order.png') });
-  console.log('PASS: real sandbox accepted one limit order after response loss; balance and history refreshed.');
+  console.log('PASS: real sandbox accepted one limit order after response loss; balance, history and book refreshed.');
   const privateSell = /BTCUSDT, Продажа, цена 51000.03, объём 0.007/;
   await form.getByRole('button', { name: 'Продажа', exact: true }).click();
   await form.getByLabel('Лимитная цена').fill('51000,03');
@@ -246,6 +251,22 @@ try {
   assert.equal(afterCancel[0].status, 'CANCELLED');
   assert.equal(afterCancel[0].cancelledQuantity, '0.007');
   console.log('PASS: explicit cancellation, idempotent retry, terminal status and BTC refund.');
+
+  const trades = b.page.getByTestId('spot-recent-trades');
+  const candles = b.page.getByTestId('spot-hour-candles');
+  await trades.getByText('По этой паре пока нет сделок.', { exact: true }).waitFor();
+  await candles.getByText('За 24 часа сделок не было.', { exact: true }).waitFor();
+  const makerToken = await register('spot-feed-maker@example.com');
+  await place(makerToken, 'spot-feed-ask', '43000.04');
+  await form.getByRole('button', { name: 'Покупка', exact: true }).click();
+  await form.getByLabel('Лимитная цена').fill('43000.04');
+  await form.getByLabel('Количество в заявке').fill('0.012');
+  await form.getByRole('button', { name: 'Отправить тестовую заявку' }).click();
+  await form.getByText(/Тестовая заявка № .* обработана/).waitFor();
+  await trades.getByText('43000.04 USDT', { exact: true }).waitFor();
+  await candles.getByText(/Закрытие 43000\.04 USDT/).waitFor();
+  console.log('PASS: confirmed crossing order refreshed public trades and hourly candles.');
+
   await signOut(b.page);
   await signIn(alice, b.context, b.page);
   await balances.getByText('0,072', { exact: true }).waitFor();
