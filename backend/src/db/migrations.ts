@@ -1212,7 +1212,13 @@ CREATE TABLE exchange_spot_deposits (
 `,
   },
   {
-    // 38 is reserved by independent Spot open-order cap PR #118.
+    version: 38,
+    name: 'independent sandbox spot open orders per account index',
+    sql: `
+CREATE INDEX exchange_spot_orders_open_account ON exchange_spot_orders(account_id) WHERE resting <> '0';
+`,
+  },
+  {
     version: 39,
     name: 'bind sanctions screening to KYC session',
     sql: `
