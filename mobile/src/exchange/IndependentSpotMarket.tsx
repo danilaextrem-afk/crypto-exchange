@@ -5,8 +5,10 @@ import { useCallback, useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { selectIndependentSpotMarket } from '../api/independentSpot';
-import type { SpotTradePage, IndependentSpotBook, IndependentSpotLevel, IndependentSpotMarket as Market } from '../api/independentSpot';
+import type { SpotTradePage, IndependentSpotBook, IndependentSpotMarket as Market } from '../api/independentSpot';
 import { api } from '../api/runtime';
+import { spotDepthView, SPOT_DEPTH_OPTIONS } from '../api/spotDepth';
+import type { SpotDepth, SpotDepthRow } from '../api/spotDepth';
 import { backend } from '../api/config';
 import { subscribeSpotMarket } from '../api/spotMarketStream';
 import type { SpotStreamState } from '../api/spotMarketStream';
@@ -28,6 +30,7 @@ export function IndependentSpotMarket({ selectedSymbol, onSelectMarket, onRefres
   const { state } = useAuth();
   const [markets, setMarkets] = useState<Load<Market[]>>({ kind: 'loading' });
   const [dataVersion, setDataVersion] = useState(0);
+  const [depth, setDepth] = useState<SpotDepth>(5);
   const [historyVersion, setHistoryVersion] = useState(0);
   const refreshHistory = useCallback(() => { setHistoryVersion(value => value + 1); onHistoryChanged(); }, [onHistoryChanged]);
   const selected = markets.kind === 'ready'
@@ -75,7 +78,7 @@ export function IndependentSpotMarket({ selectedSymbol, onSelectMarket, onRefres
           })}
         </View>
       ) : null}
-      {selected ? <OrderBook key={`book:${selected.symbol}:${dataVersion}`} market={selected} onHistoryChanged={refreshHistory} /> : null}
+      {selected ? <OrderBook key={`book:${selected.symbol}:${dataVersion}`} market={selected} onHistoryChanged={refreshHistory} depth={depth} onDepthChange={setDepth} /> : null}
       {selected ? <RecentTrades key={`trades:${selected.symbol}`} market={selected} refreshVersion={dataVersion + historyVersion} /> : null}
       {selected && state.status === 'signedIn' && api.sandboxOrderEntryEnabled ? (
         <SpotLimitForm key={JSON.stringify([state.user.id, selected.symbol])} owner={state.user.id} market={selected} onCommitted={() => { setDataVersion((value) => value + 1); onCommitted(); }} />
@@ -90,7 +93,9 @@ function pairName(market: Market): string {
   return `${market.base}/${market.quote}`;
 }
 
-function OrderBook({ market, onHistoryChanged }: { market: Market; onHistoryChanged: () => void }) {
+function OrderBook({ market, onHistoryChanged, depth, onDepthChange }: {
+  market: Market; onHistoryChanged: () => void; depth: SpotDepth; onDepthChange: (value: SpotDepth) => void;
+}) {
   const [book, setBook] = useState<Load<IndependentSpotBook>>({ kind: 'loading' });
   const [stream, setStream] = useState<SpotStreamState | null>(null);
 
@@ -124,6 +129,7 @@ function OrderBook({ market, onHistoryChanged }: { market: Market; onHistoryChan
   }, [market.symbol, onHistoryChanged]);
   const displayed = stream?.status === 'live' ? stream.book
     : (!stream || stream.status === 'connecting') && book.kind === 'ready' ? book.value : null;
+  const metrics = displayed ? spotDepthView(displayed, depth) : null;
 
   return (
     <View style={styles.card}>
@@ -134,15 +140,29 @@ function OrderBook({ market, onHistoryChanged }: { market: Market; onHistoryChan
       ) : null}
       {stream?.status === 'reconnecting' ? <Text accessibilityLiveRegion="polite" style={styles.body}>Связь потеряна. Восстанавливаем стакан…</Text> : null}
       {stream?.status === 'unavailable' ? <Text accessibilityLiveRegion="polite" style={styles.body}>Поток VeltriX недоступен. Обновите рынок.</Text> : null}
-      {displayed ? (
+      {displayed && metrics ? (
         <View style={styles.card} testID="independent-spot-book" accessibilityLiveRegion="polite">
           <Pill label={stream?.status === 'live' ? 'Поток подключён' : 'Снимок · подключение'} tone={stream?.status === 'live' ? 'accent' : 'neutral'} />
           <Text style={styles.body}>Снимок на {formatTime(new Date(displayed.serverTime))}</Text>
+          <View style={styles.picker} accessibilityRole="tablist" accessibilityLabel="Глубина стакана">
+            {SPOT_DEPTH_OPTIONS.map(value => <Pressable key={value} testID={'spot-depth-' + value}
+              accessibilityRole="tab" accessibilityState={{ selected: value === depth }} accessibilityLabel={value + ' уровней'}
+              onPress={() => onDepthChange(value)} style={[styles.pair, value === depth && styles.pairActive]}>
+              <Text style={[styles.pairText, value === depth && styles.pairTextActive]}>{value}</Text>
+            </Pressable>)}
+          </View>
           {displayed.bids.length === 0 && displayed.asks.length === 0 ? (
             <Text style={styles.body}>В стакане пока нет заявок.</Text>
           ) : <>
-            <Side label="Продажа" asset={market.base} quote={market.quote} levels={displayed.asks} />
-            <Side label="Покупка" asset={market.base} quote={market.quote} levels={displayed.bids} />
+            <Side label="Продажа" asset={market.base} quote={market.quote} levels={metrics.asks} total={metrics.askTotal}
+              available={metrics.askLevels} side="SELL" />
+            <View style={styles.spread} testID="spot-depth-spread">
+              <Text style={styles.title}>Спред: {metrics.spread ? metrics.spread.absolute + ' ' + market.quote : '—'}</Text>
+              <Text style={styles.body}>{metrics.spread ? metrics.spread.percent + '% от средней цены' : 'Недостаточно заявок с обеих сторон'}</Text>
+            </View>
+            <Side label="Покупка" asset={market.base} quote={market.quote} levels={metrics.bids} total={metrics.bidTotal}
+              available={metrics.bidLevels} side="BUY" />
+            <Text style={styles.body}>Накопленный объём от лучшей цены. Полосы сравнивают объём видимых уровней обеих сторон.</Text>
           </>}
         </View>
       ) : null}
@@ -214,27 +234,32 @@ function TradePage({ market, cursor, refreshVersion, onOlder }: {
   </>;
 }
 
-function Side({ label, asset, quote, levels }: {
-  label: string;
-  asset: string;
-  quote: string;
-  levels: readonly IndependentSpotLevel[];
+function Side({ label, asset, quote, levels, total, available, side }: {
+  label: string; asset: string; quote: string; levels: readonly SpotDepthRow[];
+  total: string; available: number; side: 'BUY' | 'SELL';
 }) {
+  const color = side === 'BUY' ? colors.positive : colors.negative;
+  const fill = side === 'BUY' ? colors.positiveMuted : colors.negativeMuted;
   return (
-    <View style={styles.side}>
+    <View style={styles.side} testID={'spot-depth-side-' + side}>
       <SectionLabel>{label}</SectionLabel>
       {levels.length === 0 ? <Text style={styles.body}>Нет заявок</Text> : (
         <>
           <View style={styles.row}>
             <Text style={styles.column}>Цена · {quote}</Text>
             <Text style={[styles.column, styles.right]}>Объём · {asset}</Text>
+            <Text style={[styles.column, styles.right]}>Накоплено · {asset}</Text>
           </View>
-          {levels.slice(0, 5).map((level, index) => (
-            <View style={styles.row} key={`${level.price}-${index}`}>
-              <Text style={[styles.column, styles.value]} selectable>{level.price}</Text>
+          {levels.map(level => (
+            <View style={[styles.row, styles.depthRow]} key={level.price} accessible
+              accessibilityLabel={`Цена ${level.price} ${quote}, объём ${level.quantity} ${asset}, накоплено ${level.cumulative} ${asset}`}>
+              <View pointerEvents="none" style={[styles.depthBar, { width: `${level.widthPercent}%`, backgroundColor: fill }]} />
+              <Text style={[styles.column, styles.value, { color }]} selectable>{level.price}</Text>
               <Text style={[styles.column, styles.value, styles.right]} selectable>{level.quantity}</Text>
+              <Text style={[styles.column, styles.body, styles.right]} selectable>{level.cumulative} {asset}</Text>
             </View>
           ))}
+          <Text style={styles.body}>Видимый объём: {total} {asset} · {levels.length} из {available} уровней</Text>
         </>
       )}
     </View>
@@ -253,6 +278,9 @@ const styles = StyleSheet.create({
   head: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: spacing.xs },
   side: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border, paddingTop: spacing.sm, gap: spacing.xs },
   row: { flexDirection: 'row', gap: spacing.sm },
+  depthRow: { position: 'relative', overflow: 'hidden', minHeight: 28, alignItems: 'center' },
+  depthBar: { position: 'absolute', right: 0, top: 0, bottom: 0 },
+  spread: { padding: spacing.sm, backgroundColor: colors.surfaceSunken, borderRadius: radius.md, gap: spacing.xs },
   column: { ...typography.caption, color: colors.textSecondary, flex: 1 },
   right: { textAlign: 'right' },
   body: { ...typography.body, color: colors.textSecondary },

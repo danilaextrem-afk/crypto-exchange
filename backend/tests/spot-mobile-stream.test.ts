@@ -102,3 +102,38 @@ test('mobile chart intervals and exclusive trade cursor work against committed l
     }
   } finally { await stack.app.stop(); }
 });
+
+test('mobile depth and spread reflect committed sandbox resting orders on the selected market', { skip: !existsSync(clientUrl) }, async () => {
+  const { VeltrixApi, createMemoryTokenStore } = await import(new URL('../../mobile/src/api/client.ts', import.meta.url).href) as typeof import('../../mobile/src/api/client.ts');
+  const { spotDepthView } = await import(new URL('../../mobile/src/api/spotDepth.ts', import.meta.url).href) as typeof import('../../mobile/src/api/spotDepth.ts');
+  const stack = await startStack('ws://127.0.0.1:1', { MARKET_DATA_MODE: 'simulated' }, undefined, { sandboxSpot: [btc, eth] });
+  try {
+    const alice = await register(stack);
+    const bob = await register(stack);
+    const api = new VeltrixApi({ baseUrl: stack.base, tokens: createMemoryTokenStore(alice.token) });
+    // More than five distinct resting bid prices and a single distinct ask, without a fill.
+    for (const [i, price] of ['99', '98', '97', '96', '95', '94'].entries()) {
+      const result = await http(stack, '/v1/exchange/spot/orders', jsonPost({
+        clientRequestId: 'depth-buy-' + i, symbol: eth.symbol, type: 'LIMIT', side: 'BUY',
+        limitPrice: price, quantity: '0.1', timeInForce: 'GTC',
+      }, alice.auth));
+      assert.equal(result.status, 202);
+    }
+    const ask = await http(stack, '/v1/exchange/spot/orders', jsonPost({
+      clientRequestId: 'depth-ask', symbol: eth.symbol, type: 'LIMIT', side: 'SELL',
+      limitPrice: '101', quantity: '0.2', timeInForce: 'GTC',
+    }, bob.auth));
+    assert.equal(ask.status, 202);
+    const book = await waitFor(async () => {
+      const snapshot = await api.independentSpotBook(eth.symbol);
+      return snapshot.bids.length === 6 && snapshot.asks.length === 1 ? snapshot : null;
+    }, 3000, 'all resting levels');
+    const small = spotDepthView(book, 5);
+    const large = spotDepthView(book, 10);
+    assert.equal(small.bidTotal, '0.5');
+    assert.equal(large.bidTotal, '0.6');
+    assert.equal(large.askTotal, '0.2');
+    assert.deepEqual(large.spread, { absolute: '2', percent: '2.0000' });
+    assert.equal(spotDepthView(await api.independentSpotBook(btc.symbol), 10).spread, null);
+  } finally { await stack.app.stop(); }
+});

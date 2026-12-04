@@ -109,6 +109,10 @@ try {
   // No refresh click: depth must arrive from the independent WebSocket stream.
   await book.getByText('45000.01', { exact: true }).waitFor();
   await book.getByText('0.123', { exact: true }).waitFor();
+  await book.getByTestId('spot-depth-20').click();
+  assert.equal(await book.getByTestId('spot-depth-20').getAttribute('aria-selected'), 'true');
+  await book.getByText('Видимый объём: 0.123 BTC · 1 из 1 уровней').waitFor();
+  await book.getByTestId('spot-depth-spread').getByText('Недостаточно заявок с обеих сторон').waitFor();
   const fits = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
   assert.ok(fits, 'Independent spot overflowed the phone viewport');
   mkdirSync(dirname(screenshot), { recursive: true });

@@ -1,3 +1,5 @@
+import { compare, parseDecimal } from '../features/converter/utils/decimal.ts';
+import type { Decimal } from '../features/converter/utils/decimal.ts';
 import { independentSpotSequence } from './independentSpotAccount.ts';
 
 export interface IndependentSpotMarket {
@@ -32,7 +34,6 @@ export interface IndependentSpotBook {
 
 const assetCode = /^[A-Z0-9]{1,16}$/;
 const decimal = /^(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/;
-const sequence = /^(?:0|[1-9][0-9]*)$/;
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -75,12 +76,16 @@ export function parseIndependentSpotMarkets(value: unknown): IndependentSpotMark
   return result;
 }
 
-function levels(value: unknown): IndependentSpotLevel[] | null {
+function levels(value: unknown, ascending: boolean): IndependentSpotLevel[] | null {
   if (!Array.isArray(value)) return null;
   const result: IndependentSpotLevel[] = [];
+  let previous: Decimal | undefined;
   for (const raw of value) {
     const row = object(raw);
-    if (!row || !amount(row.price) || !amount(row.quantity)) return null;
+    if (!row || !amount(row.price) || !amount(row.quantity) || row.price.length > 100 || row.quantity.length > 100) return null;
+    const price = parseDecimal(row.price)!;
+    if (previous && compare(price, previous) !== (ascending ? 1 : -1)) return null;
+    previous = price;
     result.push({ price: row.price, quantity: row.quantity });
   }
   return result;
@@ -89,12 +94,13 @@ function levels(value: unknown): IndependentSpotLevel[] | null {
 export function parseIndependentSpotBook(value: unknown, symbol: string): IndependentSpotBook | null {
   const row = object(value);
   if (!row || row.symbol !== symbol ||
-      typeof row.sequence !== 'string' || !sequence.test(row.sequence) ||
+      (row.sequence !== '0' && !independentSpotSequence(row.sequence)) ||
       typeof row.serverTime !== 'number' || !Number.isSafeInteger(row.serverTime) ||
       row.serverTime <= 0 || row.serverTime >= 8.64e15) return null;
-  const bids = levels(row.bids);
-  const asks = levels(row.asks);
-  if (!bids || !asks) return null;
+  const bids = levels(row.bids, false);
+  const asks = levels(row.asks, true);
+  if (!bids || !asks || (bids[0] && asks[0] &&
+      compare(parseDecimal(bids[0].price)!, parseDecimal(asks[0].price)!) >= 0)) return null;
   return { symbol, sequence: row.sequence, serverTime: row.serverTime, bids, asks };
 }
 
