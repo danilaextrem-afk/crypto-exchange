@@ -3,47 +3,50 @@ import { parseDecimal, toPlainString } from './decimal';
 
 export const MAX_INTEGER_DIGITS = 15;
 export const MAX_FRACTION_DIGITS = 18;
+const MAX_INPUT_LENGTH = 128;
 
-/**
- * Приводит ввод пользователя к безопасному виду:
- *  - оставляет только цифры и один десятичный разделитель (точка или запятая);
- *  - минус и любые другие символы отбрасываются → отрицательные суммы невозможны;
- *  - убирает лишние ведущие нули ("007" → "7"), ".5" → "0.5";
- *  - ограничивает длину целой (15) и дробной (18) частей.
- *
- * Если в тексте есть и точка, и запятая (вставка "1,234.56"), десятичным
- * считается последний разделитель, второй — разделитель тысяч.
- */
-export function sanitizeAmountInput(raw: string): string {
-  // Preserve the magnitude of an exponential amount pasted from another app.
-  if (/^[+-]?[\d.,]+[eE]/.test(raw.trim())) {
-    const amount = parseDecimal(raw);
-    if (!amount || amount.scale > MAX_FRACTION_DIGITS) return '';
+export type AmountInputError = 'format' | 'range';
+type AmountInput = { text: string; error: null } | { text: null; error: AmountInputError };
+
+const INVALID_FORMAT = { text: null, error: 'format' } as const;
+const OUT_OF_RANGE = { text: null, error: 'range' } as const;
+
+function normalizeMantissa(text: string): string | null {
+  if (/^(?:\d+|\d*[.,]\d*)$/.test(text)) return text;
+  if (/^\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:[.,]\d*)?$/.test(text)) {
+    return text.replace(/[ \u00a0\u202f]/g, '');
+  }
+  if (/^\d{1,3}(?:,\d{3})+\.\d*$|^\d{1,3}(?:,\d{3}){2,}$/.test(text)) return text.replace(/,/g, '');
+  if (/^\d{1,3}(?:\.\d{3})+,\d*$|^\d{1,3}(?:\.\d{3}){2,}$/.test(text)) return text.replace(/\./g, '');
+  return null;
+}
+
+/** Сохраняет десятичный разделитель при наборе и раскрывает экспоненту без округления. */
+export function validateAmountInput(raw: string): AmountInput {
+  if (raw === '') return { text: '', error: null };
+  if (raw.length > MAX_INPUT_LENGTH) return OUT_OF_RANGE;
+
+  const parts = /^\+?([^eE]+)([eE][+-]?\d+)?$/.exec(raw.trim());
+  if (!parts) return INVALID_FORMAT;
+  const [, originalMantissa, exponent] = parts;
+  const mantissa = normalizeMantissa(originalMantissa);
+  if (mantissa === null) return INVALID_FORMAT;
+
+  if (exponent !== undefined) {
+    // В экспоненте «1,234» может означать как 1,234, так и 1234.
+    if (/^[1-9]\d{0,2}[.,]\d{3}$/.test(originalMantissa) || !/\d/.test(mantissa)) return INVALID_FORMAT;
+    const amount = parseDecimal(mantissa + exponent);
+    if (amount === null || amount.scale > MAX_FRACTION_DIGITS) return OUT_OF_RANGE;
     const expanded = toPlainString(amount);
-    return expanded.split('.')[0].length <= MAX_INTEGER_DIGITS ? expanded : '';
+    return expanded.split('.')[0].length <= MAX_INTEGER_DIGITS ? { text: expanded, error: null } : OUT_OF_RANGE;
   }
 
-  let text = raw.replace(/[^0-9.,]/g, '');
-
-  if (text.includes('.') && text.includes(',')) {
-    const decimalChar = text.lastIndexOf('.') > text.lastIndexOf(',') ? '.' : ',';
-    const groupChar = decimalChar === '.' ? ',' : '.';
-    text = text.split(groupChar).join('');
-  }
-
-  const sepIndex = text.search(/[.,]/);
-  let intPart = sepIndex === -1 ? text : text.slice(0, sepIndex);
-  intPart = intPart.replace(/^0+(?=\d)/, '');
-  if (intPart.length > MAX_INTEGER_DIGITS) intPart = intPart.slice(0, MAX_INTEGER_DIGITS);
-
-  if (sepIndex === -1) return intPart;
-
-  const separator = text.charAt(sepIndex);
-  const fracPart = text
-    .slice(sepIndex + 1)
-    .replace(/[.,]/g, '')
-    .slice(0, MAX_FRACTION_DIGITS);
-  return `${intPart === '' ? '0' : intPart}${separator}${fracPart}`;
+  const separator = mantissa.search(/[.,]/);
+  const integer = separator === -1 ? mantissa : mantissa.slice(0, separator);
+  const fraction = separator === -1 ? '' : mantissa.slice(separator);
+  const normalizedInteger = integer.replace(/^0+(?=\d)/, '') || '0';
+  if (normalizedInteger.length > MAX_INTEGER_DIGITS || fraction.length > MAX_FRACTION_DIGITS + 1) return OUT_OF_RANGE;
+  return { text: normalizedInteger + fraction, error: null };
 }
 
 /** Пустая строка → null. Иначе — точное десятичное число (≥ 0). */

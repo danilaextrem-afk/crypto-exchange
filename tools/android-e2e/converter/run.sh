@@ -12,7 +12,7 @@ for sample in '1,2e-3' '1e-19'; do
   adb shell input keycombination 113 50
   sleep 1
   adb exec-out screencap -p > "evidence/paste-$sample.png"
-  expected=''
+  expected='42'
   if [ "$sample" = '1,2e-3' ]; then expected='0.0012'; fi
   python3 tools/android-e2e/converter/check.py "$expected"
 done
