@@ -1251,4 +1251,65 @@ CREATE TABLE exchange_spot_withdrawals (
 ) STRICT;
 `,
   },
+  {
+    version: 44,
+    name: 'offline synthetic futures settlement',
+    sql: `
+CREATE TABLE exchange_futures_rules (
+  id INTEGER PRIMARY KEY CHECK(id = 1),
+  rules TEXT NOT NULL CHECK(json_valid(rules))
+) STRICT;
+CREATE TABLE exchange_futures_commands (
+  seq INTEGER PRIMARY KEY,
+  account_id TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  payload TEXT NOT NULL CHECK(json_valid(payload)),
+  result TEXT CHECK(json_valid(result)),
+  UNIQUE(account_id, request_id)
+) STRICT;
+CREATE INDEX exchange_futures_pending ON exchange_futures_commands(seq) WHERE result IS NULL;
+CREATE TABLE exchange_futures_orders (
+  seq INTEGER PRIMARY KEY REFERENCES exchange_futures_commands(seq),
+  account_id TEXT NOT NULL,
+  side TEXT NOT NULL CHECK(side IN ('BUY', 'SELL')),
+  price TEXT NOT NULL,
+  quantity TEXT NOT NULL,
+  resting TEXT NOT NULL,
+  cancelled TEXT NOT NULL
+) STRICT;
+CREATE TABLE exchange_futures_fills (
+  id INTEGER PRIMARY KEY,
+  maker_seq INTEGER NOT NULL REFERENCES exchange_futures_orders(seq),
+  taker_seq INTEGER NOT NULL REFERENCES exchange_futures_orders(seq),
+  buyer TEXT NOT NULL,
+  seller TEXT NOT NULL,
+  quantity TEXT NOT NULL,
+  price TEXT NOT NULL,
+  margin_per_side TEXT NOT NULL,
+  fee_per_side TEXT NOT NULL,
+  UNIQUE(maker_seq, taker_seq),
+  CHECK(maker_seq < taker_seq AND buyer <> seller)
+) STRICT;
+CREATE TABLE exchange_futures_balances (
+  account_id TEXT NOT NULL,
+  bucket TEXT NOT NULL CHECK(bucket IN ('AVAILABLE', 'ORDER_LOCK', 'POSITION_LOCK', 'FEES', 'ISSUANCE')),
+  amount TEXT NOT NULL,
+  PRIMARY KEY(account_id, bucket),
+  CHECK((account_id = '@sandbox') = (bucket = 'ISSUANCE')),
+  CHECK((account_id = '@fees') = (bucket = 'FEES'))
+) STRICT;
+CREATE TABLE exchange_futures_journal (
+  reference TEXT NOT NULL,
+  line INTEGER NOT NULL CHECK(line >= 0),
+  from_account TEXT NOT NULL,
+  from_bucket TEXT NOT NULL,
+  to_account TEXT NOT NULL,
+  to_bucket TEXT NOT NULL,
+  amount TEXT NOT NULL,
+  PRIMARY KEY(reference, line),
+  FOREIGN KEY(from_account, from_bucket) REFERENCES exchange_futures_balances(account_id, bucket),
+  FOREIGN KEY(to_account, to_bucket) REFERENCES exchange_futures_balances(account_id, bucket)
+) STRICT;
+`,
+  },
 ];
