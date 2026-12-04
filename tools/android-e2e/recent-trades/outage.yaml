@@ -1,0 +1,9 @@
+appId: com.veltrix.app
+---
+- scrollUntilVisible:
+    element: "Повторить загрузку сделок"
+    direction: UP
+    centerElement: true
+    timeout: 60000
+- assertVisible: "Не удалось загрузить сделки."
+- takeScreenshot: interrupted-tape
