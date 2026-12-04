@@ -55,7 +55,12 @@ export const TEST_ENV: Readonly<Record<string, string>> = {
 };
 
 export async function startStack(feedUrl: string, env: Record<string, string> = {}, logger: Logger = silentLogger, deps: AppDeps = {}): Promise<Stack> {
-  const config = loadConfig({ ...TEST_ENV, BYBIT_WS_URL: feedUrl, ...env });
+  // The local fake feed serves REST as well. Never default E2E market reads
+  // to the public venue when the feed itself is loopback.
+  const feed = new URL(feedUrl);
+  const local = feed.hostname === '127.0.0.1' || feed.hostname === 'localhost' || feed.hostname === '[::1]';
+  const restUrl = local ? `${feed.protocol === 'wss:' ? 'https:' : 'http:'}//${feed.host}` : 'http://127.0.0.1:1';
+  const config = loadConfig({ ...TEST_ENV, BYBIT_WS_URL: feedUrl, BYBIT_REST_URL: restUrl, ...env });
   const app = createApp(config, { logger, ...deps });
   const { port } = await app.start();
   return { app, port, base: `http://127.0.0.1:${port}`, wsUrl: `ws://127.0.0.1:${port}${config.ws.path}` };
