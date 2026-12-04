@@ -625,6 +625,251 @@
       "required": ["ok", "data"],
       "additionalProperties": false
     },
+    "AccountingEvidence": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "ready"
+                },
+                "evidence": {
+                  "type": "object",
+                  "properties": {
+                    "market": {
+                      "type": "object",
+                      "properties": {
+                        "symbol": {
+                          "type": "string",
+                          "pattern": "^[A-Z0-9]{2,24}$"
+                        },
+                        "base": {
+                          "type": "string",
+                          "pattern": "^[A-Z0-9]{1,16}$"
+                        },
+                        "quote": {
+                          "type": "string",
+                          "pattern": "^[A-Z0-9]{1,16}$"
+                        }
+                      },
+                      "required": [
+                        "symbol",
+                        "base",
+                        "quote"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "verifiedCompleteHistory": {
+                      "const": true
+                    },
+                    "openingLots": {
+                      "type": "array",
+                      "maxItems": 200,
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "quantity": {
+                            "type": "string",
+                            "maxLength": 100,
+                            "pattern": "^(?=.*[1-9])(0|[1-9][0-9]*)(\\.[0-9]+)?$"
+                          },
+                          "quoteCost": {
+                            "oneOf": [
+                              {
+                                "type": "string",
+                                "maxLength": 100,
+                                "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)?$"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "quantity",
+                          "quoteCost"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "executions": {
+                      "type": "object",
+                      "properties": {
+                        "items": {
+                          "type": "array",
+                          "maxItems": 200,
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "pattern": "^[1-9][0-9]{0,18}$"
+                              },
+                              "orderId": {
+                                "type": "string",
+                                "pattern": "^[1-9][0-9]{0,18}$"
+                              },
+                              "symbol": {
+                                "type": "string",
+                                "pattern": "^[A-Z0-9]{2,24}$"
+                              },
+                              "side": {
+                                "enum": [
+                                  "BUY",
+                                  "SELL"
+                                ]
+                              },
+                              "role": {
+                                "enum": [
+                                  "maker",
+                                  "taker"
+                                ]
+                              },
+                              "price": {
+                                "$ref": "#/$defs/MarketRuleAmount"
+                              },
+                              "quantity": {
+                                "$ref": "#/$defs/MarketRuleAmount"
+                              },
+                              "fee": {
+                                "$ref": "#/$defs/CommandQuantity"
+                              },
+                              "feeAsset": {
+                                "type": "string",
+                                "pattern": "^[A-Z0-9]{1,16}$"
+                              },
+                              "executedAt": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "orderId",
+                              "symbol",
+                              "side",
+                              "role",
+                              "price",
+                              "quantity",
+                              "fee",
+                              "feeAsset",
+                              "executedAt"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "nextCursor": {
+                          "type": "null"
+                        }
+                      },
+                      "required": [
+                        "items",
+                        "nextCursor"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "closingQuantity": {
+                      "type": "string",
+                      "maxLength": 100,
+                      "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)?$"
+                    },
+                    "serverTime": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 8640000000000000
+                    },
+                    "mark": {
+                      "oneOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "symbol": {
+                              "type": "string",
+                              "pattern": "^[A-Z0-9]{2,24}$"
+                            },
+                            "price": {
+                              "type": "string",
+                              "maxLength": 100,
+                              "pattern": "^(?=.*[1-9])(0|[1-9][0-9]*)(\\.[0-9]+)?$"
+                            },
+                            "executedAt": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 8640000000000000
+                            }
+                          },
+                          "required": [
+                            "symbol",
+                            "price",
+                            "executedAt"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "market",
+                    "verifiedCompleteHistory",
+                    "openingLots",
+                    "executions",
+                    "closingQuantity",
+                    "serverTime",
+                    "mark"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "kind",
+                "evidence"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "unavailable"
+                },
+                "reason": {
+                  "enum": [
+                    "HISTORY_LIMIT",
+                    "UNKNOWN_MARKET",
+                    "UNSUPPORTED_JOURNAL",
+                    "JOURNAL_MISMATCH",
+                    "BALANCE_MISMATCH",
+                    "INVALID_DATA",
+                    "HIDDEN_BALANCES"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "reason"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "required": [
+        "ok",
+        "data"
+      ],
+      "additionalProperties": false
+    },
     "Trades": {
       "type": "object",
       "properties": {

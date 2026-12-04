@@ -268,6 +268,7 @@ export function createHttpHandler(options: HttpApiOptions): HttpHandler {
     if (!decision.allowed) throw new AppError(ErrorCodes.RATE_LIMITED, 'Too many orders, slow down', 429, { retryAfterMs: decision.retryAfterMs });
   };
   const portfolioLimiter = new RateLimiter({ capacity: 3, refillPerSec: 1 / 10, maxKeys: 50_000, now });
+  const accountingLimiter = new RateLimiter({ capacity: 3, refillPerSec: 1 / 10, maxKeys: 50_000, now });
   const authLimiter = new RateLimiter({ capacity: config.auth.rateLimit.capacity, refillPerSec: config.auth.rateLimit.perMinute / 60, maxKeys: 50_000, now });
   const cors = new Set(config.api.corsAllowedOrigins);
 
@@ -568,6 +569,23 @@ function symbolFilter(url: URL): string | null {
           if (enabled === undefined) throw badRequest('enabled is required');
           if (enabled) notInMaintenance();
           return ok(requireSandboxSpot().setPortfolioAutoCapture(auth.userId, enabled));
+        },
+      },
+      {
+        method: 'GET',
+        pattern: /^\/v1\/exchange\/spot\/accounting-evidence$/,
+        auth: true,
+        handler: ({ auth, url }) => {
+          const symbols = url.searchParams.getAll('symbol');
+          if (symbols.length !== 1 || url.searchParams.size !== 1 || !/^[A-Z0-9]{2,24}$/.test(symbols[0] ?? '')) {
+            throw badRequest('Exactly one configured symbol is required');
+          }
+          const symbol = symbols[0]!;
+          const spot = requireSpotMarket(symbol);
+          const decision = accountingLimiter.take(`user:${auth.userId}`);
+          if (!decision.allowed) throw new AppError(ErrorCodes.RATE_LIMITED, 'Too many accounting reads', 429, { retryAfterMs: decision.retryAfterMs });
+          if (accounts.getSettings(auth.userId).hideBalances) return ok({ kind: 'unavailable', reason: 'HIDDEN_BALANCES' });
+          return ok(spot.accountingEvidence(auth.userId, symbol));
         },
       },
       {

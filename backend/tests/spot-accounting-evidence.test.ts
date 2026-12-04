@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { openDatabase } from '../src/db/database.ts';
 import { SandboxSpot } from '../src/exchange/sandbox-spot.ts';
+import { parseSpotAccountingReport } from '../../mobile/src/api/spotAccountingEvidence.ts';
 import { SpotLedger } from '../src/exchange/spot-ledger.ts';
 
 const btc = { symbol: 'BTCUSDT', base: 'BTC', quote: 'USDT', tickSize: '0.01', quantityStep: '0.001', minNotional: '1' };
@@ -117,4 +118,18 @@ test('complete evidence is available at 200 executions, never at 201', t => {
   place('bob', 'SELL', btc.symbol, '0.01');
   place('alice', 'BUY', btc.symbol, '0.01');
   assert.deepEqual(spot.accountingEvidence('alice', btc.symbol), { kind: 'unavailable', reason: 'HISTORY_LIMIT' });
+});
+
+test('actual settled SQLite evidence passes the client FIFO wire decoder', t => {
+  const { spot, place } = setup(t);
+  place('bob', 'SELL');
+  place('alice', 'BUY');
+  const wire = JSON.parse(JSON.stringify(spot.accountingEvidence('alice', btc.symbol))) as unknown;
+  const report = parseSpotAccountingReport(wire, btc.symbol);
+  assert.equal(report?.kind, 'ready');
+  if (report?.kind !== 'ready') throw Error('missing report');
+  assert.equal(report.knownRemainingQuantity, '0.1996');
+  assert.equal(report.unknownRemainingQuantity, '1');
+  assert.equal(report.remainingKnownCost, '20');
+  assert.equal(report.unrealized, null);
 });

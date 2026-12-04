@@ -154,7 +154,7 @@ export class SandboxSpot {
     }));
   }
 
-  /** Internal source for FIFO; no HTTP exposure until the contract and load limits are reviewed. */
+  /** Caller-scoped, read-only FIFO evidence; HTTP callers enforce authentication and read limits. */
   accountingEvidence(userId: string, symbol: string) {
     return this.db.transaction(() => {
       this.assertPortfolioUser(userId);

@@ -1,5 +1,6 @@
 import { Decimal } from '../common/decimal.ts';
 import type { Database } from '../db/database.ts';
+import { isSpotSequence } from './spot-command-queue.ts';
 import type { SpotInstrument } from './spot-settlement.ts';
 
 const EXECUTION_LIMIT = 200;
@@ -42,6 +43,10 @@ export function readSpotAccountingEvidence(db: Database, userId: string, markets
     const assets = new Set(markets.flatMap(row => [row.base, row.quote]));
     const serverTime = now();
     if (!Number.isSafeInteger(serverTime) || serverTime < 0 || serverTime > 8.64e15) return fail('INVALID_DATA');
+    const journal = db.all<Journal>(
+      `SELECT reference, asset, from_account, from_bucket, to_account, to_bucket, amount FROM exchange_spot_journal
+       WHERE from_account = ? OR to_account = ? LIMIT ?`, userId, userId, JOURNAL_LIMIT + 1);
+    if (journal.length > JOURNAL_LIMIT) return fail('HISTORY_LIMIT');
     const history = db.all<Execution>(
       `SELECT CAST(t.id AS TEXT) AS id, CAST(o.seq AS TEXT) AS orderId, t.symbol, o.symbol AS orderSymbol, o.side,
         CASE WHEN t.maker_seq = o.seq THEN 'maker' ELSE 'taker' END AS role,
@@ -49,10 +54,7 @@ export function readSpotAccountingEvidence(db: Database, userId: string, markets
         t.executed_at AS executedAt, CAST(t.taker_seq AS TEXT) AS takerSeq
        FROM exchange_spot_orders o JOIN exchange_spot_trades t ON t.maker_seq = o.seq OR t.taker_seq = o.seq
        WHERE o.account_id = ? ORDER BY t.id DESC LIMIT ?`, userId, EXECUTION_LIMIT + 1);
-    const journal = db.all<Journal>(
-      `SELECT reference, asset, from_account, from_bucket, to_account, to_bucket, amount FROM exchange_spot_journal
-       WHERE from_account = ? OR to_account = ? LIMIT ?`, userId, userId, JOURNAL_LIMIT + 1);
-    if (history.length > EXECUTION_LIMIT || journal.length > JOURNAL_LIMIT) return fail('HISTORY_LIMIT');
+    if (history.length > EXECUTION_LIMIT) return fail('HISTORY_LIMIT');
 
     const expected = new Map<string, Decimal>();
     const actual = new Map<string, Decimal>();
@@ -64,7 +66,7 @@ export function readSpotAccountingEvidence(db: Database, userId: string, markets
       const tradedMarket = bySymbol.get(trade.symbol);
       const quantity = Decimal.tryParse(trade.quantity), price = Decimal.tryParse(trade.price), fee = Decimal.tryParse(trade.fee);
       if (!tradedMarket) return fail('UNKNOWN_MARKET');
-      if (trade.orderSymbol !== trade.symbol || !/^\d{1,19}$/.test(trade.id) || !/^\d{1,19}$/.test(trade.orderId) || !quantity?.isPositive() || !price?.isPositive() || !fee || fee.isNegative() || tradeIds.has(trade.id) ||
+      if (trade.orderSymbol !== trade.symbol || !isSpotSequence(trade.id) || !isSpotSequence(trade.orderId) || !quantity?.isPositive() || !price?.isPositive() || !fee || fee.isNegative() || tradeIds.has(trade.id) ||
           !Number.isSafeInteger(trade.executedAt) || trade.executedAt < 0 || trade.executedAt > serverTime ||
           (trade.side !== 'BUY' && trade.side !== 'SELL')) return fail('INVALID_DATA');
       tradeIds.add(trade.id);

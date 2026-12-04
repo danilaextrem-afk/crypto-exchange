@@ -1,3 +1,5 @@
+import { parseSpotAccountingReport, validAccountingSymbol } from './spotAccountingEvidence.ts';
+import type { SpotAccountingReport } from './spotAccountingEvidence.ts';
 import { parseSpotPortfolioHistory } from './spotPortfolioHistory.ts';
 import type { IndependentSpotPortfolioHistoryData } from './spotPortfolioHistory.ts';
 import { parseSpotCandles, SPOT_CANDLE_INTERVALS, SPOT_CANDLE_LIMIT } from './spotCandles.ts';
@@ -491,6 +493,16 @@ export class VeltrixApi {
     const view = parseIndependentSpotAccountView(data, limit);
     if (view === null) throw new ApiError('BAD_RESPONSE', 'Неверный формат тестового счёта VeltriX.', 200);
     return view;
+  }
+
+  async independentSpotAccountingReport(symbol: string, signal?: AbortSignal): Promise<SpotAccountingReport> {
+    if (!validAccountingSymbol(symbol)) throw new ApiError('BAD_RESPONSE', 'Неверная торговая пара VeltriX.', 0);
+    const data = await this.call<unknown>('GET', `/v1/exchange/spot/accounting-evidence${query({ symbol })}`, {
+      signal, sessionVersion: this.sessionVersion,
+    });
+    const report = parseSpotAccountingReport(data, symbol);
+    if (report === null) throw new ApiError('BAD_RESPONSE', 'Неверный формат данных себестоимости VeltriX.', 200);
+    return report;
   }
 
   async independentSpotPortfolioHistory(signal?: AbortSignal, capture = false): Promise<IndependentSpotPortfolioHistoryData> {
