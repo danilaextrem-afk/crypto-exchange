@@ -1,0 +1,40 @@
+name: Spot sandbox candles in Chromium
+on:
+  pull_request:
+    branches: [dev2/dot-frontend/spot-recent-executions]
+    paths: ['mobile/src/exchange/**', 'mobile/src/api/**', 'tools/web-site/independent-spot-e2e.mjs', '.github/workflows/spot-candles-web.yml']
+permissions:
+  contents: read
+jobs:
+  chromium:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 2a8f0d8e0537780f7bfef0bdbe9b883a3b5a2db9
+          path: sandbox
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --prefix mobile
+      - run: npm run typecheck --prefix mobile
+      - run: npx expo export -p web --output-dir ../tools/web-site/dist
+        working-directory: mobile
+      - run: npm ci --prefix sandbox/backend
+      - run: npm install --prefix tools/web-preview --no-save playwright@1.55.0
+      - run: tools/web-preview/node_modules/.bin/playwright install --with-deps chromium
+      - run: node tools/web-site/independent-spot-e2e.mjs
+        env:
+          VELTRIX_SANDBOX_BACKEND: sandbox/backend
+          VELTRIX_SPOT_SCREENSHOT: evidence/market.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: spot-hour-candles
+          path: evidence/

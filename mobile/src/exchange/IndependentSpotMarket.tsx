@@ -1,3 +1,4 @@
+import { SpotCandleChart } from './SpotCandleChart';
 import { useAuth } from '../auth/AuthProvider';
 import { SpotLimitForm } from './SpotLimitForm';
 import { useEffect, useState } from 'react';
@@ -54,6 +55,7 @@ export function IndependentSpotMarket({ initialSymbol, onRefresh, onCommitted }:
       {selected && state.status === 'signedIn' && api.sandboxOrderEntryEnabled ? (
         <SpotLimitForm key={state.user.id + selected.symbol} owner={state.user.id} market={selected} onCommitted={onCommitted} />
       ) : null}
+      {selected ? <SpotCandleChart key={`candles:${selected.symbol}`} market={selected} /> : null}
       <Button label="Обновить рынок VeltriX" variant="secondary" onPress={onRefresh} />
     </Card>
   );
