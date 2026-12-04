@@ -150,6 +150,23 @@ try {
   await panel.evaluate((node) => node.scrollIntoView({ block: 'start' }));
   await a.page.screenshot({ path: screenshot });
 
+  // FIFO accounting is an explicit private read, not the paginated executions request.
+  let accountingReads = 0;
+  a.page.on('request', request => {
+    if (new URL(request.url()).pathname === '/v1/exchange/spot/accounting-evidence') accountingReads++;
+  });
+  await panel.getByRole('button', { name: 'Показать себестоимость и P&L' }).click();
+  const accounting = panel.getByTestId('independent-spot-accounting');
+  await accounting.getByRole('button', { name: 'Рассчитать P&L' }).waitFor();
+  assert.equal(accountingReads, 0, 'Opening the panel performed an unsolicited private read');
+  await accounting.getByRole('button', { name: 'Рассчитать P&L' }).click();
+  const accountingReport = accounting.getByTestId('independent-spot-accounting-report');
+  await accountingReport.getByText('Неизвестная стоимость не равна нулю', { exact: false }).waitFor();
+  await accountingReport.getByText('1 BTC', { exact: true }).waitFor();
+  await accountingReport.getByText('Недоступно', { exact: true }).waitFor();
+  assert.equal(accountingReads, 1);
+  console.log('PASS: caller requested FIFO report; unknown signup basis not treated as zero.');
+
   async function signOut(page) {
     await page.getByRole('tab', { name: /Сервисы/ }).click();
     await page.getByRole('button', { name: 'Профиль', exact: true }).click();
@@ -164,6 +181,7 @@ try {
   assert.equal(await panel.count(), 0, 'Private panel remained visible after sign-out');
   assert.equal((await a.context.cookies(base)).some((c) => c.name === 'vx_session' && c.value !== ''), false);
   const b = await signIn(bob, a.context, a.page);
+  assert.equal(await b.page.getByTestId('independent-spot-accounting-report').count(), 0, 'Private FIFO report survived account switch');
   const bobOrders = b.page.getByTestId('independent-spot-orders');
   await order(bobOrders, other).waitFor();
   for (const id of own) assert.equal(await order(bobOrders, id).count(), 0, 'Owner isolation violated');
@@ -235,6 +253,8 @@ try {
   await cancel.click();
   await bobOrders.getByRole('button', { name: 'Подтвердить отмену' }).click();
   await bobOrders.getByText(/Результат отмены не подтверждён/).waitFor();
+  // The periodic owner snapshot may already show CANCELLED; keep the uncertain request retryable.
+  await bobOrders.getByRole('button', { name: /51000.03.*Отменена/ }).waitFor();
   await bobOrders.getByRole('button', { name: 'Проверить отмену' }).click();
   await bobOrders.getByRole('button', { name: /51000.03.*Отменена/ }).waitFor();
   assert.equal(cancelRequests.length, 2);
@@ -246,6 +266,14 @@ try {
   assert.equal(afterCancel[0].status, 'CANCELLED');
   assert.equal(afterCancel[0].cancelledQuantity, '0.007');
   console.log('PASS: explicit cancellation, idempotent retry, terminal status and BTC refund.');
+  const external = await register('external-spot-fill@example.com');
+  await post(ordersPath, { clientRequestId: 'external-fill', symbol: 'BTCUSDT', type: 'LIMIT',
+    side: 'SELL', limitPrice: '42000.01', quantity: '0.002', timeInForce: 'GTC' }, external, 202);
+  // No refresh button: the other account's trade must update Bob's private history and locked balance.
+  await bobOrders.getByRole('button', { name: /42000.01.*Исполнена/ }).waitFor();
+  await bobBalances.getByText('0,989998', { exact: true }).waitFor();
+  console.log('PASS: another account filled Bob’s resting order; private history and balance updated automatically.');
+
   await signOut(b.page);
   await signIn(alice, b.context, b.page);
   await balances.getByText('0,072', { exact: true }).waitFor();
