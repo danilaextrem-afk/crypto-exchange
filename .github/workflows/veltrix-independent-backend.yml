@@ -62,7 +62,8 @@ jobs:
             --read-only --tmpfs /tmp --mount type=volume,source=veltrix-rc-data,target=/data \
             --env SERVER_SECRET --env LIVE_TRADING_ENABLED=false veltrix:rc
           base=http://127.0.0.1:8080
-          curl -fsS --retry 20 --retry-connrefused --retry-delay 1 "$base/health" | jq -e 'type == "object"'
+          health="$(curl -fsS --retry 20 --retry-all-errors --retry-delay 1 --max-time 2 "$base/health")"
+          jq -e '.ok == true and .data.status == "ok"' <<< "$health"
           curl -fsS "$base/v1/exchange/availability" |
             jq -e '.data.capabilities | length == 6 and all(.[]; .state == "CLOSED")'
           curl -fsS "$base/manifest.webmanifest" | jq -e '.display == "standalone"'
