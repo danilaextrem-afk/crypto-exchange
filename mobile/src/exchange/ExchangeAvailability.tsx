@@ -1,4 +1,4 @@
-import { useState, useSyncExternalStore } from 'react';
+import { useCallback, useState, useSyncExternalStore } from 'react';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 
@@ -24,6 +24,8 @@ export function TradingAvailability({ market, initialSymbol, onMarket, onDemo, o
   onOpenCoin: (id: string) => void;
 }) {
   const [accountVersion, setAccountVersion] = useState(0);
+  const refreshAccount = useCallback(() => setAccountVersion(value => value + 1), []);
+  const [selectedSymbol, setSelectedSymbol] = useState(initialSymbol);
   const spot = market === 'spot';
   const { status, retry } = useExchangeAvailability();
   return (
@@ -39,8 +41,8 @@ export function TradingAvailability({ market, initialSymbol, onMarket, onDemo, o
       {status.state === 'unconfirmed' ? <StatusRetry onPress={retry} /> : null}
       {spot && status.state === 'ready' && status.availability.spot?.state === 'AVAILABLE' ? (
         <>
-          <IndependentSpotMarket initialSymbol={initialSymbol} onRefresh={retry} onCommitted={() => setAccountVersion((value) => value + 1)} />
-          <IndependentSpotAccount key={accountVersion} />
+          <IndependentSpotMarket selectedSymbol={selectedSymbol} onSelectMarket={setSelectedSymbol} onRefresh={retry} onCommitted={refreshAccount} onHistoryChanged={refreshAccount} />
+          <IndependentSpotAccount refreshVersion={accountVersion} />
         </>
       ) : null}
       <View style={styles.actions}>
