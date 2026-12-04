@@ -1,6 +1,6 @@
 name: VeltriX — publish APK as a release
 
-# Change RELEASE_VERSION on branch veltrix → takes the APK and AAB of the latest SUCCESSFUL run of
+# Change RELEASE_VERSION on branch veltrix → takes the APK and AAB of the latest successful manual run of
 # "VeltriX — tests, Android APK/AAB, emulator smoke test" on branch veltrix (tests passed,
 # launched on the emulator) and publishes them as a release of this private repository,
 # so the APK can be downloaded on a phone as one file. Nothing is rebuilt here.
@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           sparse-checkout: RELEASE_VERSION
       - name: Version
@@ -33,24 +33,28 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          RUN_ID=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow veltrix-android.yml --branch veltrix --status success --limit 1 --json databaseId --jq '.[0].databaseId')
-          if [ -z "$RUN_ID" ]; then echo "::error::no successful build on branch veltrix"; exit 1; fi
-          echo "id=$RUN_ID" >> "$GITHUB_OUTPUT"
-          echo "Using run $RUN_ID"
-      - uses: actions/download-artifact@v4
+          RUN=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow veltrix-android.yml --branch veltrix --event workflow_dispatch --status success --limit 1 --json databaseId,headSha)
+          RUN_ID=$(jq -er '.[0].databaseId' <<< "$RUN")
+          BUILD_SHA=$(jq -er '.[0].headSha | select(test("^[0-9a-f]{40}$"))' <<< "$RUN")
+          printf 'id=%s\nsha=%s\n' "$RUN_ID" "$BUILD_SHA" >> "$GITHUB_OUTPUT"
+          echo "Using run $RUN_ID at $BUILD_SHA"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           run-id: ${{ steps.run.outputs.id }}
           github-token: ${{ github.token }}
           pattern: VeltriX-*
           merge-multiple: true
       - name: Checksums
+        env:
+          BUILD_SHA: ${{ steps.run.outputs.sha }}
         run: |
-          ls -l VeltriX.apk VeltriX.aab VeltriX-web.zip VeltriX-docker-image.tar.gz
-          sha256sum VeltriX.apk VeltriX.aab VeltriX-web.zip VeltriX-docker-image.tar.gz | tee SHA256SUMS.txt
-      - uses: softprops/action-gh-release@v2
+          test "$(cat COMMIT)" = "$BUILD_SHA"
+          sha256sum VeltriX.apk VeltriX.aab mobile-npm.cdx.json android-runtime.txt COMMIT | cmp -s - SHA256SUMS.android.txt
+          sha256sum VeltriX.apk VeltriX.aab VeltriX-web.zip VeltriX-docker-image.tar.gz mobile-npm.cdx.json android-runtime.txt COMMIT | tee SHA256SUMS.txt
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ${{ steps.version.outputs.tag }}
-          target_commitish: ${{ github.sha }}
+          target_commitish: ${{ steps.run.outputs.sha }}
           name: VeltriX ${{ steps.version.outputs.tag }} (DEMO)
           prerelease: true
           body: |
@@ -60,10 +64,13 @@ jobs:
             VeltriX-web.zip is the production website; the server serves it itself (WEB_DIST_DIR).
             Docker image: ghcr.io/danilaextrem-afk/veltrix:latest (private) or VeltriX-docker-image.tar.gz (docker load < file).
             Deployment guide: docs/DEPLOY.md on branch veltrix.
-            Signed with the Expo template test key unless VELTRIX_KEYSTORE_* secrets are set: fine to install, not for Google Play.
+            Android artifacts were signed by the protected release job. COMMIT identifies the source of the signed Android build.
           files: |
             VeltriX.apk
             VeltriX.aab
             VeltriX-web.zip
             VeltriX-docker-image.tar.gz
+            mobile-npm.cdx.json
+            android-runtime.txt
+            COMMIT
             SHA256SUMS.txt

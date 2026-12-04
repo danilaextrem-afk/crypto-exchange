@@ -1,0 +1,81 @@
+name: Android release signing security
+
+on:
+  pull_request:
+    branches: [integration/veltrix-2.0-rc3, veltrix, veltrix-final-release]
+    paths:
+      - '.github/workflows/**'
+      - 'tools/android-release/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  signing-fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: |
+          if grep -Ern '^[[:space:]-]*uses: [^./][^@]*@' .github/workflows | grep -Ev '@[0-9a-f]{40}([[:space:]]|$)'; then
+            echo 'Every remote GitHub Action must use a full commit SHA' >&2
+            exit 1
+          fi
+          bash -n tools/android-release/build-unsigned.sh
+          bash -n tools/android-release/pin-gradle.sh
+          bash -n tools/android-release/check-integrity.sh
+          bash -n tools/android-release/sign.sh
+          bash -n tools/android-release/test-signing.sh
+          ANDROID_BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0" bash tools/android-release/test-signing.sh
+  unsigned-app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+      - name: Build unsigned VeltriX packages
+        env:
+          EXPO_PUBLIC_VELTRIX_API_URL: https://veltrix.invalid
+        run: bash tools/android-release/build-unsigned.sh
+      - name: Sign release-shaped packages with a disposable key
+        env:
+          KEYSTORE_PASSWORD: synthetic-ci-password
+          KEY_ALIAS: veltrix-ci
+        run: |
+          export ANDROID_BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+          digest=$(sha256sum unsigned-android/SHA256SUMS.txt)
+          bash tools/android-release/check-integrity.sh unsigned-android "${digest%% *}"
+          if "$ANDROID_BUILD_TOOLS/apksigner" verify unsigned-android/unsigned.apk >/dev/null 2>&1; then
+            echo 'Build job produced a signed APK' >&2
+            exit 1
+          fi
+          key="$RUNNER_TEMP/fixture.p12"
+          keytool -genkeypair -alias "$KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 30 -dname CN=VeltriX-CI -keystore "$key" -storepass:env KEYSTORE_PASSWORD
+          KEYSTORE_BASE64=$(base64 -w0 "$key")
+          pin=$(keytool -exportcert -alias "$KEY_ALIAS" -keystore "$key" -storepass:env KEYSTORE_PASSWORD | sha256sum)
+          rm -f -- "$key"
+          KEYSTORE_BASE64="$KEYSTORE_BASE64" SIGNER_SHA256="${pin%% *}" bash tools/android-release/sign.sh unsigned-android fixture-signed
+          unzip -Z1 fixture-signed/VeltriX.apk > "$RUNNER_TEMP/veltrix-apk-files.txt"
+          grep -q '^lib/arm64-v8a/' "$RUNNER_TEMP/veltrix-apk-files.txt"
+          grep -q '^lib/x86_64/' "$RUNNER_TEMP/veltrix-apk-files.txt"
+          (cd fixture-signed && sha256sum -c SHA256SUMS.android.txt)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: veltrix-offline-signing-test
+          path: fixture-signed/
+          if-no-files-found: error
+          retention-days: 7
