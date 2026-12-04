@@ -121,7 +121,11 @@ export function ConverterScreen({
       return <ActivityIndicator color={theme.accent} accessibilityLabel="Загрузка курса" />;
     }
     if (rate && amount === null) {
-      return <Text style={[styles.result, { color: theme.textMuted, fontSize: 28 }]}>0</Text>;
+      return (
+        <Text accessibilityLabel="Введите сумму для расчёта" style={[styles.result, { color: theme.textMuted, fontSize: 28 }]}>
+          —
+        </Text>
+      );
     }
     return (
       <Text style={[styles.result, { color: theme.textMuted, fontSize: 28 }]} accessibilityLabel="Результат недоступен">
