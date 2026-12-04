@@ -174,6 +174,14 @@ test('mobile chart intervals and exclusive trade cursor work against committed l
     assert.equal(valuation?.subtotal, '61999.5');
     const strangerValuation = spotPortfolioValuation(await strangerApi.independentSpotAccountView(5));
     assert.equal(strangerValuation?.subtotal, '62000');
+    const { spotPortfolioAllocation } = await import(new URL('../../mobile/src/api/spotPortfolioAllocation.ts', import.meta.url).href) as typeof import('../../mobile/src/api/spotPortfolioAllocation.ts');
+    const allocation = spotPortfolioAllocation(valuation!);
+    assert.equal(allocation?.subtotal, '61999.5');
+    assert.deepEqual(allocation?.segments.map(row => [row.asset, row.value]),
+      [['BTC', '50049.9'], ['USDT', '10349.6'], ['ETH', '1600']]);
+    assert.equal(allocation?.segments.reduce((sum, row) => sum + row.basisPoints, 0), 10000);
+    assert.equal(spotPortfolioAllocation(strangerValuation!)?.subtotal, '62000');
+
 
 
 
