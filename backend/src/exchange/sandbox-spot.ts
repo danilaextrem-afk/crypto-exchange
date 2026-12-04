@@ -4,6 +4,7 @@ import type { Database } from '../db/database.ts';
 import type { CandleInterval } from '../contracts/api-types.ts';
 import { isSpotSequence, SPOT_PENDING_LIMITS, SpotCommandConflict, SpotCommandQueue, SpotQueueFull } from './spot-command-queue.ts';
 import type { SpotCommand } from './spot-command-queue.ts';
+import { readSpotAccountingEvidence } from './spot-accounting-evidence.ts';
 import { SpotLedger } from './spot-ledger.ts';
 import { SpotSettlement } from './spot-settlement.ts';
 import type { SpotInstrument } from './spot-settlement.ts';
@@ -151,6 +152,14 @@ export class SandboxSpot {
       orders: this.orders(userId, null, limit, null),
       valuation: this.portfolioMarks(),
     }));
+  }
+
+  /** Internal source for FIFO; no HTTP exposure until the contract and load limits are reviewed. */
+  accountingEvidence(userId: string, symbol: string) {
+    return this.db.transaction(() => {
+      this.assertPortfolioUser(userId);
+      return readSpotAccountingEvidence(this.db, userId, this.markets(), symbol, this.now);
+    });
   }
 
   private portfolioScope(): string {

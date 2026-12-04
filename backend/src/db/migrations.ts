@@ -1253,4 +1253,12 @@ CREATE TABLE exchange_spot_portfolio_auto (
 CREATE INDEX exchange_spot_portfolio_auto_due ON exchange_spot_portfolio_auto(next_due_at, user_id);
 `,
   },
+  {
+    version: 42,
+    name: 'caller-owned sandbox accounting journal indexes',
+    sql: `
+CREATE INDEX exchange_spot_journal_from_account ON exchange_spot_journal(from_account);
+CREATE INDEX exchange_spot_journal_to_account ON exchange_spot_journal(to_account);
+`,
+  },
 ];
