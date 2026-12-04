@@ -4,13 +4,13 @@ Branch `security/independent-audit`, based on `integration/veltrix-2.0-rc2` @ `c
 
 ## Baseline (re-run, not trusted)
 Backend 1140/1140 + app logic 311/311 = **1451** (matches the stated RC2 baseline). Backend `tsc`: 0 errors.
-After this audit's changes: backend 1145/1145, app 311/311, `tsc` 0 errors. CI could not be used (see blockers).
+After this audit's changes: backend 1146/1146, app 311/311, `tsc` 0 errors. CI could not be used (see blockers).
 
 ## Findings
 | ID | Severity | CVSS 3.1 | Component | Status |
 |---|---|---|---|---|
 | SA-01 | Medium | 5.3 `AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L` | `websocket/ws-connection.ts` | **Fixed** |
-| SA-02 | Low | 3.1 | `exchange/` spot: no cap on open orders per account | Open (documented) |
+| SA-02 | Low | 3.1 | `exchange/` spot: no cap on open orders per account | **Fixed** |
 | SA-03 | Low | 3.7 | CI: third-party actions pinned by tag, signing key on disk during build | Open |
 | SA-04 | Info | – | Custody and withdrawals | Not implemented (blocker for real funds) |
 | SA-07 | Low | 3.4 | `live-trading/gates.ts` signed gates file | Open (documented) |
@@ -19,7 +19,7 @@ After this audit's changes: backend 1145/1145, app 311/311, `tsc` 0 errors. CI c
 
 **SA-01 — unbounded write buffer on PING flood (CWE-400).** The slow-consumer limit (`maxBufferedBytes`) was checked only in `send()`. A client that sent PING frames (125-byte payloads) and never read the PONGs made the server buffer every echo: 10.16 MB held by one connection against a 64 KB limit in the reproduction. Fix: the same check now runs before each PONG (`dropIfSlow`). Regression test `backend/tests/ws-ping-flood.test.ts` fails on the old code (10 160 000 bytes buffered) and passes now. Related earlier fix on this branch lineage: fragment-count cap (`ws-fragment-flood.test.ts`).
 
-**SA-02.** `SpotSettlement.place` accepts any number of resting orders per account (the DEMO engine caps at 50). Each placement may load the whole book (`matchingOrders` → `openOrders`), so one account can slow matching down. Limited to the sandbox: `createApp` refuses the spot sandbox unless the host is `127.0.0.1`, data mode is `simulated`, `NODE_ENV` is not production and LIVE is off. Not fixed here to avoid colliding with the `dev1/dot-backend/mixed-book-*` and `matching-depth` branches, which work on the same code. Suggested fix: reject a GTC order that would rest when the account already has N open orders.
+**SA-02.** `SpotSettlement.place` accepts any number of resting orders per account (the DEMO engine caps at 50). Each placement may load the whole book (`matchingOrders` → `openOrders`), so one account can slow matching down. Limited to the sandbox: `createApp` refuses the spot sandbox unless the host is `127.0.0.1`, data mode is `simulated`, `NODE_ENV` is not production and LIVE is off. **Fixed:** `place()` now refuses an order that would REST once the account holds 50 resting orders (`TOO_MANY_OPEN_ORDERS`, nothing reserved); fills, IOC/FOK, other accounts and cancels are unaffected. The `dev1/.../mixed-book-*` branches edit `spot-match.ts`, not `spot-settlement.ts`, so there is no textual overlap. Test: `backend/tests/audit-spot-open-order-cap.test.ts` (fails on the old code).
 
 **SA-03.** (Pinned since: all nine actions in 11 workflows now reference a full commit SHA with the tag in a comment; SHAs were read from the action repositories with `git ls-remote`. NOT exercised by CI, which cannot run until billing is fixed: if a run fails to resolve an action, compare with the SHA list in the diff.) Original finding: actions use mutable tags (`softprops/action-gh-release@v2`, `reactivecircus/android-emulator-runner@v2`, `gradle/actions/setup-gradle@v4`). The release keystore is written to disk before `npm`/Gradle build steps run. Suggested: pin by commit SHA; sign in a separate job that downloads the unsigned artifact.
 
@@ -49,4 +49,4 @@ LIVE trading layer: orders, Bybit adapter and WebSocket re-read earlier (no defe
 1. No custody controls (SA-04). 2. No independent professional review. 3. CI has not run: GitHub billing block, so no CI evidence for this branch. 4. Android and Passkeys unverified on real devices. 5. LIVE never exercised against a real or test venue with keys.
 
 ## Next tasks
-Backup/restore adversarial test (tampered archive); SA-02 cap once the mixed-book branches land; move release signing into a separate job; re-pin actions when bumping versions.
+Backup/restore adversarial test (tampered archive); move release signing into a separate job; re-pin actions when bumping versions.
