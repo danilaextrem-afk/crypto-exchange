@@ -9,6 +9,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import { ErrorState, LoadingState } from '../components';
 import { PriceAlertForm } from './components/PriceAlertForm';
 import type { CoinSearchProvider } from './components/PriceAlertForm';
 import { PriceAlertItem } from './components/PriceAlertItem';
@@ -152,10 +153,11 @@ export default function PriceAlertsScreen({
     </View>
   );
 
-  const empty = !pa.isLoaded ? (
-    <View style={styles.center}>
-      <ActivityIndicator color={t.colors.accent} />
-    </View>
+  const empty = !pa.isLoaded || pa.checkStatus === 'loading' ? (
+    <LoadingState message="Загружаем оповещения…" rows={1} />
+  ) : pa.checkStatus === 'error' ? (
+    <ErrorState title="Не удалось загрузить оповещения" message={pa.checkError ?? 'Проверьте соединение.'}
+      retryLabel="Повторить загрузку оповещений" onRetry={() => void pa.checkNow({ force: true })} />
   ) : (
     <View style={styles.center}>
       <Text style={styles.emptyTitle}>Оповещений пока нет</Text>

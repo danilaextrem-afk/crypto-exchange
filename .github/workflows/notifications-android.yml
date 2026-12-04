@@ -1,8 +1,8 @@
 name: Android notification read recovery
 on:
   pull_request:
-    branches: [dev2/dot-frontend/watchlist-return-all]
-    paths: ['mobile/src/notifications/**', 'tools/android-e2e/notifications/**', '.github/workflows/notifications-android.yml']
+    branches: [dev2/dot-frontend/watchlist-return-all, dev2/dot-frontend/notifications-read-retry]
+    paths: ['mobile/src/notifications/**', 'mobile/src/priceAlerts/**', 'tools/android-e2e/price-alerts/**', 'tools/android-e2e/notifications/**', '.github/workflows/notifications-android.yml']
 permissions:
   contents: read
 jobs:
@@ -71,6 +71,10 @@ jobs:
             maestro test tools/android-e2e/notifications/offline.yaml --test-output-dir evidence
             adb reverse tcp:8080 tcp:8080
             maestro test tools/android-e2e/notifications/retry.yaml --test-output-dir evidence
+            adb reverse --remove tcp:8080
+            maestro test tools/android-e2e/price-alerts/list-offline.yaml --test-output-dir evidence
+            adb reverse tcp:8080 tcp:8080
+            maestro test tools/android-e2e/price-alerts/list-retry.yaml --test-output-dir evidence
       - uses: actions/upload-artifact@v4
         if: always()
         with:
