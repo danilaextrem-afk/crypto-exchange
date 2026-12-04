@@ -1,10 +1,13 @@
-import { useEffect, useState } from 'react';
+import { useSyncExternalStore } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import type { MarketTicker24h, TradingPairView } from '../api/contracts';
-import { api } from '../api/runtime';
+import { getMarketDataFreshness, subscribeMarketDataFreshness } from '../api/marketData';
+import type { TradingPairView } from '../api/contracts';
+import { useMarketData } from '../providers/MarketsProvider';
+import { formatPercent, formatPrice, formatTime } from '../utils/format';
 import { Button } from '../components/Button';
-import { colors, numeric, radius, spacing, typography } from '../theme';
+import { useAuth } from '../auth/AuthProvider';
+import { colors, elevation, numeric, radius, spacing, typography } from '../theme';
 import { formatDecimal } from '../trading/format';
 import { BrandMark } from '../ui/Brand';
 import { Banner, LiveDot } from '../ui/kit';
@@ -18,7 +21,14 @@ import { useLayout } from '../ui/layout';
  */
 export function Landing({ pairs, initialBalance, onRegister, onLogin, notice }: { pairs: readonly TradingPairView[]; initialBalance: string; onRegister: () => void; onLogin: () => void; notice?: string | null }) {
   const { desktop, size } = useLayout();
+  const { config } = useAuth();
   const wide = size !== 'phone';
+  const facts = config === null ? [] : [
+    { value: initialBalance, label: 'стартовый демо-баланс' },
+    { value: String(config.pairs.length), label: 'торговые пары' },
+    { value: `${formatDecimal(config.spread.askPercent, 4)}%`, label: 'спред VeltriX' },
+    { value: `${formatDecimal(config.demo.feePercent, 4)}%`, label: 'комиссия демо-сделки' },
+  ];
   return (
     <ScrollView contentContainerStyle={styles.page}>
       <View style={[styles.inner, wide && styles.innerWide]}>
@@ -40,11 +50,11 @@ export function Landing({ pairs, initialBalance, onRegister, onLogin, notice }: 
           <View style={[styles.heroText, desktop && styles.heroTextWide]}>
             <Text style={[typography.mono, styles.kicker]}>КРИПТОБИРЖА · DEMO</Text>
             <Text accessibilityRole="header" style={[styles.headline, desktop && styles.headlineWide]}>
-              Торгуйте как профи.{'\n'}
-              <Text style={styles.headlineAccent}>Без риска.</Text>
+              Рынок и торговля.{'\n'}
+              <Text style={styles.headlineAccent}>В VeltriX.</Text>
             </Text>
             <Text style={[typography.body, styles.lead]}>
-              Терминал со свечами, стаканом и лимитными заявками на живых ценах Bybit. Вы начинаете с {initialBalance} — виртуальных: реальных денег, депозитов и выводов здесь нет.
+              Изучайте рынок и практикуйтесь в терминале. На демо-счёте {initialBalance} виртуальных средств. Реальных денег, депозитов и выводов здесь нет.
             </Text>
             <View style={[styles.ctas, wide && styles.ctasWide]}>
               <View style={wide ? styles.ctaFixed : undefined}>
@@ -56,22 +66,46 @@ export function Landing({ pairs, initialBalance, onRegister, onLogin, notice }: 
             </View>
             {notice ? <Banner tone="warning" title={notice} /> : null}
           </View>
-          <MarketBoard pairs={pairs} wide={desktop} />
+          <View style={[styles.preview, desktop && styles.previewWide]}>
+            <MarketBoard pairs={pairs} wide={desktop} />
+
+          </View>
         </View>
+
+        {facts.length > 0 ? (
+          <View style={[styles.facts, wide && styles.factsWide]}>
+            {facts.map((f) => (
+              <View key={f.label} style={styles.fact}>
+                <Text style={[typography.kpi, numeric, styles.text]}>{f.value}</Text>
+                <Text style={[typography.caption, styles.muted]}>{f.label}</Text>
+              </View>
+            ))}
+          </View>
+        ) : null}
 
         <View style={[styles.features, wide && styles.featuresWide]}>
           {FEATURES.map((f) => (
-            <View key={f.n} style={[styles.feature, wide && styles.featureWide]}>
-              <Text style={[typography.mono, styles.featureNo]}>{f.n}</Text>
+            <View key={f.title} style={[styles.feature, wide && styles.featureWide]}>
               <Text style={[typography.heading, styles.text]}>{f.title}</Text>
               <Text style={[typography.caption, styles.muted]}>{f.text}</Text>
             </View>
           ))}
         </View>
 
+        <View style={[styles.duo, wide && styles.duoWide]}>
+          {AI.map((a) => (
+            <View key={a.title} style={[styles.aiCard, wide && styles.aiCardWide]}>
+              <View style={[styles.aiDot, { backgroundColor: a.color }]} />
+              <Text style={[typography.micro, { color: a.color }]}>{a.kicker}</Text>
+              <Text style={[typography.title, styles.text]}>{a.title}</Text>
+              <Text style={[typography.body, styles.mutedStrong]}>{a.text}</Text>
+            </View>
+          ))}
+        </View>
+
         <View style={styles.footer}>
           <Text style={[typography.caption, styles.muted]}>
-            VeltriX — демонстрационная платформа. Котировки — публичные данные Bybit без спреда VeltriX; сделки — виртуальные, по ценам VeltriX со спредом. Не является инвестиционной рекомендацией.
+            Цены в обзоре рынка предоставляет CoinGecko. Реальные торговые и финансовые операции VeltriX пока недоступны.
           </Text>
           <Text style={[typography.caption, styles.muted]}>Сайт и приложение для Android работают с одним аккаунтом.</Text>
         </View>
@@ -81,64 +115,65 @@ export function Landing({ pairs, initialBalance, onRegister, onLogin, notice }: 
 }
 
 const FEATURES = [
-  { n: '01', title: 'Терминал', text: 'Свечи от минуты до недели, объём, масштаб и история; стакан с накопленной глубиной и лента сделок.' },
-  { n: '02', title: 'Лимитные заявки', text: 'Средства резервируются, заявка ждёт цену, видна линией на графике; частичное исполнение и отмена.' },
-  { n: '03', title: 'Портфель', text: 'Стоимость, доли, прибыль и убыток, комиссии и история — из записей счёта, не из догадок.' },
-  { n: '04', title: 'Сигналы', text: 'Избранное, оповещения о цене, конвертер и сравнение монет. Один аккаунт на сайте и в приложении.' },
+  { title: 'Терминал', text: 'Свечи от минуты до недели, объём, масштаб и история; стакан с накопленной глубиной и лента сделок.' },
+  { title: 'Лимитные заявки', text: 'Средства резервируются, заявка ждёт цену, видна линией на графике; частичное исполнение и отмена.' },
+  { title: 'Портфель', text: 'Стоимость, доли, прибыль и убыток, комиссии и история — из записей счёта, не из догадок.' },
+  { title: 'Сигналы', text: 'Избранное, оповещения о цене, конвертер и сравнение монет. Один аккаунт на сайте и в приложении.' },
 ] as const;
 
-/** Live 24h board of the traded pairs. Public data; each row says where it comes from. */
+const AI = [
+  { kicker: 'Интеллект рынка', title: 'AI Assistant', text: 'Объясняет график, стакан, спред и ваш демо-портфель по живым цифрам VeltriX. Не торгует за вас и не даёт инвестиционных советов.', color: colors.accent },
+  { kicker: 'Помощь 24/7', title: 'AI Support', text: 'Вход, аккаунт, заявки и ошибки — по справке VeltriX, с историей диалогов. Сложный вопрос передаёт оператору обращением со статусом.', color: colors.positive },
+] as const;
+
 function MarketBoard({ pairs, wide }: { pairs: readonly TradingPairView[]; wide: boolean }) {
-  const [rows, setRows] = useState<Record<string, MarketTicker24h | 'error'>>({});
-  useEffect(() => {
-    let alive = true;
-    const load = () =>
-      pairs.slice(0, 5).forEach((pair) => {
-        api.ticker(pair.symbol).then(
-          (t) => alive && setRows((prev) => ({ ...prev, [pair.symbol]: t })),
-          () => alive && setRows((prev) => ({ ...prev, [pair.symbol]: prev[pair.symbol] ?? 'error' })),
-        );
-      });
-    load();
-    const timer = setInterval(load, 15_000);
-    return () => {
-      alive = false;
-      clearInterval(timer);
-    };
-  }, [pairs]);
-  const any = Object.values(rows).find((r): r is MarketTicker24h => r !== 'error');
+  const market = useMarketData();
+  const coins = new Map(market.coins.map((coin) => [coin.id, coin]));
+  const quotes = pairs.slice(0, 5).map((pair) => pair.coinId === null ? undefined : coins.get(pair.coinId));
+  const freshness = useSyncExternalStore(subscribeMarketDataFreshness, getMarketDataFreshness);
+  const stale = freshness.stale || market.error !== null;
+  const updatedAt = freshness.dataTime === null ? market.updatedAt : new Date(freshness.dataTime);
   return (
-    <View style={[styles.board, wide && styles.boardWide]} accessibilityLabel="Рынок за 24 часа">
+    <View style={[styles.board, wide && styles.boardWide]} accessibilityLabel="Обзор криптовалют за 24 часа">
       <View style={styles.boardHead}>
-        <LiveDot state={any === undefined ? 'offline' : any.stale ? 'stale' : 'live'} />
+        <LiveDot state={market.updatedAt === null ? 'offline' : stale ? 'stale' : 'live'} />
         <Text style={[typography.label, styles.muted]}>РЫНОК · 24 Ч</Text>
       </View>
-      {pairs.slice(0, 5).map((pair) => {
-        const t = rows[pair.symbol];
-        const ok = t !== undefined && t !== 'error';
-        const change = ok ? Number(t.changePercent24h) : 0;
+      {pairs.slice(0, 5).map((pair, index) => {
+        const price = quotes[index]?.priceUsd ?? null;
+        const change = quotes[index]?.change24hPercent ?? null;
         return (
           <View key={pair.symbol} style={styles.boardRow}>
-            <Text style={[typography.bodyStrong, styles.text, styles.boardPair]}>
-              {pair.baseAsset}
-              <Text style={styles.muted}>/{pair.quoteAsset}</Text>
-            </Text>
-            <Text style={[typography.bodyStrong, numeric, styles.text, styles.boardPrice]}>{ok ? formatDecimal(t.lastPrice, 2, 2) : t === 'error' ? 'нет данных' : '…'}</Text>
-            <Text style={[typography.caption, numeric, styles.boardChange, { color: !ok ? colors.textTertiary : change >= 0 ? colors.positive : colors.negative }]}>
-              {ok ? `${change >= 0 ? '▲ +' : '▼ '}${formatDecimal(t.changePercent24h, 2, 2)}%` : ''}
+            <Text style={[typography.bodyStrong, styles.text, styles.boardPair]}>{pair.baseAsset}</Text>
+            <Text style={[typography.bodyStrong, numeric, styles.text, styles.boardPrice]}>{formatPrice(price)}</Text>
+            <Text style={[typography.caption, numeric, styles.boardChange, { color: change === null ? colors.textTertiary : change >= 0 ? colors.positive : colors.negative }]}>
+              {formatPercent(change)}
             </Text>
           </View>
         );
       })}
       <Text style={[typography.caption, styles.muted]}>
-        {any === undefined ? 'Данные Bybit загружаются' : `${any.source === 'simulated' ? 'Имитация Bybit (разработка)' : 'Bybit'} · без спреда VeltriX${any.stale ? ' · копия' : ''}`}
+        {market.updatedAt === null
+          ? market.status === 'loading' ? 'Загружаем рынок CoinGecko…' : 'Обзор CoinGecko временно недоступен'
+          : `CoinGecko · ${stale ? 'сохранённые данные' : 'обновлено'} в ${formatTime(updatedAt ?? market.updatedAt)}`}
       </Text>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  page: { flexGrow: 1, backgroundColor: colors.background },
+  page: { flexGrow: 1, backgroundColor: colors.background, overflow: 'hidden' },
+  preview: { gap: spacing.md },
+  previewWide: { flex: 1, minWidth: 0 },
+  facts: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.md, paddingVertical: spacing.lg, borderTopWidth: StyleSheet.hairlineWidth, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.hairlineStrong },
+  factsWide: { justifyContent: 'space-between' },
+  fact: { minWidth: 140, gap: 2 },
+  duo: { gap: spacing.md },
+  duoWide: { flexDirection: 'row' },
+  aiCard: { gap: spacing.sm, padding: spacing.xl, borderRadius: radius.xl, borderWidth: 1, borderColor: colors.hairlineStrong, backgroundColor: colors.surface, boxShadow: elevation.panel },
+  aiCardWide: { flex: 1 },
+  aiDot: { width: 12, height: 12, borderRadius: 6, marginBottom: spacing.sm },
+  mutedStrong: { color: colors.textSecondary },
   inner: { width: '100%', maxWidth: 1200, alignSelf: 'center', padding: spacing.lg, gap: spacing.xxl },
   innerWide: { paddingHorizontal: spacing.xxl },
   nav: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
@@ -159,8 +194,8 @@ const styles = StyleSheet.create({
   ctas: { gap: spacing.sm },
   ctasWide: { flexDirection: 'row', gap: spacing.md },
   ctaFixed: { width: 240 },
-  boardWide: { flex: 1 },
-  board: { gap: spacing.sm, padding: spacing.lg, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface },
+  boardWide: {},
+  board: { gap: spacing.sm, padding: spacing.lg, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.hairlineStrong, backgroundColor: colors.surface, boxShadow: elevation.panel },
   boardHead: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginBottom: spacing.xs },
   boardRow: { flexDirection: 'row', alignItems: 'center', minHeight: 40, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
   boardPair: { flex: 1 },
@@ -168,9 +203,8 @@ const styles = StyleSheet.create({
   boardChange: { width: 96, textAlign: 'right' },
   features: { gap: spacing.md },
   featuresWide: { flexDirection: 'row', flexWrap: 'wrap' },
-  feature: { gap: spacing.sm, padding: spacing.lg, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surfaceSunken },
+  feature: { gap: spacing.sm, padding: spacing.lg, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.hairlineStrong, backgroundColor: colors.surfaceSunken },
   featureWide: { flexBasis: 240, flexGrow: 1 },
-  featureNo: { color: colors.accent },
   footer: { gap: spacing.xs, paddingTop: spacing.lg, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
   text: { color: colors.textPrimary },
   muted: { color: colors.textTertiary },

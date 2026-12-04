@@ -1,4 +1,4 @@
-# VeltriX 1.0
+# VeltriX
 
 Мобильное крипто-приложение с живыми рыночными данными и **демо-торговлей на виртуальные средства**. В состав входят приложение на React Native + Expo + TypeScript и собственный сервер на Node.js + TypeScript.
 
@@ -59,7 +59,7 @@ AI_MODEL=claude-haiku-5-5      # модель провайдера
 ## Проверки
 
 ```bash
-cd backend && npm run verify          # типы, 314 тестов сервера, 73 теста логики приложения, сборка
+cd backend && npm run verify          # типы, тесты сервера и логики приложения, сборка
 cd mobile && npx tsc --noEmit && npx expo lint && npx expo export   # типы и ESLint с настоящим React Native, production-бандлы
 cd backend && npm run test:ai-live    # настоящий AI-провайдер из .env (без ключа — только проверка доступа)
 node tools/web-preview/build.mjs && node tools/web-preview/e2e.mjs   # сквозной сценарий в браузере (нужен Playwright)
@@ -68,21 +68,27 @@ ESLINT_PATH=/путь/к/node_modules/eslint node tools/lint/run.mjs      # ESLi
 
 Результаты последнего запуска — в [docs/TEST-RESULTS.md](docs/TEST-RESULTS.md).
 
-## Статус
+## Статус финального выпуска
 
-Что проверено и что нет — в [docs/STATUS-1.0.md](docs/STATUS-1.0.md). Коротко:
+Ветка `veltrix-final-release`. Что проверено, что только реализовано и что заблокировано — в [docs/final/FINAL-STATUS.md](docs/final/FINAL-STATUS.md). Коротко:
 
-- Сервер, демо-торговля, авторизация, хранение данных, расчёты и обработка ошибок проверены тестами.
-- **Живые котировки проверены:** стаканы Bybit (WebSocket) и CoinGecko поступают, приложение показывает настоящие цены.
-- **Приложение Expo:** TypeScript и ESLint с настоящими пакетами — без ошибок, production-бандлы Hermes для Android и iOS собираются. **Нативные APK и IPA не собирались**, на устройстве приложение не проверялось.
-- Экраны проверены сквозным сценарием в браузере (23 шага, AI — локальная имитация).
-- AI Assistant и AI Support полностью подключены в приложении: диалоги, повтор без дублей, ответы из справки, передача человеку. Работают через настоящего провайдера (Claude или OpenAI-совместимый API), но **ответ настоящей модели не проверен — нужен ключ**. Без настройки AI выключен, приложение пишет «не подключён».
-- Безопасность AI прошла независимый аудит, найденное исправлено ([docs/PHASE-2-REPORT.md](docs/PHASE-2-REPORT.md)). Полной защищённости это не доказывает.
+- Сервер, DEMO-торговля, учёт с двойной записью и сверкой, 2FA, админка — проверены тестами (результаты — [docs/final/TEST-REPORT.md](docs/final/TEST-REPORT.md)).
+- Android APK и AAB собираются в GitHub Actions, приложение проходит сценарий по всем экранам на эмуляторе.
+- iOS/iPadOS: настройки и Privacy Manifest готовы, **IPA не собран** (нужны macOS и платный аккаунт Apple Developer).
+- Не реализованы: сообщество, симулятор фьючерсов, раздел обучения, инструменты рисования.
+- Юридические документы — проекты, **не утверждённые юристом**. Внешнего пентеста не было.
 
 ## Документация
 
 | Документ | О чём |
 |---|---|
+| [docs/final/FINAL-STATUS.md](docs/final/FINAL-STATUS.md) | **итог финального выпуска**: статус каждого пункта |
+| [docs/final/RELEASE-NOTES.md](docs/final/RELEASE-NOTES.md), [CHANGELOG.md](CHANGELOG.md) | что нового |
+| [docs/final/ARCHITECTURE.md](docs/final/ARCHITECTURE.md), [docs/final/DATABASE.md](docs/final/DATABASE.md) | устройство системы и базы |
+| [docs/final/TEST-REPORT.md](docs/final/TEST-REPORT.md), [docs/final/PERFORMANCE-REPORT.md](docs/final/PERFORMANCE-REPORT.md) | проверки и нагрузка |
+| [docs/final/DEPLOYMENT.md](docs/final/DEPLOYMENT.md), [docs/final/MOBILE-BUILD.md](docs/final/MOBILE-BUILD.md) | развёртывание и сборка приложений |
+| [docs/security/](docs/security/) | архитектура безопасности, модель угроз, аудит, уязвимости, инциденты, бэкапы, ключи, план Bug Bounty |
+| [docs/legal/](docs/legal/) | юридическое исследование по 9 странам, матрица допустимого, проекты документов (не утверждены юристом) |
 | [docs/STATUS-1.0.md](docs/STATUS-1.0.md) | критерии приёмки и статус каждого экрана |
 | [docs/FEATURES.md](docs/FEATURES.md) | список функций |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | устройство системы, потоки данных, база, безопасность |

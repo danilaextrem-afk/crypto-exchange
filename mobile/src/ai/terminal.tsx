@@ -1,15 +1,17 @@
 import { ReactNode, useEffect, useRef, useState } from 'react';
 import { Animated, Keyboard, Platform, StyleSheet, Text, View } from 'react-native';
 
-import { colors, sizes, spacing } from '../theme';
+import { ScreenHeader } from '../components';
+import { colors, radius, sizes, spacing, typography } from '../theme';
+import { IconButton, FeatureCard } from '../ui/kit';
+import { useLayout } from '../ui/layout';
 import { useReduceMotion } from '../ui/motion';
 
 /**
- * Terminal-style building blocks of the AI sections (direction: institutional trading terminal +
- * neon lime): monospaced status lines and labels, thin accent rules, a quiet "working" indicator.
- * System monospace fonts only — nothing to bundle.
+ * Building blocks of the AI sections in the app's single visual system (design v3 «Lime Sheet»):
+ * a soft-lime context plate with black type, graphite panels, black status pills, round buttons,
+ * lime-sheet primary buttons. Proportional UI type only; nothing here is monospaced.
  */
-export const MONO = Platform.select({ ios: 'Menlo', android: 'monospace', default: 'monospace' });
 
 export type StripTone = 'live' | 'warn' | 'off' | 'idle';
 
@@ -20,26 +22,54 @@ const toneColor: Record<StripTone, string> = {
   idle: colors.textTertiary,
 };
 
-/** One-line status bar under the header: ● AI ONLINE · MODEL · 3/30 TODAY. */
-export function TerminalStrip({ tone, cells, accessibilityLabel }: { tone: StripTone; cells: readonly string[]; accessibilityLabel?: string }) {
+/** Small black capsule with a status dot on a lime plate («AI online», «1/30 сегодня»). */
+export function StatusPill({ label, tone = 'idle', dot = false, onGraphite = false }: { label: string; tone?: StripTone; dot?: boolean; onGraphite?: boolean }) {
   return (
-    <View style={styles.strip} accessibilityRole="summary" accessibilityLabel={accessibilityLabel ?? cells.join(', ')}>
-      <View style={[styles.dot, { backgroundColor: toneColor[tone] }]} />
-      <Text numberOfLines={1} style={styles.stripText}>
-        {cells.map((cell, i) => (
-          <Text key={`${i}-${cell}`} style={i === 0 ? { color: toneColor[tone] } : undefined}>
-            {i > 0 ? '  ·  ' : ''}
-            {cell}
-          </Text>
-        ))}
+    <View style={[styles.statusPill, onGraphite && styles.statusPillGraphite]}>
+      {dot ? <View style={[styles.dot, { backgroundColor: toneColor[tone] }]} /> : null}
+      <Text numberOfLines={1} style={[typography.caption, styles.statusText, { color: tone === 'idle' ? (onGraphite ? colors.textSecondary : colors.sheet) : toneColor[tone] }]}>
+        {label}
       </Text>
     </View>
   );
 }
 
-/** Small monospaced caps label. */
+/**
+ * The context plate under the header: what state the AI is in, today's usage and the model
+ * (the honest «Локальная имитация» label), plus whatever the screen adds (what the assistant sees).
+ */
+export function TerminalStrip({ tone, cells, accessibilityLabel, children }: { tone: StripTone; cells: readonly string[]; accessibilityLabel?: string; children?: ReactNode }) {
+  const { desktop } = useLayout();
+  return (
+    <FeatureCard style={desktop ? styles.plateDesk : styles.plate}>
+      <View style={styles.pills} accessibilityRole="summary" accessibilityLabel={accessibilityLabel ?? cells.join(', ')}>
+        {cells.map((cell, i) => (
+          <StatusPill key={`${i}-${cell}`} label={cell} tone={i === 0 ? tone : 'idle'} dot={i === 0} onGraphite />
+        ))}
+      </View>
+      {children}
+    </FeatureCard>
+  );
+}
+
+/** Small caps label (sans, tracked). */
 export function Mono({ children, color = colors.textTertiary, style }: { children: ReactNode; color?: string; style?: object }) {
-  return <Text style={[styles.mono, { color }, style]}>{children}</Text>;
+  return <Text style={[typography.label, { color }, style]}>{children}</Text>;
+}
+
+/** Phone header: round back button, large bold title, round actions. On a computer the shell header stays. */
+export function AiHeader({ title, subtitle, onBack, right }: { title: string; subtitle?: string; onBack: () => void; right?: ReactNode }) {
+  const { desktop } = useLayout();
+  if (desktop) return <ScreenHeader title={title} {...(subtitle !== undefined ? { subtitle } : {})} onBack={onBack} />;
+  return (
+    <View style={styles.header}>
+      <IconButton icon="arrow-back" label="Назад" onPress={onBack} />
+      <Text accessibilityRole="header" numberOfLines={1} style={[typography.title, styles.headerTitle]}>
+        {title}
+      </Text>
+      {right !== undefined ? <View style={styles.headerRight}>{right}</View> : null}
+    </View>
+  );
 }
 
 /** Three dots that breathe while the AI prepares an answer. */
@@ -97,20 +127,16 @@ export function clock(at: number): string {
 }
 
 const styles = StyleSheet.create({
-  strip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
-    paddingHorizontal: sizes.screenPadding,
-    paddingVertical: spacing.sm,
-    backgroundColor: colors.backgroundDeep,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-  },
+  statusPill: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: colors.onSheet, borderRadius: radius.pill, paddingHorizontal: spacing.md - 2, paddingVertical: 4, flexShrink: 1 },
+  statusPillGraphite: { backgroundColor: colors.surfaceHigh },
+  statusText: { fontWeight: '700', fontSize: 12, lineHeight: 16, flexShrink: 1 },
+  pills: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs },
+  plate: { marginHorizontal: sizes.screenPadding, marginBottom: spacing.sm, padding: spacing.md, gap: spacing.sm, borderRadius: 24 },
+  plateDesk: { marginHorizontal: spacing.md, marginTop: spacing.sm, padding: spacing.md, gap: spacing.sm },
+  header: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingHorizontal: sizes.screenPadding, paddingTop: spacing.sm, paddingBottom: spacing.md },
+  headerTitle: { flex: 1, color: colors.textPrimary },
+  headerRight: { flexDirection: 'row', gap: spacing.sm },
   dot: { width: 7, height: 7, borderRadius: 4 },
-  stripText: { flex: 1, fontFamily: MONO, fontSize: 11, lineHeight: 14, letterSpacing: 0.6, color: colors.textSecondary, textTransform: 'uppercase' },
-  mono: { fontFamily: MONO, fontSize: 11, lineHeight: 14, letterSpacing: 0.8, textTransform: 'uppercase' },
   dots: { flexDirection: 'row', gap: 5, alignItems: 'center', height: 14 },
   typingDot: { width: 6, height: 6, borderRadius: 3 },
 });

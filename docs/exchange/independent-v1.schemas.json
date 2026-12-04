@@ -1,0 +1,662 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "Capability": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "const": "CLOSED"
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "state",
+            "reason"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "const": "AVAILABLE"
+            },
+            "reason": {
+              "type": "null"
+            }
+          },
+          "required": [
+            "state",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Availability": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "capabilities": {
+              "type": "object",
+              "properties": {
+                "spot": {
+                  "$ref": "#/$defs/Capability"
+                },
+                "futures": {
+                  "$ref": "#/$defs/Capability"
+                },
+                "funding": {
+                  "$ref": "#/$defs/Capability"
+                },
+                "deposits": {
+                  "$ref": "#/$defs/Capability"
+                },
+                "withdrawals": {
+                  "$ref": "#/$defs/Capability"
+                },
+                "transfers": {
+                  "$ref": "#/$defs/Capability"
+                }
+              },
+              "required": [
+                "spot",
+                "futures",
+                "funding",
+                "deposits",
+                "withdrawals",
+                "transfers"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "version",
+            "capabilities"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "ok",
+        "data"
+      ],
+      "additionalProperties": false,
+      "examples": [
+        {
+          "ok": true,
+          "data": {
+            "version": 1,
+            "capabilities": {
+              "spot": {
+                "state": "CLOSED",
+                "reason": "ENGINE_NOT_ENABLED"
+              },
+              "futures": {
+                "state": "CLOSED",
+                "reason": "ENGINE_NOT_ENABLED"
+              },
+              "funding": {
+                "state": "CLOSED",
+                "reason": "ENGINE_NOT_ENABLED"
+              },
+              "deposits": {
+                "state": "CLOSED",
+                "reason": "ENGINE_NOT_ENABLED"
+              },
+              "withdrawals": {
+                "state": "CLOSED",
+                "reason": "ENGINE_NOT_ENABLED"
+              },
+              "transfers": {
+                "state": "CLOSED",
+                "reason": "ENGINE_NOT_ENABLED"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "SpotCommandReceipt": {
+      "type": "object",
+      "properties": {
+        "ok": { "const": true },
+        "data": {
+          "type": "object",
+          "properties": {
+            "sequence": { "type": "string", "pattern": "^[1-9][0-9]{0,18}$" },
+            "state": { "enum": ["PENDING", "PROCESSED"] },
+            "replayed": { "type": "boolean" },
+            "result": {}
+          },
+          "required": ["sequence", "state", "result"],
+          "additionalProperties": false,
+          "if": { "properties": { "state": { "const": "PENDING" } } },
+          "then": { "properties": { "result": { "type": "null" } } },
+          "else": {
+            "properties": {
+              "result": {
+                "type": "object",
+                "properties": {
+                  "reason": { "type": "string", "minLength": 1 },
+                  "orderId": { "type": "string", "pattern": "^[1-9][0-9]{0,18}$" },
+                  "filled": { "$ref": "#/$defs/CommandQuantity" },
+                  "resting": { "$ref": "#/$defs/CommandQuantity" },
+                  "cancelled": { "$ref": "#/$defs/CommandQuantity" }
+                },
+                "required": ["reason"],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      },
+      "required": ["ok", "data"],
+      "additionalProperties": false
+    },
+    "CommandQuantity": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)?$"
+    },
+    "Candles": {
+      "type": "object",
+      "properties": {
+        "ok": { "const": true },
+        "data": {
+          "type": "object",
+          "properties": {
+            "symbol": { "type": "string", "pattern": "^[A-Z0-9]{2,24}$" },
+            "interval": { "enum": ["1m", "5m", "15m", "1h", "4h", "1d", "1w"] },
+            "from": { "type": "integer", "minimum": 0 },
+            "until": { "type": "integer", "minimum": 0 },
+            "candles": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "openTime": { "type": "integer" },
+                  "open": { "$ref": "#/$defs/MarketRuleAmount" },
+                  "high": { "$ref": "#/$defs/MarketRuleAmount" },
+                  "low": { "$ref": "#/$defs/MarketRuleAmount" },
+                  "close": { "$ref": "#/$defs/MarketRuleAmount" },
+                  "volume": { "$ref": "#/$defs/MarketRuleAmount" }
+                },
+                "required": ["openTime", "open", "high", "low", "close", "volume"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": ["symbol", "interval", "from", "until", "candles"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["ok", "data"],
+      "additionalProperties": false
+    },
+    "Markets": {
+      "type": "object",
+      "properties": {
+        "ok": { "const": true },
+        "data": {
+          "type": "object",
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "symbol": { "type": "string", "pattern": "^[A-Z0-9]{2,24}$" },
+                  "base": { "type": "string", "pattern": "^[A-Z0-9]{1,16}$" },
+                  "quote": { "type": "string", "pattern": "^[A-Z0-9]{1,16}$" },
+                  "tickSize": { "$ref": "#/$defs/MarketRuleAmount" },
+                  "qtyStep": { "$ref": "#/$defs/MarketRuleAmount" },
+                  "minQty": { "$ref": "#/$defs/MarketRuleAmount" },
+                  "minNotional": { "$ref": "#/$defs/MarketRuleAmount" },
+                  "state": { "const": "AVAILABLE" }
+                },
+                "required": ["symbol", "base", "quote", "tickSize", "qtyStep", "minQty", "minNotional", "state"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": ["items"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["ok", "data"],
+      "additionalProperties": false
+    },
+    "MarketRuleAmount": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+      "not": { "const": "0" }
+    },
+    "BookLevel": {
+      "type": "object",
+      "properties": {
+        "price": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)?$"
+        },
+        "quantity": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)?$"
+        }
+      },
+      "required": [
+        "price",
+        "quantity"
+      ],
+      "additionalProperties": false
+    },
+    "OrderBook": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "symbol": {
+              "type": "string",
+              "pattern": "^[A-Z0-9]{2,24}$"
+            },
+            "sequence": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "bids": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/BookLevel"
+              }
+            },
+            "asks": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/BookLevel"
+              }
+            },
+            "serverTime": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "symbol",
+            "sequence",
+            "bids",
+            "asks",
+            "serverTime"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "ok",
+        "data"
+      ],
+      "additionalProperties": false,
+      "examples": [
+        {
+          "ok": true,
+          "data": {
+            "symbol": "BTCUSDT",
+            "sequence": "0",
+            "bids": [],
+            "asks": [],
+            "serverTime": 1795930000000
+          }
+        }
+      ]
+    },
+    "Balance": {
+      "type": "object",
+      "properties": {
+        "account": {
+          "type": "string",
+          "enum": [
+            "funding",
+            "spot",
+            "futures"
+          ]
+        },
+        "asset": {
+          "type": "string",
+          "pattern": "^[A-Z0-9]{2,24}$"
+        },
+        "available": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)?$"
+        },
+        "locked": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)?$"
+        }
+      },
+      "required": [
+        "account",
+        "asset",
+        "available",
+        "locked"
+      ],
+      "additionalProperties": false
+    },
+    "Balances": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "balances": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Balance"
+              }
+            },
+            "serverTime": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "balances",
+            "serverTime"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "ok",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    "Order": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "symbol": {
+          "type": "string",
+          "pattern": "^[A-Z0-9]{2,24}$"
+        },
+        "side": {
+          "type": "string",
+          "enum": [
+            "BUY",
+            "SELL"
+          ]
+        },
+        "type": {
+          "const": "LIMIT"
+        },
+        "limitPrice": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)?$"
+        },
+        "quantity": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)?$"
+        },
+        "filledQuantity": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)?$"
+        },
+        "remainingQuantity": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)?$"
+        },
+        "cancelledQuantity": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)?$"
+        },
+        "timeInForce": {
+          "type": "string",
+          "enum": [
+            "GTC",
+            "IOC",
+            "FOK",
+            "POST_ONLY"
+          ]
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "OPEN",
+            "PARTIALLY_FILLED",
+            "FILLED",
+            "CANCELLED",
+            "REJECTED"
+          ]
+        },
+        "createdAt": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "updatedAt": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "id",
+        "symbol",
+        "side",
+        "type",
+        "limitPrice",
+        "quantity",
+        "filledQuantity",
+        "remainingQuantity",
+        "cancelledQuantity",
+        "timeInForce",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ],
+      "additionalProperties": false
+    },
+    "Trade": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "symbol": {
+          "type": "string",
+          "pattern": "^[A-Z0-9]{2,24}$"
+        },
+        "sequence": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "price": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)?$"
+        },
+        "quantity": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)?$"
+        },
+        "takerSide": {
+          "type": "string",
+          "enum": [
+            "BUY",
+            "SELL"
+          ]
+        },
+        "executedAt": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "id",
+        "symbol",
+        "sequence",
+        "price",
+        "quantity",
+        "takerSide",
+        "executedAt"
+      ],
+      "additionalProperties": false
+    },
+    "OrderLookup": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "$ref": "#/$defs/Order"
+        }
+      },
+      "required": [
+        "ok",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    "Orders": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Order"
+              }
+            },
+            "nextCursor": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "items",
+            "nextCursor"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "ok",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    "Executions": {
+      "type": "object",
+      "properties": {
+        "ok": { "const": true },
+        "data": {
+          "type": "object",
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": { "type": "string", "pattern": "^[1-9][0-9]{0,18}$" },
+                  "orderId": { "type": "string", "pattern": "^[1-9][0-9]{0,18}$" },
+                  "symbol": { "type": "string", "pattern": "^[A-Z0-9]{2,24}$" },
+                  "side": { "enum": ["BUY", "SELL"] },
+                  "role": { "enum": ["maker", "taker"] },
+                  "price": { "$ref": "#/$defs/MarketRuleAmount" },
+                  "quantity": { "$ref": "#/$defs/MarketRuleAmount" },
+                  "fee": { "$ref": "#/$defs/CommandQuantity" },
+                  "feeAsset": { "type": "string", "pattern": "^[A-Z0-9]{1,16}$" },
+                  "executedAt": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+                },
+                "required": ["id", "orderId", "symbol", "side", "role", "price", "quantity", "fee", "feeAsset", "executedAt"],
+                "additionalProperties": false
+              }
+            },
+            "nextCursor": { "type": ["string", "null"], "pattern": "^[1-9][0-9]{0,18}$" }
+          },
+          "required": ["items", "nextCursor"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["ok", "data"],
+      "additionalProperties": false
+    },
+    "Trades": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Trade"
+              }
+            },
+            "nextCursor": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "items",
+            "nextCursor"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "ok",
+        "data"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

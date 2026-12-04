@@ -1,0 +1,59 @@
+import { strict as assert } from 'node:assert';
+import { test } from 'node:test';
+import { ApiError, createMemoryTokenStore, VeltrixApi } from '../client';
+import { parseIndependentSpotBook, parseIndependentSpotMarkets } from '../independentSpot';
+
+const market = {
+  symbol: 'BTCUSDT', base: 'BTC', quote: 'USDT', tickSize: '0.01', qtyStep: '0.00000001',
+  minQty: '0.00000001', minNotional: '0', state: 'AVAILABLE',
+};
+const book = { symbol: market.symbol, sequence: '9007199254740993', bids: [], asks: [], serverTime: 1796238244000 };
+const urls = ['/v1/exchange/markets', '/v1/exchange/markets/BTCUSDT/book'];
+
+test('independent catalog distinguishes empty from unknown, unavailable and duplicate market records', () => {
+  assert.deepEqual(parseIndependentSpotMarkets({ items: [] }), []);
+  assert.deepEqual(parseIndependentSpotMarkets({ items: [market] }), [{ symbol: market.symbol, base: market.base, quote: market.quote, tickSize: market.tickSize,
+    qtyStep: market.qtyStep, minQty: market.minQty, minNotional: market.minNotional }]);
+  assert.equal(parseIndependentSpotMarkets(undefined), null);
+  assert.equal(parseIndependentSpotMarkets({ items: [market, market] }), null);
+  assert.equal(parseIndependentSpotMarkets({ items: [{ ...market, state: 'CLOSED' }] }), null);
+  assert.equal(parseIndependentSpotMarkets({ items: [{ ...market, quote: 'ETH' }] }), null);
+});
+
+test('independent depth preserves exact decimal quantities and opaque sequence strings', () => {
+  const bid = { price: '9007199254740993.01', quantity: '0.00000001' };
+  const full = { ...book, bids: [bid] };
+  assert.deepEqual(parseIndependentSpotBook(full, market.symbol), full);
+  assert.deepEqual(parseIndependentSpotBook(book, market.symbol), book);
+  assert.equal(parseIndependentSpotBook(book, 'ETHUSDT'), null);
+  assert.equal(parseIndependentSpotBook({ ...book, sequence: 10 }, market.symbol), null);
+  assert.equal(parseIndependentSpotBook({ ...book, serverTime: 9e15 }, market.symbol), null);
+  assert.equal(parseIndependentSpotBook({ ...book, bids: [{ price: 42, quantity: '2' }] }, market.symbol), null);
+  assert.equal(parseIndependentSpotBook({ ...book, bids: [{ price: '42', quantity: '0.000' }] }, market.symbol), null);
+});
+
+test('independent market reads are public and never touch DEMO, LIVE or an external market endpoint', async () => {
+  const calls: string[] = [];
+  let available = true;
+  const api = new VeltrixApi({
+    baseUrl: 'https://veltrix.example',
+    tokens: createMemoryTokenStore('private-session'),
+    fetchImpl: async (input, init) => {
+      const url = new URL(String(input));
+      assert.equal(url.host, 'veltrix.example');
+      assert.equal(init?.method, 'GET');
+      assert.equal(new Headers(init?.headers).has('authorization'), false);
+      calls.push(url.pathname);
+      if (url.pathname === urls[0]) return Response.json({ ok: true, data: { items: [market] } });
+      if (available) return Response.json({ ok: true, data: book });
+      return Response.json({ ok: false, error: { code: 'FEATURE_DISABLED', message: 'Closed' } }, { status: 503 });
+    },
+  });
+  const result = await api.independentSpotMarkets();
+  assert.equal(result[0]?.symbol, market.symbol);
+  assert.deepEqual(await api.independentSpotBook(market.symbol), book);
+  available = false;
+  await assert.rejects(api.independentSpotBook(market.symbol), (error) =>
+    error instanceof ApiError && error.status === 503 && error.code === 'FEATURE_DISABLED');
+  assert.deepEqual(calls, [...urls, urls[1]]);
+});

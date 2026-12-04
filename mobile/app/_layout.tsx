@@ -1,15 +1,18 @@
 import { Stack, useRouter, useSegments } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Platform, StyleSheet, Text, View } from 'react-native';
 
 import { AuthProvider, useAuth } from '../src/auth/AuthProvider';
+import { AppLockProvider } from '../src/security/AppLock';
 import { Button } from '../src/components';
 import { NotificationsProvider } from '../src/notifications/NotificationsProvider';
 import { FavoritesProvider } from '../src/providers/FavoritesProvider';
 import { MarketsProvider } from '../src/providers/MarketsProvider';
 import { colors, spacing, typography } from '../src/theme';
+import { DesktopShell } from '../src/ui/AppShell';
 import { DialogHost } from '../src/ui/dialog';
+import { useReduceMotion } from '../src/ui/motion';
 
 /** Sends signed-out users to the welcome screen and signed-in users away from it. */
 function AuthGate() {
@@ -35,8 +38,8 @@ function AuthGate() {
   if (state.status === 'offline') {
     return (
       <View style={styles.overlay}>
-        <Text style={[typography.heading, styles.text]}>Нет связи с сервером VeltriX</Text>
-        <Text style={[typography.body, styles.muted]}>Вы вошли в аккаунт, но сервер сейчас недоступен. Проверьте интернет.</Text>
+        <Text style={[typography.heading, styles.text]}>Нет связи с VeltriX</Text>
+        <Text style={[typography.body, styles.muted]}>Проверьте интернет. Приложение автоматически попробует восстановить сеанс.</Text>
         <Button label="Повторить" onPress={() => void retry()} />
       </View>
     );
@@ -49,19 +52,26 @@ function AuthGate() {
  * (auth) = welcome / login / register; (tabs) = bottom navigation; the rest open above the tabs.
  */
 export default function RootLayout() {
+  const reduceMotion = useReduceMotion();
+  const animation = reduceMotion ? 'none' : Platform.OS === 'ios' ? 'default' : 'fade';
   return (
+    <AppLockProvider>
     <AuthProvider>
       <NotificationsProvider>
         <FavoritesProvider>
           <MarketsProvider>
             <StatusBar style="light" />
             <DialogHost />
-            <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.background }, animation: 'fade' }}>
+            <DesktopShell>
+            <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.background }, animation }}>
               <Stack.Screen name="(auth)" />
               <Stack.Screen name="(tabs)" />
               <Stack.Screen name="coin/[id]" />
               <Stack.Screen name="orderbook/[symbol]" />
               <Stack.Screen name="history" />
+              <Stack.Screen name="analytics" />
+              <Stack.Screen name="journal" />
+              <Stack.Screen name="futures" />
               <Stack.Screen name="favorites" />
               <Stack.Screen name="converter" />
               <Stack.Screen name="price-alerts" />
@@ -70,12 +80,18 @@ export default function RootLayout() {
               <Stack.Screen name="settings" />
               <Stack.Screen name="assistant" />
               <Stack.Screen name="support" />
+              <Stack.Screen name="education" />
+              <Stack.Screen name="about" />
+              <Stack.Screen name="admin" />
+              <Stack.Screen name="community" />
             </Stack>
+            </DesktopShell>
             <AuthGate />
           </MarketsProvider>
         </FavoritesProvider>
       </NotificationsProvider>
     </AuthProvider>
+    </AppLockProvider>
   );
 }
 

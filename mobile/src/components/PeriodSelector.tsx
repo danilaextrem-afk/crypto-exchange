@@ -37,8 +37,10 @@ export function PeriodSelector({ value, onChange }: PeriodSelectorProps) {
 const styles = StyleSheet.create({
   row: {
     flexDirection: 'row',
-    backgroundColor: colors.surfaceElevated,
-    borderRadius: radius.md,
+    backgroundColor: colors.blackSheet,
+    borderWidth: 1,
+    borderColor: colors.hairlineStrong,
+    borderRadius: radius.pill,
     padding: spacing.xs,
   },
   item: {
@@ -46,6 +48,6 @@ const styles = StyleSheet.create({
     minHeight: 40,
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: radius.sm,
+    borderRadius: radius.pill,
   },
 });

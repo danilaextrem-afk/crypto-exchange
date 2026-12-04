@@ -194,3 +194,124 @@ export function tickDirection(previous: string | null | undefined, next: string 
   if (!Number.isFinite(a) || !Number.isFinite(b) || a === b) return null;
   return b > a ? 'up' : 'down';
 }
+
+/** Chart indicators of the terminal: simple and exponential moving averages of the close. */
+export type IndicatorKind = 'SMA' | 'EMA';
+export interface IndicatorSpec {
+  readonly id: string;
+  readonly kind: IndicatorKind;
+  readonly period: number;
+  readonly label: string;
+}
+export const INDICATORS: readonly IndicatorSpec[] = [
+  { id: 'ma7', kind: 'SMA', period: 7, label: 'MA 7' },
+  { id: 'ma25', kind: 'SMA', period: 25, label: 'MA 25' },
+  { id: 'ema20', kind: 'EMA', period: 20, label: 'EMA 20' },
+];
+
+/**
+ * Moving average of the close, aligned with `candles` (null where there is not enough history yet).
+ * SMA = mean of the last N closes; EMA starts from the SMA of the first N and then
+ * EMA = close·k + EMA_prev·(1−k), k = 2/(N+1) — the usual exchange definitions.
+ */
+export function movingAverage(candles: readonly MarketCandle[], period: number, kind: IndicatorKind): (number | null)[] {
+  const closes = candles.map((c) => Number(c.close));
+  const out: (number | null)[] = new Array(closes.length).fill(null);
+  if (period < 1 || closes.length < period) return out;
+  let sum = 0;
+  for (let i = 0; i < closes.length; i += 1) {
+    sum += closes[i] as number;
+    if (i >= period) sum -= closes[i - period] as number;
+    if (i >= period - 1) out[i] = sum / period;
+  }
+  if (kind === 'EMA') {
+    const k = 2 / (period + 1);
+    let ema = out[period - 1] as number;
+    for (let i = period; i < closes.length; i += 1) {
+      ema = (closes[i] as number) * k + ema * (1 - k);
+      out[i] = ema;
+    }
+  }
+  return out.map((v) => (v === null || !Number.isFinite(v) ? null : v));
+}
+
+/**
+ * Line segments of an indicator over the visible candles (px). A segment is drawn only when both ends
+ * exist and lie inside the price area, so the line never runs over the volume bars or the axis.
+ */
+export function indicatorSegments(layout: CandleLayout, values: readonly (number | null)[], priceHeight: number): { x1: number; y1: number; x2: number; y2: number }[] {
+  const points = layout.boxes.map((b) => {
+    const v = values[b.index];
+    if (v === null || v === undefined) return null;
+    const y = layout.y(v);
+    return y >= 0 && y <= priceHeight ? { x: b.x, y } : null;
+  });
+  const out: { x1: number; y1: number; x2: number; y2: number }[] = [];
+  for (let i = 1; i < points.length; i += 1) {
+    const a = points[i - 1];
+    const b = points[i];
+    if (a && b) out.push({ x1: a.x, y1: a.y, x2: b.x, y2: b.y });
+  }
+  return out;
+}
+
+/** Share of the chart height used by prices (the rest is the volume strip). */
+export const PRICE_SHARE = 1 - VOLUME_SHARE;
+
+/** Phase 11: Bollinger bands (period 20, ±2σ of the close), aligned with `candles`. */
+export function bollingerBands(candles: readonly MarketCandle[], period = 20, width = 2): { upper: (number | null)[]; lower: (number | null)[] } {
+  const closes = candles.map((c) => Number(c.close));
+  const upper: (number | null)[] = new Array(closes.length).fill(null);
+  const lower: (number | null)[] = new Array(closes.length).fill(null);
+  for (let i = period - 1; i < closes.length; i += 1) {
+    const window = closes.slice(i - period + 1, i + 1);
+    const mean = window.reduce((a, b) => a + b, 0) / period;
+    const sd = Math.sqrt(window.reduce((a, b) => a + (b - mean) ** 2, 0) / period);
+    if (Number.isFinite(mean) && Number.isFinite(sd)) {
+      upper[i] = mean + width * sd;
+      lower[i] = mean - width * sd;
+    }
+  }
+  return { upper, lower };
+}
+
+/** Phase 11: RSI (Wilder, period 14) aligned with `candles` — the same formula the server gives AI. */
+export function rsiSeries(candles: readonly MarketCandle[], period = 14): (number | null)[] {
+  const closes = candles.map((c) => Number(c.close));
+  const out: (number | null)[] = new Array(closes.length).fill(null);
+  if (closes.length < period + 1) return out;
+  let gain = 0;
+  let loss = 0;
+  for (let i = 1; i <= period; i += 1) {
+    const d = (closes[i] as number) - (closes[i - 1] as number);
+    if (d >= 0) gain += d;
+    else loss -= d;
+  }
+  gain /= period;
+  loss /= period;
+  const value = () => (loss === 0 ? (gain === 0 ? 50 : 100) : 100 - 100 / (1 + gain / loss));
+  out[period] = value();
+  for (let i = period + 1; i < closes.length; i += 1) {
+    const d = (closes[i] as number) - (closes[i - 1] as number);
+    gain = (gain * (period - 1) + Math.max(d, 0)) / period;
+    loss = (loss * (period - 1) + Math.max(-d, 0)) / period;
+    out[i] = value();
+  }
+  return out;
+}
+
+/** RSI pane line segments (0 at the bottom, 100 at the top) over the visible candles. */
+export function rsiSegments(layout: CandleLayout, values: readonly (number | null)[], paneHeight: number): { x1: number; y1: number; x2: number; y2: number }[] {
+  const y = (v: number) => paneHeight * (1 - v / 100);
+  const points = layout.boxes.map((b) => {
+    const v = values[b.index];
+    return v === null || v === undefined ? null : { x: b.x, y: y(v) };
+  });
+  const out: { x1: number; y1: number; x2: number; y2: number }[] = [];
+  for (let i = 1; i < points.length; i += 1) {
+    const a = points[i - 1];
+    const b = points[i];
+    if (a && b) out.push({ x1: a.x, y1: a.y, x2: b.x, y2: b.y });
+  }
+  return out;
+}

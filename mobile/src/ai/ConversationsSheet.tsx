@@ -5,6 +5,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import type { AiConversation } from '../api/contracts';
 import { Button } from '../components';
+import { useReduceMotion } from '../ui/motion';
+import { SwipeSheet } from '../ui/SwipeSheet';
 import { colors, radius, sizes, spacing, typography } from '../theme';
 import { IconButton } from '../ui/kit';
 import { dayGroup } from './chatState';
@@ -14,36 +16,17 @@ import type { Chat } from './useChat';
 /** The dialogs of one AI product: open, start a new one, delete one or all (with a confirmation step). */
 export function ConversationsSheet({ visible, onClose, chat, title }: { visible: boolean; onClose: () => void; chat: Chat; title: string }) {
   const insets = useSafeAreaInsets();
-  const [confirm, setConfirm] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const groups: { label: string; items: AiConversation[] }[] = [];
-  for (const conversation of chat.conversations) {
-    const label = dayGroup(conversation.updatedAt);
-    const group = groups[groups.length - 1];
-    if (group !== undefined && group.label === label) group.items.push(conversation);
-    else groups.push({ label, items: [conversation] });
-  }
-  const close = () => {
-    setConfirm(null);
-    onClose();
-  };
-  const run = (action: () => Promise<boolean>) => {
-    setBusy(true);
-    void action().then((done) => {
-      setBusy(false);
-      if (done) setConfirm(null);
-    });
-  };
+  const close = onClose;
 
+  const reduceMotion = useReduceMotion();
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={close}>
+    <Modal visible={visible} transparent animationType={reduceMotion ? 'none' : 'slide'} onRequestClose={close}>
       <View style={styles.wrap}>
         <Pressable style={styles.backdrop} accessibilityRole="button" accessibilityLabel="Закрыть список диалогов" onPress={close} />
-        <View style={[styles.sheet, { paddingBottom: Math.max(insets.bottom, spacing.lg) }]}>
-          <View style={styles.grabber} />
+        <SwipeSheet style={[styles.sheet, { paddingBottom: Math.max(insets.bottom, spacing.lg) }]} onDismiss={close}>
           <View style={styles.head}>
             <View style={styles.headText}>
-              <Mono color={colors.accent}>{title}</Mono>
+              <Mono color={colors.textSecondary}>{title}</Mono>
               <Text accessibilityRole="header" style={[typography.title, styles.primary]}>
                 Диалоги
               </Text>
@@ -58,7 +41,42 @@ export function ConversationsSheet({ visible, onClose, chat, title }: { visible:
             }}
           />
           {chat.notice !== null ? <Text style={[typography.caption, styles.notice]}>{chat.notice}</Text> : null}
-          <ScrollView style={styles.list} contentContainerStyle={styles.listContent}>
+          <ConversationList chat={chat} onPicked={close} />
+        </SwipeSheet>
+      </View>
+    </Modal>
+  );
+}
+
+/**
+ * The saved dialogs of one AI product, grouped by day: open, delete one (with a confirmation step),
+ * delete all. In the phone sheet and, on a computer, in the side column next to the chat.
+ */
+export function ConversationList({ chat, onPicked, scroll = true }: { chat: Chat; onPicked?: () => void; scroll?: boolean }) {
+  const [confirm, setConfirm] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const groups: { label: string; items: AiConversation[] }[] = [];
+  for (const conversation of chat.conversations) {
+    const label = dayGroup(conversation.updatedAt);
+    const group = groups[groups.length - 1];
+    if (group !== undefined && group.label === label) group.items.push(conversation);
+    else groups.push({ label, items: [conversation] });
+  }
+  const close = () => {
+    setConfirm(null);
+    onPicked?.();
+  };
+  const run = (action: () => Promise<boolean>) => {
+    setBusy(true);
+    void action().then((done) => {
+      setBusy(false);
+      if (done) setConfirm(null);
+    });
+  };
+  const Wrap = scroll ? ScrollView : View;
+  return (
+    <>
+          <Wrap style={scroll ? styles.list : undefined} contentContainerStyle={scroll ? styles.listContent : undefined}>
             {chat.conversations.length === 0 ? <Text style={[typography.body, styles.secondary]}>Сохранённых диалогов пока нет. Диалоги хранятся на сервере и доступны после перезапуска и на других устройствах.</Text> : null}
             {groups.map((group) => (
               <View key={group.label} style={styles.group}>
@@ -78,13 +96,13 @@ export function ConversationsSheet({ visible, onClose, chat, title }: { visible:
                           }}
                           style={({ pressed }) => [styles.rowMain, pressed && styles.pressed]}
                         >
-                          <Text numberOfLines={1} style={[typography.bodyStrong, styles.primary]}>
+                          <Text numberOfLines={1} style={[typography.bodyStrong, active ? styles.onLime : styles.primary]}>
                             {c.title}
                           </Text>
-                          <Mono>{`${c.messageCount} сообщ. · ${clock(c.updatedAt)}`}</Mono>
+                          <Mono color={active ? colors.onSheetMuted : colors.textTertiary}>{`${c.messageCount} сообщ. · ${clock(c.updatedAt)}`}</Mono>
                         </Pressable>
                         <Pressable accessibilityRole="button" accessibilityLabel={`Удалить диалог: ${c.title}`} hitSlop={8} onPress={() => setConfirm(c.id)} style={({ pressed }) => [styles.trash, pressed && styles.pressed]}>
-                          <MaterialIcons name="delete-outline" size={20} color={colors.textTertiary} />
+                          <MaterialIcons name="delete-outline" size={20} color={active ? colors.onSheet : colors.textTertiary} />
                         </Pressable>
                       </View>
                       {confirm === c.id ? (
@@ -95,7 +113,7 @@ export function ConversationsSheet({ visible, onClose, chat, title }: { visible:
                 })}
               </View>
             ))}
-          </ScrollView>
+          </Wrap>
           {chat.conversations.length > 0 ? (
             confirm === 'all' ? (
               <ConfirmRow text="Удалить все диалоги? Отменить нельзя." busy={busy} onYes={() => run(chat.removeAll)} onNo={() => setConfirm(null)} />
@@ -105,9 +123,7 @@ export function ConversationsSheet({ visible, onClose, chat, title }: { visible:
               </Pressable>
             )
           ) : null}
-        </View>
-      </View>
-    </Modal>
+    </>
   );
 }
 
@@ -124,18 +140,7 @@ function ConfirmRow({ text, busy, onYes, onNo }: { text: string; busy: boolean; 
 const styles = StyleSheet.create({
   wrap: { flex: 1, justifyContent: 'flex-end' },
   backdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: colors.overlay },
-  sheet: {
-    maxHeight: '86%',
-    backgroundColor: colors.surface,
-    borderTopLeftRadius: radius.xl,
-    borderTopRightRadius: radius.xl,
-    borderWidth: 1,
-    borderColor: colors.border,
-    paddingHorizontal: sizes.screenPadding,
-    paddingTop: spacing.sm,
-    gap: spacing.md,
-  },
-  grabber: { alignSelf: 'center', width: 40, height: 4, borderRadius: 2, backgroundColor: colors.borderStrong },
+  sheet: { maxHeight: '86%', backgroundColor: colors.surface, borderTopLeftRadius: radius.xxl, borderTopRightRadius: radius.xxl, borderWidth: 1, borderColor: colors.hairline, paddingHorizontal: sizes.screenPadding, paddingTop: spacing.sm, gap: spacing.md },
   head: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   headText: { gap: spacing.xs },
   primary: { color: colors.textPrimary },
@@ -146,8 +151,9 @@ const styles = StyleSheet.create({
   list: { flexGrow: 0 },
   listContent: { gap: spacing.lg, paddingBottom: spacing.sm },
   group: { gap: spacing.xs },
-  row: { flexDirection: 'row', alignItems: 'center', borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surfaceSunken },
-  rowActive: { borderColor: colors.accentBorder },
+  row: { flexDirection: 'row', alignItems: 'center', borderRadius: radius.xl, backgroundColor: colors.surfaceHigh },
+  onLime: { color: colors.onSheet },
+  rowActive: { backgroundColor: colors.sheet },
   rowMain: { flex: 1, minHeight: sizes.touchTarget + 8, justifyContent: 'center', gap: 2, paddingHorizontal: spacing.md, paddingVertical: spacing.sm },
   trash: { width: sizes.touchTarget, height: sizes.touchTarget, alignItems: 'center', justifyContent: 'center' },
   clearAll: { alignSelf: 'center', minHeight: sizes.touchTarget, justifyContent: 'center' },

@@ -1,0 +1,151 @@
+name: VeltriX — final release (DRAFT) from veltrix-final-release
+
+# Change RELEASE_VERSION on branch veltrix-final-release → creates (or updates) a DRAFT GitHub Release.
+# A draft is visible only to the repository's writers: nothing here publishes anything, and nothing is
+# rebuilt. The assets come from the latest SUCCESSFUL build run of this branch, after these checks:
+#   1. that run's commit is the release commit, or an ancestor of it whose difference consists only of
+#      files the build workflow ignores (docs, *.md, RELEASE_VERSION, release/AI-live workflows);
+#   2. the Android E2E run on the same commit finished green too.
+# Anything else fails with a clear message. No macOS job exists in this pipeline (iOS stays manual-only).
+on:
+  push:
+    branches: [veltrix-final-release]
+    paths: [RELEASE_VERSION]
+
+concurrency:
+  group: veltrix-final-release-draft
+  cancel-in-progress: false
+
+permissions:
+  contents: write   # create/update the draft release
+  actions: read     # list runs and download their artifacts
+
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BRANCH: veltrix-final-release
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # needed for the ancestor check
+      - name: Version
+        id: version
+        run: |
+          V="$(tr -d '[:space:]' < RELEASE_VERSION)"
+          echo "$V" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[a-z0-9.]+)?$' || { echo "::error::bad version '$V'"; exit 1; }
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "tag=veltrix-final-v$V" >> "$GITHUB_OUTPUT"
+      - name: Find the build of this branch and check that it matches this commit
+        id: run
+        run: |
+          set -euo pipefail
+          read -r RUN_ID RUN_SHA < <(gh run list --repo "$GITHUB_REPOSITORY" --workflow veltrix-android.yml --branch "$BRANCH" --status success --limit 1 --json databaseId,headSha --jq '.[0] | "\(.databaseId) \(.headSha)"' || true)
+          if [ -z "${RUN_ID:-}" ] || [ "$RUN_ID" = "null" ]; then echo "::error::no successful 'tests, Android APK/AAB, emulator smoke test' run on branch $BRANCH"; exit 1; fi
+          echo "Build run $RUN_ID was built from $RUN_SHA; release commit is $GITHUB_SHA"
+          if [ "$RUN_SHA" != "$GITHUB_SHA" ]; then
+            git cat-file -e "$RUN_SHA^{commit}" 2>/dev/null || { echo "::error::build commit $RUN_SHA is not in this branch's history (force-push?). Re-run the build on the release commit."; exit 1; }
+            git merge-base --is-ancestor "$RUN_SHA" "$GITHUB_SHA" || { echo "::error::build commit $RUN_SHA is not an ancestor of the release commit $GITHUB_SHA. The build does not describe this code."; exit 1; }
+            # The build workflow ignores these paths, so a commit that touches only them never gets a build of its own.
+            CHANGED="$(git diff --name-only "$RUN_SHA" "$GITHUB_SHA")"
+            BAD="$(echo "$CHANGED" | grep -vE '(\.md$|^docs/|^RELEASE_VERSION$|^\.github/workflows/veltrix-(release|final-release|ai-live)\.yml$)' || true)"
+            if [ -n "$BAD" ]; then echo "::error::code changed after the last successful build ($RUN_SHA); wait for the build of $GITHUB_SHA. Changed files:"; echo "$BAD"; exit 1; fi
+            echo "Build is an ancestor; only build-ignored files differ since."
+          else
+            echo "Build commit equals the release commit."
+          fi
+          echo "id=$RUN_ID" >> "$GITHUB_OUTPUT"
+          echo "sha=$RUN_SHA" >> "$GITHUB_OUTPUT"
+          # The Android E2E (Maestro on an emulator) of the same commit must be green as well.
+          E2E_ID=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow veltrix-android-e2e.yml --branch "$BRANCH" --status success --commit "$RUN_SHA" --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          if [ -z "$E2E_ID" ]; then echo "::error::no successful Android E2E run on commit $RUN_SHA"; exit 1; fi
+          echo "e2e=$E2E_ID" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ steps.run.outputs.id }}
+          github-token: ${{ github.token }}
+          path: build
+          pattern: VeltriX-*
+          merge-multiple: true
+      - name: Stable asset names
+        run: |
+          set -euo pipefail
+          mkdir release
+          cp build/VeltriX.apk release/VeltriX-Android.apk
+          cp build/VeltriX.aab release/VeltriX-Android.aab
+          cp build/VeltriX-web.zip release/VeltriX-Web.zip
+          cp docs/final/FINAL-STATUS.md docs/final/TEST-REPORT.md docs/final/PERFORMANCE-REPORT.md docs/final/RELEASE-NOTES.md docs/final/DEPLOYMENT.md release/
+          cp docs/security/SECURITY-AUDIT.md release/
+      - name: Source archive of this commit
+        run: |
+          set -euo pipefail
+          # Only tracked files: no node_modules, no .env, no keystores, no build output.
+          git archive --format=zip --prefix=VeltriX-Final-Complete/ -o release/VeltriX-Final-Complete.zip "$GITHUB_SHA"
+          unzip -tq release/VeltriX-Final-Complete.zip
+          for d in backend mobile tools docs deploy; do unzip -l release/VeltriX-Final-Complete.zip | grep -q " VeltriX-Final-Complete/$d/" || { echo "::error::$d/ is missing from the source archive"; exit 1; }; done
+          unzip -l release/VeltriX-Final-Complete.zip | grep -q "mobile/app.json" || { echo "::error::mobile/app.json (iOS config) missing"; exit 1; }
+      - name: Source archive must not contain secrets
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/src && mkdir /tmp/src && unzip -q release/VeltriX-Final-Complete.zip -d /tmp/src
+          cd /tmp/src/VeltriX-Final-Complete
+          # Forbidden files. Documented test fixtures would be listed in ALLOW (none exist today). *.example templates are fine.
+          ALLOW='^$'
+          FILES="$(find . \( -name '.env' -o -name '.env.*' -o -name '*.jks' -o -name '*.keystore' -o -name '*.p12' -o -name '*.pem' \) -not -name '*.example' | grep -vE "$ALLOW" || true)"
+          if [ -n "$FILES" ]; then echo "::error::secret-like files inside the source archive:"; echo "$FILES"; exit 1; fi
+          # Same patterns and exclusions as the secrets-scan job of veltrix-phase10-ci.yml.
+          if grep -rInE '(gsk_[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|sk-[A-Za-z0-9]{32,}|AKIA[0-9A-Z]{16}|-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----)' . --exclude='*.md' --exclude-dir=tests --exclude=redact.ts; then
+            echo "::error::possible secret inside the source archive"; exit 1; fi
+          echo "source archive: unpacks, no secret files, no secret patterns"
+      - name: Checksums
+        run: |
+          cd release
+          sha256sum VeltriX-Android.apk VeltriX-Android.aab VeltriX-Web.zip VeltriX-Final-Complete.zip FINAL-STATUS.md TEST-REPORT.md SECURITY-AUDIT.md PERFORMANCE-REPORT.md RELEASE-NOTES.md DEPLOYMENT.md > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          ls -l
+      - name: Release notes
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          RUN_ID: ${{ steps.run.outputs.id }}
+          RUN_SHA: ${{ steps.run.outputs.sha }}
+          E2E_ID: ${{ steps.run.outputs.e2e }}
+        run: |
+          {
+            echo "# VeltriX $VERSION — DRAFT"
+            echo
+            echo "**DEMO / SANDBOX.** Virtual funds only: no real money, no deposits, no withdrawals, no real trading."
+            echo "Not a production release. Signed with the Expo template test key unless VELTRIX_KEYSTORE_* secrets are set (fine to install, not for Google Play)."
+            echo
+            echo "- Release commit: \`$GITHUB_SHA\` (branch $BRANCH)"
+            echo "- Build run: $RUN_ID (built from \`$RUN_SHA\`): tests, web build, APK, AAB, emulator smoke test"
+            echo "- Android E2E run: $E2E_ID (same commit)"
+            echo "- iOS: configuration only, no iOS build in this release."
+            echo
+            echo "## SHA-256"
+            echo '```'
+            cat release/SHA256SUMS.txt
+            echo '```'
+          } > release/BODY.md
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: VeltriX ${{ steps.version.outputs.version }} (DRAFT, DEMO)
+          draft: true
+          prerelease: true
+          make_latest: "false"
+          body_path: release/BODY.md
+          files: |
+            release/VeltriX-Android.apk
+            release/VeltriX-Android.aab
+            release/VeltriX-Web.zip
+            release/VeltriX-Final-Complete.zip
+            release/FINAL-STATUS.md
+            release/TEST-REPORT.md
+            release/SECURITY-AUDIT.md
+            release/PERFORMANCE-REPORT.md
+            release/RELEASE-NOTES.md
+            release/DEPLOYMENT.md
+            release/SHA256SUMS.txt

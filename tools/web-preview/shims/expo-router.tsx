@@ -26,7 +26,7 @@ interface Nav {
 
 const NavContext = createContext<Nav | null>(null);
 const ParamsContext = createContext<Record<string, string>>({});
-const TABS = new Set(['index', 'markets', 'trade', 'portfolio', 'profile']);
+const TABS = new Set(['index', 'markets', 'trade', 'portfolio', 'profile', 'assets', 'services']);
 const AUTH = new Set(['welcome', 'login', 'register']);
 let nextKey = 1;
 
@@ -128,6 +128,16 @@ export function useSegments(): string[] {
   return top.route.split('/');
 }
 
+/** The visible path, as Expo Router reports it: '/', '/markets', '/history', '/coin/bitcoin'… */
+export function usePathname(): string {
+  const nav = useNav();
+  const top = nav.stack[nav.stack.length - 1];
+  if (!top) return '/';
+  if (top.route === '(tabs)') return nav.tab === 'index' ? '/' : `/${nav.tab}`;
+  if (top.route.startsWith('(auth)/')) return `/${top.route.slice('(auth)/'.length)}`;
+  return `/${top.route.replace(/\[(\w+)\]/g, (_, key: string) => top.params[key] ?? key)}`;
+}
+
 export function useLocalSearchParams<T>(): T {
   return useContext(ParamsContext) as unknown as T;
 }
@@ -161,7 +171,7 @@ export const Stack = Object.assign(StackNavigator, { Screen });
 
 interface TabScreenProps {
   name: string;
-  options?: { title?: string; tabBarBadge?: number; tabBarIcon?: (p: { color: string; size: number; focused: boolean }) => ReactNode };
+  options?: { title?: string; href?: null; tabBarBadge?: number; tabBarIcon?: (p: { color: string; size: number; focused: boolean }) => ReactNode };
 }
 
 interface TabsOptions {
@@ -175,7 +185,8 @@ function TabsNavigator({ children, screenOptions }: { children?: ReactNode; scre
   const nav = useNav();
   const screens = Children.toArray(children)
     .filter((c): c is ReactElement<TabScreenProps> => isValidElement(c))
-    .map((c) => c.props);
+    .map((c) => c.props)
+    .filter((screen) => screen.options?.href !== null);
   const Component = nav.routes[`(tabs)/${nav.tab}`];
   const active = screenOptions?.tabBarActiveTintColor ?? '#c6ff00';
   const inactive = screenOptions?.tabBarInactiveTintColor ?? '#7d8188';

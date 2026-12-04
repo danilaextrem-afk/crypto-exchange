@@ -40,6 +40,8 @@ interface Row {
   triggered_price: string | null;
   last_price: string | null;
   last_checked_at: number | null;
+  change_percent: string | null;
+  base_price: string | null;
 }
 
 export interface AlertInput {
@@ -50,6 +52,9 @@ export interface AlertInput {
   readonly currency: string;
   readonly condition: AlertCondition;
   readonly targetPrice: Decimal;
+  /** Phase 11: set for «change by N %» alerts. */
+  readonly changePercent?: Decimal;
+  readonly basePrice?: Decimal;
 }
 
 function toView(row: Row): PriceAlertView {
@@ -62,6 +67,8 @@ function toView(row: Row): PriceAlertView {
     currency: row.currency,
     condition: row.condition as AlertCondition,
     targetPrice: row.target_price,
+    changePercent: row.change_percent ?? null,
+    basePrice: row.base_price ?? null,
     enabled: Number(row.enabled) === 1,
     status: row.status === 'triggered' ? 'triggered' : 'waiting',
     triggeredAt: row.triggered_at === null ? null : Number(row.triggered_at),
@@ -109,8 +116,8 @@ export class AlertsService {
     const id = `alr_${this.newId()}`;
     const now = this.clock.now();
     this.db.run(
-      `INSERT INTO price_alerts (id, user_id, coin_id, coin_symbol, coin_name, coin_image, condition, target_price, currency, enabled, status, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'waiting', ?, ?)`,
+      `INSERT INTO price_alerts (id, user_id, coin_id, coin_symbol, coin_name, coin_image, condition, target_price, currency, enabled, status, created_at, updated_at, change_percent, base_price)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'waiting', ?, ?, ?, ?)`,
       id,
       userId,
       input.coinId,
@@ -122,6 +129,8 @@ export class AlertsService {
       input.currency,
       now,
       now,
+      input.changePercent?.toString() ?? null,
+      input.basePrice?.toString() ?? null,
     );
     return this.require(userId, id);
   }
@@ -131,13 +140,17 @@ export class AlertsService {
     const current = this.require(userId, id);
     if (patch.targetPrice !== undefined && !patch.targetPrice.isPositive()) throw new AppError(ErrorCodes.INVALID_REQUEST, 'targetPrice must be greater than 0', 400);
     const ruleChanged = patch.condition !== undefined || patch.targetPrice !== undefined;
+    // A changed rule is no longer «N % from the price then»: the percent and its base are forgotten.
+    // CASE keeps the statement constant; the flag is a bound value like the others.
     this.db.run(
-      'UPDATE price_alerts SET enabled = ?, condition = ?, target_price = ?, status = ?, updated_at = ? WHERE id = ? AND user_id = ?',
+      'UPDATE price_alerts SET enabled = ?, condition = ?, target_price = ?, status = ?, updated_at = ?, change_percent = CASE WHEN ? THEN NULL ELSE change_percent END, base_price = CASE WHEN ? THEN NULL ELSE base_price END WHERE id = ? AND user_id = ?',
       (patch.enabled ?? current.enabled) ? 1 : 0,
       patch.condition ?? current.condition,
       (patch.targetPrice ?? Decimal.parse(current.targetPrice)).toString(),
       ruleChanged ? 'waiting' : current.status,
       this.clock.now(),
+      ruleChanged ? 1 : 0,
+      ruleChanged ? 1 : 0,
       id,
       userId,
     );

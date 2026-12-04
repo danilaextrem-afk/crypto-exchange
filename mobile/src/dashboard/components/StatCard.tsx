@@ -1,3 +1,4 @@
+import { elevation } from '../../theme';
 import { StyleSheet, Text, View } from 'react-native';
 
 import { dashboardColors, dashboardRadius, dashboardSpacing } from '../theme';
@@ -34,6 +35,8 @@ export function StatCard({ label, value, changePercent, hint, width }: StatCardP
 const styles = StyleSheet.create({
   card: {
     backgroundColor: dashboardColors.surface,
+    // Design system v2: light on graphite — a hairline on top and a soft shadow below.
+    boxShadow: elevation.panel,
     borderColor: dashboardColors.border,
     borderWidth: 1,
     borderRadius: dashboardRadius.lg,

@@ -24,6 +24,7 @@ import type { ChartPeriod, Coin } from '../types/market';
 import { DEFAULT_CHART_PERIOD, getPriceRange, PERIOD_LABELS, periodChangePercent } from '../utils/chart';
 import { formatChartDate, formatCompactUsd, formatPrice, NO_DATA_LABEL, withNoDataLabel } from '../utils/format';
 import { readable } from '../ui/layout';
+import { FeatureCard } from '../ui/kit';
 
 interface CoinDetailScreenProps {
   /** Идентификатор монеты из адреса экрана. */
@@ -163,13 +164,22 @@ export default function CoinDetailScreen({ coinId, onBack, renderActions }: Coin
         </View>
       ) : null}
       <ScrollView contentContainerStyle={[styles.content, readable]}>
-        <View style={styles.hero}>
-          <CoinIcon imageUrl={coin.imageUrl} symbol={coin.symbol} size={56} />
-          <PriceText value={coin.priceUsd} variant="display" style={styles.heroPrice} />
-          <View style={styles.heroRow}>
-            <ChangeOrNoData percent={coin.change24hPercent} />
-            <Text style={[typography.caption, styles.heroCaption, { color: colors.textSecondary }]}>за 24 часа</Text>
-          </View>
+        <View style={styles.heroWrap}>
+          <FeatureCard>
+            <View style={styles.heroTop}>
+              <CoinIcon imageUrl={coin.imageUrl} symbol={coin.symbol} size={44} />
+              <Text style={[typography.label, { color: colors.textSecondary }]}>{coin.symbol} · цена, USD</Text>
+            </View>
+            <PriceText value={coin.priceUsd} variant="display" color={colors.textPrimary} style={styles.heroPrice} />
+            <View style={styles.heroRow}>
+              {coin.change24hPercent === null ? (
+                <Text style={[typography.bodyStrong, { color: colors.textSecondary }]}>{NO_DATA_LABEL}</Text>
+              ) : (
+                <ChangeBadge percent={coin.change24hPercent} />
+              )}
+              <Text style={[typography.caption, styles.heroCaption, { color: colors.textSecondary }]}>за 24 часа</Text>
+            </View>
+          </FeatureCard>
         </View>
 
         {renderActions ? renderActions(coin) : null}
@@ -194,16 +204,17 @@ export default function CoinDetailScreen({ coinId, onBack, renderActions }: Coin
 
 const styles = StyleSheet.create({
   content: { paddingBottom: spacing.xxxl },
-  hero: { alignItems: 'center', paddingVertical: spacing.lg },
-  heroPrice: { marginTop: spacing.md },
+  heroWrap: { paddingHorizontal: sizes.screenPadding, paddingTop: spacing.sm },
+  heroTop: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  heroPrice: { marginTop: spacing.sm, fontSize: 44, lineHeight: 50, fontWeight: '700', letterSpacing: -1.4 },
   heroRow: { flexDirection: 'row', alignItems: 'center', marginTop: spacing.sm },
   heroCaption: { marginLeft: spacing.sm },
   card: {
     backgroundColor: colors.surface,
-    borderColor: colors.border,
+    borderColor: colors.hairline,
     borderWidth: 1,
-    borderRadius: radius.lg,
-    padding: spacing.md,
+    borderRadius: radius.xl,
+    padding: spacing.lg,
     marginHorizontal: sizes.screenPadding,
     marginTop: spacing.lg,
   },
@@ -219,7 +230,7 @@ const styles = StyleSheet.create({
   },
   warning: {
     backgroundColor: colors.warningMuted,
-    borderRadius: radius.md,
+    borderRadius: radius.lg,
     padding: spacing.md,
     marginHorizontal: sizes.screenPadding,
   },

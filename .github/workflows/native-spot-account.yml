@@ -1,0 +1,199 @@
+name: Native independent Spot account QA
+on:
+  push:
+    branches: [integration/veltrix-2.0-rc1]
+  pull_request:
+    branches: [dev2/dot-frontend/spot-account-design, dev2/dot-frontend/native-spot-account-e2e, dev2/dot-frontend/sandbox-limit-form, dev2/dot-frontend/sandbox-cancel-order, dev2/dot-frontend/spot-sandbox-arm64, dev2/dot-frontend/services-search-controls, dev2/dot-frontend/watchlist-return-all]
+    paths: ['tools/android-e2e/independent-spot/**', '.github/workflows/native-spot-account.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: x86_64
+            artifact: native-spot-loopback-x86_64
+          - abi: arm64-v8a
+            artifact: native-spot-loopback-arm64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            mobile/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Install
+        run: |
+          npm ci --prefix mobile
+      - name: Check integrated Expo types and Settings regression
+        if: matrix.abi == 'x86_64'
+        working-directory: mobile
+        run: |
+          npx tsc --noEmit
+          node --experimental-strip-types --no-warnings --import ../tools/mobile-tests/register.mjs --import ../tools/mobile-tests/jest-globals.mjs --test src/account/__tests__/settingsWriteGate.test.ts
+      - name: Native project for the test server
+        working-directory: mobile
+        env:
+          EXPO_PUBLIC_VELTRIX_API_URL: http://127.0.0.1:8080
+        run: |
+          if [ "${{ matrix.abi }}" = arm64-v8a ]; then
+            node -e 'const fs = require("node:fs"); const config = require("./app.json"); config.expo.name = "VeltriX Sandbox"; config.expo.android.package = "com.veltrix.app.sandbox"; config.expo.scheme = "veltrix-sandbox"; fs.writeFileSync("app.json", JSON.stringify(config, null, 2));'
+          fi
+          npx expo prebuild --platform android --no-install --clean
+          manifest=android/app/src/main/AndroidManifest.xml
+          if [ "${{ matrix.abi }}" = arm64-v8a ]; then
+            mkdir -p android/app/src/main/res/xml
+            cat > android/app/src/main/res/xml/sandbox_network_security.xml <<'XML'
+          <network-security-config>
+            <base-config cleartextTrafficPermitted="false" />
+            <domain-config cleartextTrafficPermitted="true">
+              <domain includeSubdomains="false">127.0.0.1</domain>
+            </domain-config>
+          </network-security-config>
+          XML
+            sed -i 's|<application |<application android:networkSecurityConfig="@xml/sandbox_network_security" |' "$manifest"
+            grep -F 'android:networkSecurityConfig="@xml/sandbox_network_security"' "$manifest"
+          else
+            sed -i 's/<application /<application android:usesCleartextTraffic="true" /' "$manifest"
+            grep -o 'usesCleartextTraffic="true"' "$manifest"
+          fi
+          # services.gradle.org timed out at the wrapper's 10 s limit on 9 Nov: give it 2 minutes.
+          sed -i 's/^networkTimeout=.*/networkTimeout=120000/' android/gradle/wrapper/gradle-wrapper.properties
+          grep -q '^networkTimeout' android/gradle/wrapper/gradle-wrapper.properties || echo 'networkTimeout=120000' >> android/gradle/wrapper/gradle-wrapper.properties
+      - name: Verify the native toolchain before Gradle
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:?Android SDK is not configured}"
+          ndk="$sdk/ndk/27.1.12297006"
+          sdkmanager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          for attempt in 1 2 3; do
+            if [ -s "$ndk/source.properties" ]; then break; fi
+            if [ -d "$ndk" ]; then
+              mv -- "$ndk" "$RUNNER_TEMP/ndk-incomplete-$attempt"
+            fi
+            if "$sdkmanager" --sdk_root="$sdk" 'ndk;27.1.12297006' && [ -s "$ndk/source.properties" ]; then break; fi
+            sleep "$((attempt * 15))"
+          done
+          test -s "$ndk/source.properties"
+      - name: Build test APK (${{ matrix.abi }})
+        working-directory: mobile/android
+        env:
+          # EXPO_PUBLIC_ values are inlined when Gradle bundles the JavaScript, so they belong here too.
+          EXPO_PUBLIC_VELTRIX_API_URL: http://127.0.0.1:8080
+        run: |
+          ok=0; for i in 1 2 3 4; do ./gradlew --no-daemon -PreactNativeArchitectures=${{ matrix.abi }} assembleRelease && ok=1 && break; echo "retry $i"; sleep $((i * 30)); done; [ $ok = 1 ]
+          apk=../../VeltriX-e2e.apk
+          cp app/build/outputs/apk/release/app-release.apk "$apk"
+          abis=$(unzip -Z1 "$apk" | awk -F/ '/^lib\/[^/]+\/[^/]+\.so$/ {print $2}' | sort -u)
+          test "$abis" = "${{ matrix.abi }}"
+          apksigner=$(find "${ANDROID_HOME:?}/build-tools" -type f -name apksigner | sort -V | tail -n 1)
+          "$apksigner" verify "$apk"
+          printf 'commit=%s\nabi=%s\n' "$(git rev-parse HEAD)" "$abis" > ../../build-info.txt
+          cd ../..
+          sha256sum VeltriX-e2e.apk >> build-info.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            VeltriX-e2e.apk
+            build-info.txt
+          if-no-files-found: error
+          retention-days: 7
+  smoke:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with:
+          ref: 2a8f0d8e0537780f7bfef0bdbe9b883a3b5a2db9
+          path: sandbox
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-spot-loopback-x86_64
+      - name: Start disposable loopback sandbox and seed two owners
+        run: |
+          # Frontend-only draft branches predate the integrated Spot server.
+          backend=backend
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then backend=sandbox/backend; fi
+          npm ci --prefix "$backend"
+          mkdir "$RUNNER_TEMP/native-spot"
+          ln -s "$GITHUB_WORKSPACE/$backend/src" "$RUNNER_TEMP/native-spot/src"
+          cd "$RUNNER_TEMP/native-spot"
+          HOST=127.0.0.1 PORT=8080 LIVE_TRADING_ENABLED=false INDEPENDENT_SPOT_SANDBOX=1 EMAIL_VERIFICATION=off PASSWORD_SCRYPT_COST=14 nohup node src/dev/run-fake.ts > server.log 2>&1 &
+          curl -fsS --retry 25 --retry-connrefused --retry-delay 1 http://127.0.0.1:8080/health
+          node "$GITHUB_WORKSPACE/tools/android-e2e/independent-spot/seed.mjs"
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      # The install script's download sometimes gets a 504 and the step still «passed» — then the test
+      # never ran («maestro: not found»). Download the release zip with retries and FAIL if it is missing.
+      - name: Install Maestro
+        run: |
+          set -euo pipefail
+          for i in 1 2 3 4 5; do
+            if curl -fsSL --retry 3 --retry-all-errors -o /tmp/maestro.zip "https://github.com/mobile-dev-inc/maestro/releases/latest/download/maestro.zip"; then break; fi
+            echo "Maestro download failed (attempt $i), retrying in 20 s"; sleep 20
+          done
+          unzip -q -o /tmp/maestro.zip -d "$HOME/.maestro-dist"
+          echo "$HOME/.maestro-dist/maestro/bin" >> "$GITHUB_PATH"
+          "$HOME/.maestro-dist/maestro/bin/maestro" --version
+      - name: Every screen on Android 14 (390 dp)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          cores: 4
+          ram-size: 4096M
+          disable-animations: true
+          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: |
+            # A slow software-GPU emulator can show «System UI isn't responding» over the app; such
+            # system dialogs are not part of VeltriX, so they are switched off for the test.
+            adb shell settings put global hide_error_dialogs 1
+            adb shell settings put secure anr_show_background 0 || true
+            adb shell wm size 1170x2532
+            adb shell wm density 480
+            adb install VeltriX-e2e.apk
+            adb reverse tcp:8080 tcp:8080
+            mkdir -p evidence
+            maestro test tools/android-e2e/independent-spot/assets-entry.yaml --format junit --output evidence/assets.xml --test-output-dir "$GITHUB_WORKSPACE/evidence" --debug-output "$GITHUB_WORKSPACE/evidence"
+            maestro test tools/android-e2e/tab-keyboard/flow.yaml --format junit --output evidence/tabs.xml --test-output-dir "$GITHUB_WORKSPACE/evidence" --debug-output "$GITHUB_WORKSPACE/evidence"
+            maestro test tools/android-e2e/independent-spot/flow.yaml --format junit --output evidence/report.xml --test-output-dir "$GITHUB_WORKSPACE/evidence" --debug-output "$GITHUB_WORKSPACE/evidence"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: independent-spot-native-evidence
+          path: evidence/
+          retention-days: 7

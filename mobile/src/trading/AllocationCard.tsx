@@ -1,8 +1,10 @@
-import { StyleSheet, Text, View } from 'react-native';
+import { useEffect, useRef } from 'react';
+import { Animated, StyleSheet, Text, View } from 'react-native';
 
 import type { PortfolioAnalytics, PortfolioConcentration } from '../api/contracts';
 import { colors, numeric, palette, radius, spacing, typography } from '../theme';
 import { Card, SectionLabel } from '../ui/kit';
+import { useReduceMotion } from '../ui/motion';
 import { formatDecimal, formatSignedPercent } from './format';
 
 /**
@@ -25,13 +27,33 @@ export function AllocationCard({ analytics, hidden }: { analytics: PortfolioAnal
   const slices = analytics.allocation;
   const level = LEVEL[analytics.concentration];
   const summary = slices.map((s) => `${s.kind === 'cash' ? 'свободно' : s.asset} ${s.sharePercent === null ? 'доля неизвестна' : `${formatDecimal(s.sharePercent, 1, 0)}%`}`).join(', ');
+  const allocationKey = analytics.complete ? slices.map((slice) => `${slice.asset}:${slice.sharePercent}`).join(',') : '';
+  const scale = useRef(new Animated.Value(1)).current;
+  const reduceMotion = useReduceMotion();
+  useEffect(() => {
+    if (reduceMotion || allocationKey === '') {
+      scale.setValue(1);
+      return;
+    }
+    scale.setValue(0.94);
+    const animation = Animated.spring(scale, {
+      toValue: 1,
+      stiffness: 235,
+      damping: 23,
+      mass: 0.85,
+      isInteraction: false,
+      useNativeDriver: true,
+    });
+    animation.start();
+    return () => animation.stop();
+  }, [allocationKey, reduceMotion, scale]);
   let assetIndex = 0;
 
   return (
     <>
       <SectionLabel>Распределение и риск · DEMO</SectionLabel>
       <Card>
-        <View accessible accessibilityLabel={`Распределение демо-счёта: ${summary}`} style={styles.bar}>
+        <Animated.View accessible accessibilityLabel={`Распределение демо-счёта: ${summary}`} style={[styles.bar, { transform: [{ scaleX: scale }] }]}>
           {analytics.complete
             ? slices.map((s) => {
                 const share = Number(s.sharePercent ?? '0');
@@ -40,7 +62,7 @@ export function AllocationCard({ analytics, hidden }: { analytics: PortfolioAnal
                 return <View key={`${s.kind}-${s.asset}`} style={[styles.slice, { flex: share, backgroundColor: color }, s.kind === 'cash' && styles.cashSlice]} />;
               })
             : <View style={[styles.slice, styles.cashSlice, styles.flex]} />}
-        </View>
+        </Animated.View>
 
         <View style={styles.legend}>
           {(() => {

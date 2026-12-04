@@ -1,0 +1,9 @@
+appId: com.veltrix.app
+---
+- tapOn: "Повторить отметку"
+- extendedWaitUntil:
+    visible: "Все уведомления прочитаны."
+    timeout: 30000
+- assertNotVisible: "Непрочитанных: .*"
+- assertNotVisible: "Повторить отметку"
+- takeScreenshot: notifications-confirmed

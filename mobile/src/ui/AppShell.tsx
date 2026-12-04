@@ -1,0 +1,132 @@
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import { usePathname, useRouter, useSegments } from 'expo-router';
+import type { ReactNode } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+
+import { useAuth } from '../auth/AuthProvider';
+import { useNotificationsBadge } from '../notifications/NotificationsProvider';
+import { colors, radius, spacing, typography } from '../theme';
+import { BrandMark } from './Brand';
+import { useLayout } from './layout';
+
+type IconName = keyof typeof MaterialIcons.glyphMap;
+
+interface NavItem {
+  readonly href: string;
+  readonly label: string;
+  readonly icon: IconName;
+  /** Other paths that belong to this section (the coin page belongs to «Рынок»). */
+  readonly match?: readonly string[];
+}
+
+/** One map of the product for the website: every section is one click away from any page. */
+const items: readonly NavItem[] = [
+  { href: '/', label: 'Главная', icon: 'space-dashboard' },
+  { href: '/markets', label: 'Рынки', icon: 'show-chart', match: ['/coin', '/compare', '/favorites'] },
+  { href: '/trade', label: 'Торговля', icon: 'candlestick-chart', match: ['/orderbook', '/futures'] },
+  { href: '/assets', label: 'Активы', icon: 'account-balance-wallet', match: ['/portfolio'] },
+  { href: '/services', label: 'Сервисы', icon: 'apps', match: ['/profile', '/settings', '/notifications', '/history', '/analytics', '/journal', '/assistant', '/support', '/converter', '/education', '/community', '/price-alerts', '/about', '/admin'] },
+];
+
+function isActive(item: NavItem, path: string): boolean {
+  if (item.href === '/') return path === '/' || path === '';
+  return path === item.href || path.startsWith(`${item.href}/`) || (item.match ?? []).some((m) => path === m || path.startsWith(`${m}/`));
+}
+
+/**
+ * Desktop sidebar (≥ 1024 px): the same sections as the mobile tabs. Below 1200 px it folds to an icon
+ * rail so the terminal keeps its width; labels stay available to screen readers and as tooltips.
+ */
+export function AppSidebar() {
+  const router = useRouter();
+  const path = usePathname();
+  const { width } = useLayout();
+  const { unreadCount } = useNotificationsBadge();
+  // The terminal takes every pixel it can: there the sidebar is always the icon rail.
+  const rail = width < 1200 || path === '/trade' || path.startsWith('/trade/');
+  return (
+    <View style={[styles.bar, rail && styles.rail]} role="navigation">
+      <Pressable accessibilityRole="link" accessibilityLabel="VeltriX — главная" onPress={() => router.navigate('/')} style={[styles.brand, rail && styles.brandRail]}>
+        <BrandMark size={rail ? 34 : 30} wordmark={!rail} />
+      </Pressable>
+      <View style={styles.group}>
+          {items.map((item) => {
+            const active = isActive(item, path);
+            const badge = item.href === '/services' && unreadCount > 0 ? unreadCount : undefined;
+            return (
+              <Pressable
+                key={item.href}
+                accessibilityRole="link"
+                accessibilityState={{ selected: active }}
+                accessibilityLabel={badge !== undefined ? `${item.label}, непрочитанных: ${badge}` : item.label}
+                // Web-only tooltip of react-native-web (ignored on Android).
+                {...(rail ? ({ title: item.label } as object) : {})}
+                onPress={() => router.navigate(item.href as never)}
+                style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [styles.item, rail && styles.itemRail, active && styles.itemActive, (pressed || hovered) && !active && styles.itemHover]}
+              >
+                {active ? <View style={styles.activeTick} /> : null}
+                <MaterialIcons name={item.icon} size={20} color={active ? colors.accent : colors.textSecondary} />
+                {rail ? null : <Text style={[typography.bodyStrong, styles.itemText, { color: active ? colors.textPrimary : colors.textSecondary }]}>{item.label}</Text>}
+                {badge !== undefined ? (
+                  <View style={[styles.badge, rail && styles.badgeRail]}>
+                    <Text style={styles.badgeText}>{badge > 99 ? '99+' : badge}</Text>
+                  </View>
+                ) : null}
+              </Pressable>
+            );
+          })}
+      </View>
+      <View style={styles.flex} />
+      {rail ? (
+        <View style={styles.demoRail} accessibilityLabel="DEMO: виртуальный баланс, реальных денег нет">
+          <Text style={[typography.micro, styles.demoTitle]}>DEMO</Text>
+        </View>
+      ) : (
+        <View style={styles.demo}>
+          <Text style={[typography.micro, styles.demoTitle]}>DEMO-режим</Text>
+          <Text style={[typography.caption, styles.muted]}>Виртуальный баланс. Реальных денег, депозитов и выводов нет.</Text>
+        </View>
+      )}
+    </View>
+  );
+}
+
+export function DesktopShell({ children }: { children: ReactNode }) {
+  const { desktop } = useLayout();
+  const { state } = useAuth();
+  const segments = useSegments();
+  const framed = desktop && state.status === 'signedIn' && segments[0] !== '(auth)';
+  if (!framed) return <>{children}</>;
+  return (
+    <View style={styles.shell}>
+      <AppSidebar />
+      <View style={styles.main}>
+        <View style={styles.flex}>{children}</View>
+      </View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  shell: { flex: 1, flexDirection: 'row', backgroundColor: colors.backgroundDeep },
+  main: { flex: 1, minWidth: 0 },
+  flex: { flex: 1 },
+  bar: { width: 236, paddingVertical: spacing.lg, paddingHorizontal: spacing.md, gap: spacing.xs, backgroundColor: colors.surfaceSunken, borderRightWidth: StyleSheet.hairlineWidth, borderRightColor: colors.hairlineStrong },
+  rail: { width: 76, paddingHorizontal: spacing.sm, alignItems: 'center' },
+  brand: { paddingHorizontal: spacing.sm, paddingBottom: spacing.md },
+  brandRail: { paddingHorizontal: 0 },
+  group: { gap: 2, marginTop: spacing.sm, alignSelf: 'stretch' },
+  item: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, minHeight: 42, paddingHorizontal: spacing.md, borderRadius: radius.md, borderWidth: 1, borderColor: 'transparent' },
+  itemRail: { justifyContent: 'center', paddingHorizontal: 0, minHeight: 46 },
+  itemActive: { backgroundColor: colors.accentSoft, borderColor: 'rgba(198, 255, 0, 0.18)' },
+  itemHover: { backgroundColor: colors.surface },
+  itemText: { flexShrink: 1 },
+  activeTick: { position: 'absolute', left: -spacing.md + 2, top: 11, bottom: 11, width: 3, borderRadius: 2, backgroundColor: colors.accent },
+  badge: { marginLeft: 'auto', minWidth: 20, height: 20, borderRadius: 10, paddingHorizontal: 6, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' },
+  badgeRail: { position: 'absolute', top: 4, right: 8, marginLeft: 0, minWidth: 16, height: 16, paddingHorizontal: 3 },
+  badgeText: { fontSize: 11, fontWeight: '800', color: colors.textOnAccent },
+  demo: { gap: 4, padding: spacing.md, borderRadius: radius.md, borderWidth: 1, borderColor: colors.hairlineStrong, backgroundColor: colors.surfaceSunken, alignSelf: 'stretch' },
+  demoRail: { paddingVertical: spacing.xs, paddingHorizontal: spacing.xs, borderRadius: radius.sm, borderWidth: 1, borderColor: 'rgba(255, 181, 71, 0.4)' },
+  demoTitle: { color: colors.warning },
+  muted: { color: colors.textTertiary },
+});

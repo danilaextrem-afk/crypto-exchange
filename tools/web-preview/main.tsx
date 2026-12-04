@@ -22,6 +22,11 @@ import RegisterRoute from '../../mobile/app/(auth)/register';
 import CoinRoute from '../../mobile/app/coin/[id]';
 import OrderBookRoute from '../../mobile/app/orderbook/[symbol]';
 import HistoryRoute from '../../mobile/app/history';
+import AnalyticsRoute from '../../mobile/app/analytics';
+import JournalRoute from '../../mobile/app/journal';
+import AssetsRoute from '../../mobile/app/(tabs)/assets';
+import ServicesRoute from '../../mobile/app/(tabs)/services';
+import AdminRoute from '../../mobile/app/admin';
 import FavoritesRoute from '../../mobile/app/favorites';
 import ConverterRoute from '../../mobile/app/converter';
 import PriceAlertsRoute from '../../mobile/app/price-alerts';
@@ -30,6 +35,10 @@ import SettingsRoute from '../../mobile/app/settings';
 import AssistantRoute from '../../mobile/app/assistant';
 import CompareRoute from '../../mobile/app/compare';
 import SupportRoute from '../../mobile/app/support';
+import AboutRoute from '../../mobile/app/about';
+import CommunityRoute from '../../mobile/app/community';
+import EducationRoute from '../../mobile/app/education';
+import FuturesRoute from '../../mobile/app/futures';
 
 const ReactDOM = (globalThis as unknown as { ReactDOM: { createRoot(el: Element): { render(node: unknown): void } } }).ReactDOM;
 
@@ -46,6 +55,11 @@ const ROUTES: RouteTable = {
   'coin/[id]': CoinRoute,
   'orderbook/[symbol]': OrderBookRoute,
   history: HistoryRoute,
+  '(tabs)/assets': AssetsRoute,
+  '(tabs)/services': ServicesRoute,
+  analytics: AnalyticsRoute,
+  journal: JournalRoute,
+  admin: AdminRoute,
   favorites: FavoritesRoute,
   converter: ConverterRoute,
   'price-alerts': PriceAlertsRoute,
@@ -54,6 +68,10 @@ const ROUTES: RouteTable = {
   assistant: AssistantRoute,
   compare: CompareRoute,
   support: SupportRoute,
+  about: AboutRoute,
+  community: CommunityRoute,
+  education: EducationRoute,
+  futures: FuturesRoute,
 };
 
 function NotificationBanner() {

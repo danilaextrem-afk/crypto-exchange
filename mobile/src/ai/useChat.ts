@@ -5,6 +5,7 @@ import { ApiError } from '../api/client';
 import type { AiLanguage } from '../api/client';
 import type { AiConversation, AiProduct } from '../api/contracts';
 import { api } from '../api/runtime';
+import { getMarketFocus } from './marketFocus';
 import { chatReducer, describeSendFailure, emptyChat, newClientMessageId } from './chatState';
 import type { ChatState, SendFailure } from './chatState';
 
@@ -145,7 +146,7 @@ export function useChat(product: AiProduct, initialUsed: number): Chat {
           setConversations((list) => [created, ...list.filter((c) => c.id !== created.id)]);
           void remember(product, conversationId);
         }
-        const reply = await api.sendMessage(conversationId, text, localId, languageRef.current);
+        const reply = await api.sendMessage(conversationId, text, localId, languageRef.current, product === 'assistant' ? getMarketFocus() : {});
         // The user may have switched to another dialog meanwhile: the answer is stored, nothing to show here.
         if (!mounted.current || stateRef.current.conversationId !== conversationId) return;
         dispatch({ type: 'sent', localId, reply });

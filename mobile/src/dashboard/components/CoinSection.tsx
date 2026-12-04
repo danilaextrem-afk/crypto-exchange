@@ -1,7 +1,8 @@
+import { colors, elevation, radius } from '../../theme';
 import { ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { dashboardColors, dashboardRadius, dashboardSpacing } from '../theme';
+import { dashboardColors, dashboardSpacing } from '../theme';
 import type { DashboardCoin } from '../types';
 import { CoinListRow } from './CoinListRow';
 
@@ -17,6 +18,8 @@ interface CoinSectionProps {
   footer?: ReactNode;
   /** Вместо списка (например, идёт загрузка). */
   placeholder?: ReactNode;
+  /** Already on a black sheet: no own card, just the list. */
+  flat?: boolean;
 }
 
 /** Карточка со списком монет: заголовок, строки, пустое состояние. */
@@ -30,9 +33,10 @@ export function CoinSection({
   onAction,
   footer,
   placeholder,
+  flat = false,
 }: CoinSectionProps) {
   return (
-    <View style={styles.card}>
+    <View style={flat ? styles.flat : styles.card}>
       <View style={styles.header}>
         <View style={styles.headerText}>
           <Text style={styles.title}>{title}</Text>
@@ -60,15 +64,18 @@ export function CoinSection({
 
 const styles = StyleSheet.create({
   card: {
-    backgroundColor: dashboardColors.surface,
-    borderColor: dashboardColors.border,
+    // Design v3: lists sit on a black sheet with a big radius, under the lime header.
+    backgroundColor: colors.blackSheet,
+    boxShadow: elevation.panel,
+    borderColor: colors.hairline,
     borderWidth: 1,
-    borderRadius: dashboardRadius.lg,
+    borderRadius: radius.xxl,
     paddingHorizontal: dashboardSpacing.lg,
     paddingTop: dashboardSpacing.lg,
     paddingBottom: dashboardSpacing.xs,
     flex: 1,
   },
+  flat: { paddingTop: dashboardSpacing.sm },
   header: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between' },
   headerText: { flex: 1, marginRight: dashboardSpacing.md },
   title: { color: dashboardColors.textPrimary, fontSize: 17, fontWeight: '800' },

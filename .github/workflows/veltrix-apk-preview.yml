@@ -1,0 +1,204 @@
+name: VeltriX fresh Android APK
+on:
+  push:
+    branches: [veltrix-final-release, dev1/independent-combined-qa, dev2/premium-design-system]
+    paths: ['.github/workflows/veltrix-apk-preview.yml']
+  pull_request:
+    branches: [veltrix-final-release, dev2/release-bootstrap-qa, dev2/independent-exchange-app, dev1/independent-spot-settlement, dev1/independent-combined-qa, dev2/market-watchlist, dev2/independent-release-qa, dev2/premium-design-system]
+    paths: ['mobile/**', 'backend/**', 'tools/**', '.github/workflows/veltrix-apk-preview.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  EXPO_PUBLIC_VELTRIX_API_URL: https://veltrix-release-staging.onrender.com
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            mobile/package-lock.json
+      - name: Install
+        run: |
+          npm ci --prefix backend
+          npm ci --prefix mobile
+      - name: Typecheck (server, app with stubs)
+        run: npm run typecheck --prefix backend
+      - name: Typecheck (app with real Expo types)
+        working-directory: mobile
+        run: npx tsc --noEmit
+      - name: Lint
+        working-directory: mobile
+        run: npx expo lint
+      - name: Server tests
+        run: npm test --prefix backend
+      - name: App logic tests
+        run: npm run test:mobile --prefix backend
+      - name: Dependency audit (report only)
+        run: |
+          npm audit --prefix backend --omit=dev || true
+          npm audit --prefix mobile --omit=dev || true
+
+  web:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            mobile/package-lock.json
+      - name: Install app and browser test dependencies
+        run: |
+          npm ci --prefix backend
+          npm ci --prefix mobile
+          npm install --prefix tools/web-preview --no-save --no-audit --no-fund playwright@1.63.0 esbuild@0.28.2 react@19.1.0 react-dom@19.1.0
+          npx --prefix tools/web-preview playwright install --with-deps chromium
+      - name: Test the Web and PWA build against the combined backend
+        run: node tools/web-site/e2e.mjs
+      - name: Test the mobile application in the browser
+        run: |
+          node tools/web-preview/build.mjs
+          node tools/web-preview/e2e.mjs
+      - name: Package the tested Web and PWA build
+        working-directory: tools/web-site/dist
+        run: zip -qr ../../../VeltriX-web-preview.zip .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VeltriX-preview-web-pwa
+          path: VeltriX-web-preview.zip
+          if-no-files-found: error
+          retention-days: 14
+
+  android:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      VELTRIX_APP_VARIANT: staging
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4   # caches the Gradle distribution and dependencies between runs
+      - name: Install app dependencies
+        run: npm ci --prefix mobile
+      - name: Require configured and reachable public API
+        run: node tools/deploy-check/public-api.mjs
+      - name: Generate the native Android project
+        working-directory: mobile
+        run: |
+          npx expo prebuild --platform android --no-install --clean
+          # services.gradle.org timed out at the wrapper's 10 s limit on 9 Nov: give it 2 minutes.
+          sed -i 's/^networkTimeout=.*/networkTimeout=120000/' android/gradle/wrapper/gradle-wrapper.properties
+          grep -q '^networkTimeout' android/gradle/wrapper/gradle-wrapper.properties || echo 'networkTimeout=120000' >> android/gradle/wrapper/gradle-wrapper.properties
+      - name: Build internal preview APK and AAB
+        working-directory: mobile/android
+        # Phones are arm64; x86_64 is only for the emulator test below.
+        # The Gradle download from GitHub returned 504 twice on 9 Nov: retry instead of failing the build.
+        run: |
+          for i in 1 2 3 4; do ./gradlew --no-daemon -PreactNativeArchitectures=arm64-v8a,x86_64 assembleRelease bundleRelease && exit 0; echo "::warning::gradle attempt $i failed, retrying"; sleep $((i * 30)); done
+          exit 1
+      - name: Inspect
+        run: |
+          cp mobile/android/app/build/outputs/apk/release/app-release.apk VeltriX.apk
+          cp mobile/android/app/build/outputs/bundle/release/app-release.aab VeltriX.aab
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+          ls -l VeltriX.apk VeltriX.aab
+          sha256sum VeltriX.apk VeltriX.aab
+          "$BT/aapt2" dump badging VeltriX.apk | grep -E "^(package|sdkVersion|targetSdkVersion|uses-permission|native-code|application-label:)"
+          "$BT/apksigner" verify --verbose --print-certs VeltriX.apk | grep -E "^Verified|Signer #1 certificate (DN|SHA-256)"
+          # No secrets may be compiled into the app.
+          unzip -p VeltriX.apk assets/index.android.bundle > bundle.hbc
+          grep -aFq -- "$EXPO_PUBLIC_VELTRIX_API_URL" bundle.hbc || { echo '::error::Public API URL missing from APK bundle'; exit 1; }
+          if grep -aE "sk-ant-|gsk_[A-Za-z0-9]{20}|x-api-key|api\.anthropic\.com|api\.groq\.com|api\.resend\.com|OPS_TOKEN|AI_API_KEY" bundle.hbc; then echo "::error::secret-like string in the bundle"; exit 1; fi
+          echo "bundle: no secret-like strings"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VeltriX-preview-apk
+          path: VeltriX.apk
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VeltriX-preview-aab
+          path: VeltriX.aab
+          retention-days: 14
+
+  android-public-smoke:
+    needs: android
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      SMOKE_EMAIL: android-smoke-${{ github.run_id }}-${{ github.run_attempt }}@example.com
+      MAESTRO_CLI_NO_ANALYTICS: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: VeltriX-preview-apk
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install UI test runner and enable KVM
+        run: |
+          curl -fsSL --retry 3 --retry-all-errors -o "$RUNNER_TEMP/maestro.zip" https://github.com/mobile-dev-inc/maestro/releases/latest/download/maestro.zip
+          unzip -q "$RUNNER_TEMP/maestro.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/maestro/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/maestro/bin/maestro" --version
+          printf '%s\n' 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          password="$(openssl rand -hex 21)a7"
+          echo "::add-mask::$password"
+          echo "SMOKE_PASSWORD=$password" >> "$GITHUB_ENV"
+      - name: Clean installation, HTTPS onboarding and persisted session
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          cores: 4
+          ram-size: 4096M
+          disable-animations: true
+          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: |
+            adb shell settings put global hide_error_dialogs 1
+            adb shell settings put secure anr_show_background 0
+            adb install VeltriX.apk
+            mkdir -p android-smoke
+            maestro test tools/android-e2e/public-smoke.yaml -e EMAIL="$SMOKE_EMAIL" -e PASSWORD="$SMOKE_PASSWORD" --format junit --output android-smoke/report.xml --test-output-dir "$GITHUB_WORKSPACE/android-smoke"
+      - name: Require all Android smoke screenshots
+        # The emulator action runs each script line as a separate shell command.
+        run: |
+          for screenshot in 01-welcome 02-demo-home 03-portfolio 04-session-restored 05-assets 06-native-spot 07-services-search 08-own-markets 09-watchlist 10-terminal-lite 11-terminal-full-chart 12-terminal-pro; do
+            test -n "$(find android-smoke -name "${screenshot}.png" -print -quit)" || { echo "::error::Missing screenshot ${screenshot}.png"; exit 1; }
+          done
+      - name: Remove the temporary smoke-test account
+        if: always() && env.SMOKE_PASSWORD != ''
+        run: node tools/deploy-check/remove-smoke-account.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: VeltriX-android-public-smoke
+          path: android-smoke/
+          if-no-files-found: warn
+          retention-days: 14

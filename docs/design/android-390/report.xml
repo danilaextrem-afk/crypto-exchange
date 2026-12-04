@@ -1,0 +1,8 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<testsuites>
+  <testsuite name="Test Suite" device="test" tests="1" failures="1" time="924.869" timestamp="2026-11-10T22:50:14">
+    <testcase id="flow" name="flow" classname="flow" file="flow.yaml" time="924.696" timestamp="2026-11-10T22:50:15" status="ERROR">
+      <failure>No visible element found: "Лимит"</failure>
+    </testcase>
+  </testsuite>
+</testsuites>

@@ -1,7 +1,6 @@
 name: VeltriX — tests, Android APK/AAB, emulator smoke test
 
-# Ветка veltrix: проект VeltriX (сервер + мобильное приложение Expo). FreeVPN в этом репозитории
-# живёт в своих ветках и этим сценарием не затрагивается.
+# Проект VeltriX (сервер + мобильное приложение Expo).
 #
 # 1. verify  — проверка типов, линтер, все тесты сервера и логики приложения, аудит зависимостей.
 # 2. android — `expo prebuild` + Gradle: release APK (для установки) и AAB (для Google Play).
@@ -11,9 +10,13 @@ name: VeltriX — tests, Android APK/AAB, emulator smoke test
 
 on:
   push:
-    branches: [veltrix]
-    paths-ignore: ["**.md", "docs/**", ".github/workflows/veltrix-release.yml", ".github/workflows/veltrix-ai-live.yml", "RELEASE_VERSION"]
+    branches: [veltrix, veltrix-final-release]
+    paths-ignore: ["**.md", "docs/**", ".github/workflows/veltrix-release.yml", ".github/workflows/veltrix-final-release.yml", ".github/workflows/veltrix-ai-live.yml", "RELEASE_VERSION"]
   workflow_dispatch:
+
+# Least privilege: nothing here writes to the repository. The docker job adds packages: write itself.
+permissions:
+  contents: read
 
 concurrency:
   group: veltrix-${{ github.ref }}
@@ -84,8 +87,8 @@ jobs:
         with:
           name: screens-website
           path: |
-            tools/web-site/screens
-            tools/web-preview/screens
+            artifacts/browser/site
+            artifacts/browser/app
           retention-days: 14
       - name: Package the production website
         run: |
@@ -141,7 +144,7 @@ jobs:
           docker export scan | tar -t > files.txt
           docker rm scan >/dev/null
           if grep -E '(^|/)\.env$|\.pem$|\.jks$|\.keystore$|id_rsa' files.txt; then echo "::error::secret-like file in the image"; exit 1; fi
-          docker run --rm --entrypoint sh veltrix:ci -c "grep -rIlE 'sk-ant-[A-Za-z0-9]|AKIA[0-9A-Z]{16}|-----BEGIN (RSA |EC )?PRIVATE KEY' /app/backend/dist /app/site || true" | tee secrets.txt
+          docker run --rm --entrypoint sh veltrix:ci -c "grep -rIlE 'sk-ant-[A-Za-z0-9]|gsk_[A-Za-z0-9]{20}|AKIA[0-9A-Z]{16}|-----BEGIN (RSA |EC )?PRIVATE KEY' /app/backend/dist /app/site || true" | tee secrets.txt
           test ! -s secrets.txt
           docker run --rm --entrypoint sh veltrix:ci -c 'id -u; ls -ld /data'
           echo "No secrets in the image; it runs as uid 1000 (not root)."
@@ -225,11 +228,13 @@ jobs:
           else
             echo "Live AI tests with $AI_BASE_URL, model $AI_MODEL (key from the repository secret)."
           fi
-      - name: "Live: Phase 6 requirements (RU/EN, market context, portfolio, chart, no trades, no invented news, support docs, operator hand-over, privacy)"
-        run: npm run test:ai-live:phase6 --prefix backend
-      - name: "Live: the full pipeline suite (context, long dialogs, replay, prompt injection, secrets, limits, errors, monitoring)"
+      # The free Groq tier allows ~200K tokens a day; the full live suites take most of it. A build runs
+      # only the economical check (3 model calls); the full suites run from the quick live workflow by hand.
+      - name: "Live: economical check of real model answers (3 calls: account+history+chart, no data, Support)"
+        run: npm run test:ai-live:smoke --prefix backend
+      - name: Questions and answers of the live AI run (for review in the log)
         if: always()
-        run: npm run test:ai-live --prefix backend
+        run: cat backend/tests-live/*.md 2>/dev/null || echo "no report"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -280,15 +285,23 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4   # caches the Gradle distribution and dependencies between runs
       - name: Install app dependencies
         run: npm ci --prefix mobile
+      - name: Require configured and reachable public API
+        env:
+          EXPO_PUBLIC_VELTRIX_API_URL: ${{ vars.VELTRIX_API_URL }}
+        run: node tools/deploy-check/public-api.mjs
       - name: Generate the native Android project
         working-directory: mobile
         env:
-          # Optional: a server address compiled in (repository variable). Without it the app asks for
-          # the address on the first screen. Not a secret: never put keys here.
+          # Required public backend URL, not a secret. Never put credentials here.
           EXPO_PUBLIC_VELTRIX_API_URL: ${{ vars.VELTRIX_API_URL }}
-        run: npx expo prebuild --platform android --no-install --clean
+        run: |
+          npx expo prebuild --platform android --no-install --clean
+          # services.gradle.org timed out at the wrapper's 10 s limit on 9 Nov: give it 2 minutes.
+          sed -i 's/^networkTimeout=.*/networkTimeout=120000/' android/gradle/wrapper/gradle-wrapper.properties
+          grep -q '^networkTimeout' android/gradle/wrapper/gradle-wrapper.properties || echo 'networkTimeout=120000' >> android/gradle/wrapper/gradle-wrapper.properties
       - name: Prepare signing key
         env:
           KEYSTORE_BASE64: ${{ secrets.VELTRIX_KEYSTORE_BASE64 }}
@@ -296,11 +309,12 @@ jobs:
           KEY_ALIAS: ${{ secrets.VELTRIX_KEY_ALIAS }}
         working-directory: mobile/android
         run: |
-          # With repository secrets: a permanent key, updates install over the old version.
-          # Without them: Expo's template debug key (fine for testing, NOT for a store release).
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > app/release.jks
-            cat >> gradle.properties <<EOF
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ]; then
+            echo "::error::Release signing credentials are required."
+            exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | base64 -d > app/release.jks
+          cat >> gradle.properties <<EOF
           VELTRIX_UPLOAD_STORE_FILE=release.jks
           VELTRIX_UPLOAD_STORE_PASSWORD=$KEYSTORE_PASSWORD
           VELTRIX_UPLOAD_KEY_ALIAS=$KEY_ALIAS
@@ -317,18 +331,25 @@ jobs:
                       keyAlias VELTRIX_UPLOAD_KEY_ALIAS
                       keyPassword VELTRIX_UPLOAD_KEY_PASSWORD
                   }""", 1)
-          s = re.sub(r"(release \{[^{}]*?)signingConfig signingConfigs\.debug", r"\1signingConfig signingConfigs.release", s, count=1, flags=re.S)
+          s, changed = re.subn(r"(release \{[^{}]*?)signingConfig signingConfigs\.debug", r"\1signingConfig signingConfigs.release", s, count=1, flags=re.S)
+          if changed != 1:
+              raise SystemExit('Could not attach the release signing configuration.')
           open(p, 'w').write(s)
           PY
-            echo "Signed with the permanent key from repository secrets."
-          else
-            echo "::warning::No VELTRIX_KEYSTORE_BASE64 secret: the APK is signed with the Expo template debug key (testing only)."
-          fi
+
       - name: Build release APK and AAB
         working-directory: mobile/android
+        env:
+          # EXPO_PUBLIC_ values are inlined when Gradle bundles the JavaScript.
+          EXPO_PUBLIC_VELTRIX_API_URL: ${{ vars.VELTRIX_API_URL }}
         # Phones are arm64; x86_64 is only for the emulator test below.
-        run: ./gradlew --no-daemon -PreactNativeArchitectures=arm64-v8a,x86_64 assembleRelease bundleRelease
+        # The Gradle download from GitHub returned 504 twice on 9 Nov: retry instead of failing the build.
+        run: |
+          for i in 1 2 3 4; do ./gradlew --no-daemon -PreactNativeArchitectures=arm64-v8a,x86_64 assembleRelease bundleRelease && exit 0; echo "::warning::gradle attempt $i failed, retrying"; sleep $((i * 30)); done
+          exit 1
       - name: Inspect
+        env:
+          EXPO_PUBLIC_VELTRIX_API_URL: ${{ vars.VELTRIX_API_URL }}
         run: |
           cp mobile/android/app/build/outputs/apk/release/app-release.apk VeltriX.apk
           cp mobile/android/app/build/outputs/bundle/release/app-release.aab VeltriX.aab
@@ -339,7 +360,8 @@ jobs:
           "$BT/apksigner" verify --verbose --print-certs VeltriX.apk | grep -E "^Verified|Signer #1 certificate (DN|SHA-256)"
           # No secrets may be compiled into the app.
           unzip -p VeltriX.apk assets/index.android.bundle > bundle.hbc
-          if grep -aE "sk-ant-|x-api-key|api\.anthropic\.com|api\.resend\.com|OPS_TOKEN" bundle.hbc; then echo "::error::secret-like string in the bundle"; exit 1; fi
+          grep -aFq -- "$EXPO_PUBLIC_VELTRIX_API_URL" bundle.hbc || { echo '::error::Public API URL missing from APK bundle'; exit 1; }
+          if grep -aE "sk-ant-|gsk_[A-Za-z0-9]{20}|x-api-key|api\.anthropic\.com|api\.groq\.com|api\.resend\.com|OPS_TOKEN|AI_API_KEY" bundle.hbc; then echo "::error::secret-like string in the bundle"; exit 1; fi
           echo "bundle: no secret-like strings"
       - uses: actions/upload-artifact@v4
         with:
@@ -388,7 +410,7 @@ jobs:
             adb exec-out screencap -p > launch.png
             adb logcat -d > logcat.txt
             adb shell pidof com.veltrix.app || (echo "::error::app process is not running"; tail -n 200 logcat.txt; exit 1)
-            if grep -E "FATAL EXCEPTION|AndroidRuntime: Process: com.veltrix.app" logcat.txt; then echo "::error::crash in logcat"; exit 1; fi
+            if grep -E "FATAL EXCEPTION" logcat.txt >/dev/null; then echo "--- every FATAL EXCEPTION with its process and stack:"; grep -n -A40 "FATAL EXCEPTION" logcat.txt | head -200; fi; if grep -E -A3 "FATAL EXCEPTION" logcat.txt | grep -q "Process: com.veltrix.app"; then echo "::error::VeltriX crashed (stack above)"; exit 1; fi
             adb shell dumpsys activity activities | grep -m1 -E "mResumedActivity|topResumedActivity" | tee resumed.txt
             grep -q "com.veltrix.app" resumed.txt || (echo "::error::VeltriX is not in the foreground"; exit 1)
             echo "Launched without Expo Go, no crash after 30 s."

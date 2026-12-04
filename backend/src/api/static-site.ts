@@ -53,9 +53,12 @@ const SECURITY_HEADERS = {
 
 export class StaticSite {
   private readonly root: string;
+  /** Security headers of every answer; with `hstsMaxAgeSeconds > 0` also Strict-Transport-Security (Phase 10). */
+  private readonly securityHeaders: Record<string, string>;
 
-  constructor(root: string) {
+  constructor(root: string, hstsMaxAgeSeconds = 0) {
     this.root = resolve(root);
+    this.securityHeaders = hstsMaxAgeSeconds > 0 ? { ...SECURITY_HEADERS, 'strict-transport-security': `max-age=${hstsMaxAgeSeconds}` } : { ...SECURITY_HEADERS };
   }
 
   /** Paths the site serves: everything except the API and the WebSocket. */
@@ -65,20 +68,20 @@ export class StaticSite {
 
   async serve(req: IncomingMessage, res: ServerResponse, pathname: string): Promise<number> {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
-      res.writeHead(405, { allow: 'GET, HEAD', ...SECURITY_HEADERS }).end();
+      res.writeHead(405, { allow: 'GET, HEAD', ...this.securityHeaders }).end();
       return 405;
     }
     let decoded: string;
     try {
       decoded = decodeURIComponent(pathname);
     } catch {
-      res.writeHead(400, SECURITY_HEADERS).end();
+      res.writeHead(400, this.securityHeaders).end();
       return 400;
     }
     const file = this.resolveFile(decoded);
     if (file === null) {
       // Dot files (.env, .git) and paths outside the build folder: a plain 404, never the app shell.
-      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8', ...SECURITY_HEADERS }).end('Not found');
+      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8', ...this.securityHeaders }).end('Not found');
       return 404;
     }
     let target = await this.existing(file);
@@ -86,7 +89,7 @@ export class StaticSite {
     // A missing file WITH an extension is a real 404 (a broken asset must not get HTML).
     if (target === null && extname(decoded) === '') target = await this.existing(join(this.root, 'index.html'));
     if (target === null) {
-      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8', ...SECURITY_HEADERS }).end('Not found');
+      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8', ...this.securityHeaders }).end('Not found');
       return 404;
     }
     const immutable = target.includes(`${sep}_expo${sep}static${sep}`) || target.includes(`${sep}assets${sep}`);
@@ -94,7 +97,7 @@ export class StaticSite {
       'content-type': TYPES[extname(target).toLowerCase()] ?? 'application/octet-stream',
       // Hashed bundles never change; the HTML shell must always be revalidated to pick up a release.
       'cache-control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache',
-      ...SECURITY_HEADERS,
+      ...this.securityHeaders,
     };
     const info = await stat(target);
     res.writeHead(200, { ...headers, 'content-length': String(info.size) });

@@ -1,0 +1,81 @@
+export interface IndependentSpotMarket {
+  readonly symbol: string;
+  readonly tickSize: string;
+  readonly qtyStep: string;
+  readonly minQty: string;
+  readonly minNotional: string;
+  readonly base: string;
+  readonly quote: string;
+}
+
+export interface IndependentSpotLevel {
+  readonly price: string;
+  readonly quantity: string;
+}
+
+export interface IndependentSpotBook {
+  readonly symbol: string;
+  readonly sequence: string;
+  readonly serverTime: number;
+  readonly bids: readonly IndependentSpotLevel[];
+  readonly asks: readonly IndependentSpotLevel[];
+}
+
+const assetCode = /^[A-Z0-9]{1,16}$/;
+const decimal = /^(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/;
+const sequence = /^(?:0|[1-9][0-9]*)$/;
+
+function object(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown> : undefined;
+}
+
+function asset(value: unknown): value is string {
+  return typeof value === 'string' && assetCode.test(value);
+}
+
+function amount(value: unknown): value is string {
+  return typeof value === 'string' && decimal.test(value) && /[1-9]/.test(value);
+}
+
+export function parseIndependentSpotMarkets(value: unknown): IndependentSpotMarket[] | null {
+  const entries = object(value)?.items;
+  if (!Array.isArray(entries)) return null;
+  const result: IndependentSpotMarket[] = [];
+  const seen = new Set<string>();
+  for (const raw of entries) {
+    const row = object(raw);
+    if (!row || !asset(row.base) || !asset(row.quote) || row.base === row.quote ||
+        row.symbol !== row.base + row.quote || row.state !== 'AVAILABLE' ||
+        !amount(row.tickSize) || !amount(row.qtyStep) || !amount(row.minQty) ||
+        typeof row.minNotional !== 'string' || !decimal.test(row.minNotional) ||
+        seen.has(row.symbol)) return null;
+    seen.add(row.symbol);
+    result.push({ symbol: row.symbol, base: row.base, quote: row.quote, tickSize: row.tickSize,
+      qtyStep: row.qtyStep, minQty: row.minQty, minNotional: row.minNotional });
+  }
+  return result;
+}
+
+function levels(value: unknown): IndependentSpotLevel[] | null {
+  if (!Array.isArray(value)) return null;
+  const result: IndependentSpotLevel[] = [];
+  for (const raw of value) {
+    const row = object(raw);
+    if (!row || !amount(row.price) || !amount(row.quantity)) return null;
+    result.push({ price: row.price, quantity: row.quantity });
+  }
+  return result;
+}
+
+export function parseIndependentSpotBook(value: unknown, symbol: string): IndependentSpotBook | null {
+  const row = object(value);
+  if (!row || row.symbol !== symbol ||
+      typeof row.sequence !== 'string' || !sequence.test(row.sequence) ||
+      typeof row.serverTime !== 'number' || !Number.isSafeInteger(row.serverTime) ||
+      row.serverTime <= 0 || row.serverTime >= 8.64e15) return null;
+  const bids = levels(row.bids);
+  const asks = levels(row.asks);
+  if (!bids || !asks) return null;
+  return { symbol, sequence: row.sequence, serverTime: row.serverTime, bids, asks };
+}

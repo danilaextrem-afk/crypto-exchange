@@ -1,0 +1,96 @@
+export interface IndependentSpotBalance {
+  readonly asset: string;
+  readonly available: string;
+  readonly locked: string;
+}
+
+export type IndependentSpotOrderStatus = 'OPEN' | 'PARTIALLY_FILLED' | 'FILLED' | 'CANCELLED';
+
+export interface IndependentSpotOrder {
+  readonly id: string;
+  readonly symbol: string;
+  readonly side: 'BUY' | 'SELL';
+  readonly limitPrice: string;
+  readonly quantity: string;
+  readonly filledQuantity: string;
+  readonly remainingQuantity: string;
+  readonly cancelledQuantity: string;
+  readonly timeInForce: 'GTC' | 'IOC' | 'FOK' | 'POST_ONLY';
+  readonly status: IndependentSpotOrderStatus;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
+export interface IndependentSpotOrderPage {
+  readonly items: readonly IndependentSpotOrder[];
+  readonly nextCursor: string | null;
+}
+
+const decimal = /^(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/;
+const asset = /^[A-Z0-9]{2,24}$/;
+const maxSequence = '9223372036854775807';
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown> : undefined;
+}
+
+function amount(value: unknown): value is string {
+  return typeof value === 'string' && decimal.test(value);
+}
+
+function timestamp(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 8.64e15;
+}
+
+/** Signed-64-bit positive order IDs and cursors. Never round-trip via Number. */
+export function independentSpotSequence(value: unknown): value is string {
+  return typeof value === 'string' && /^[1-9][0-9]{0,18}$/.test(value) &&
+    (value.length < maxSequence.length || value <= maxSequence);
+}
+
+function strictlyBefore(value: string, before: string): boolean {
+  return value.length < before.length || (value.length === before.length && value < before);
+}
+
+export function parseIndependentSpotBalances(value: unknown): IndependentSpotBalance[] | null {
+  const body = record(value);
+  if (!body || !timestamp(body.serverTime) || !Array.isArray(body.balances)) return null;
+  const seen = new Set<string>();
+  const result: IndependentSpotBalance[] = [];
+  for (const raw of body.balances) {
+    const row = record(raw);
+    if (!row || row.account !== 'spot' || typeof row.asset !== 'string' || !asset.test(row.asset) ||
+        seen.has(row.asset) || !amount(row.available) || !amount(row.locked)) return null;
+    seen.add(row.asset);
+    result.push({ asset: row.asset, available: row.available, locked: row.locked });
+  }
+  return result;
+}
+
+export function parseIndependentSpotOrders(value: unknown, before: string | null, limit: number): IndependentSpotOrderPage | null {
+  const body = record(value);
+  if (!body || !Array.isArray(body.items) || body.items.length > limit ||
+      (body.nextCursor !== null && !independentSpotSequence(body.nextCursor))) return null;
+  const items: IndependentSpotOrder[] = [];
+  let previous = before;
+  for (const value of body.items) {
+    const row = record(value);
+    if (!row || !independentSpotSequence(row.id) || (previous !== null && !strictlyBefore(row.id, previous)) ||
+        typeof row.symbol !== 'string' || !asset.test(row.symbol) || row.type !== 'LIMIT' ||
+        (row.side !== 'BUY' && row.side !== 'SELL') ||
+        !amount(row.limitPrice) || !amount(row.quantity) || !amount(row.filledQuantity) ||
+        !amount(row.remainingQuantity) || !amount(row.cancelledQuantity) ||
+        (row.status !== 'OPEN' && row.status !== 'PARTIALLY_FILLED' && row.status !== 'FILLED' && row.status !== 'CANCELLED') ||
+        (row.timeInForce !== 'GTC' && row.timeInForce !== 'IOC' && row.timeInForce !== 'FOK' && row.timeInForce !== 'POST_ONLY') ||
+        !timestamp(row.createdAt) || !timestamp(row.updatedAt)) return null;
+    previous = row.id;
+    items.push({
+      id: row.id, symbol: row.symbol, side: row.side, limitPrice: row.limitPrice, quantity: row.quantity,
+      filledQuantity: row.filledQuantity, remainingQuantity: row.remainingQuantity, cancelledQuantity: row.cancelledQuantity,
+      timeInForce: row.timeInForce, status: row.status, createdAt: row.createdAt, updatedAt: row.updatedAt,
+    });
+  }
+  if (body.nextCursor !== null && (items.length !== limit || body.nextCursor !== items.at(-1)?.id)) return null;
+  return { items, nextCursor: body.nextCursor };
+}

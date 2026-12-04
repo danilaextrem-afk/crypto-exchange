@@ -1,0 +1,161 @@
+import { useState, useSyncExternalStore } from 'react';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
+
+import { Button, LoadingState } from '../components';
+import { getMarketDataFreshness, subscribeMarketDataFreshness } from '../api/marketData';
+import { useMarketData } from '../providers/MarketsProvider';
+import { formatPercent, formatPrice, formatTime } from '../utils/format';
+import { colors, radius, spacing, typography } from '../theme';
+import { Card, ListRow, Pill, SectionLabel } from '../ui/kit';
+import { readable } from '../ui/layout';
+import { IndependentSpotAccount } from './IndependentSpotAccount';
+import { IndependentSpotMarket } from './IndependentSpotMarket';
+import { exchangeStatusLabel, useExchangeAvailability } from './useExchangeAvailability';
+
+type Icon = keyof typeof MaterialIcons.glyphMap;
+
+export function TradingAvailability({ market, initialSymbol, onMarket, onDemo, onFuturesDemo, onOpenCoin }: {
+  market: 'spot' | 'futures';
+  initialSymbol?: string;
+  onMarket: () => void;
+  onDemo: () => void;
+  onFuturesDemo?: () => void;
+  onOpenCoin: (id: string) => void;
+}) {
+  const [accountVersion, setAccountVersion] = useState(0);
+  const spot = market === 'spot';
+  const { status, retry } = useExchangeAvailability();
+  return (
+    <ScrollView contentContainerStyle={[styles.content, readable]}>
+      <AvailabilityCard
+        icon={spot ? 'candlestick-chart' : 'show-chart'}
+        title={spot ? 'Спот VeltriX' : 'Фьючерсы VeltriX'}
+        statusLabel={exchangeStatusLabel(status, market)}
+        description={spot
+          ? 'Спотовые сделки и стакан собственного рынка VeltriX.'
+          : 'Контракты и управление фьючерсными позициями VeltriX.'}
+      />
+      {status.state === 'unconfirmed' ? <StatusRetry onPress={retry} /> : null}
+      {spot && status.state === 'ready' && status.availability.spot?.state === 'AVAILABLE' ? (
+        <>
+          <IndependentSpotMarket initialSymbol={initialSymbol} onRefresh={retry} onCommitted={() => setAccountVersion((value) => value + 1)} />
+          <IndependentSpotAccount key={accountVersion} />
+        </>
+      ) : null}
+      <View style={styles.actions}>
+        <Button label="Обзор рынка" variant="secondary" onPress={onMarket} />
+        {spot || onFuturesDemo === undefined
+          ? <Button label="Открыть спот DEMO" onPress={onDemo} />
+          : <Button label="Открыть фьючерсы DEMO" onPress={onFuturesDemo} />}
+      </View>
+      <ReferencePrices onOpenCoin={onOpenCoin} />
+    </ScrollView>
+  );
+}
+
+function ReferencePrices({ onOpenCoin }: { onOpenCoin: (id: string) => void }) {
+  const market = useMarketData();
+  const freshness = useSyncExternalStore(subscribeMarketDataFreshness, getMarketDataFreshness);
+  const cached = freshness.stale || market.error !== null;
+  const timestamp = freshness.stale
+    ? freshness.dataTime === null ? null : new Date(freshness.dataTime)
+    : market.updatedAt;
+  const quotes = market.coins.slice(0, 4);
+  return (
+    <Card style={styles.reference}>
+      <SectionLabel>Справочные цены</SectionLabel>
+      <Text style={[typography.caption, styles.muted]}>
+        CoinGecko · USD{cached && quotes.length > 0 ? ' · сохранённые данные' : ''}
+        {timestamp !== null && quotes.length > 0 ? ` · ${formatTime(timestamp)}` : ''}
+      </Text>
+      {market.status === 'loading' ? <LoadingState message="Загружаем обзор рынка…" /> : null}
+      {market.status === 'error' ? (
+        <Button label="Обновить справочные цены" variant="secondary" onPress={market.reload} />
+      ) : null}
+      {market.status === 'ready' && quotes.length === 0 ? (
+        <Text style={[typography.body, styles.muted]}>Котировок пока нет.</Text>
+      ) : null}
+      {quotes.map((coin) => (
+        <ListRow key={coin.id} title={coin.name} subtitle={coin.symbol} onPress={() => onOpenCoin(coin.id)} right={
+          <View style={styles.quote}>
+            <Text style={[typography.bodyStrong, styles.text]}>{formatPrice(coin.priceUsd)}</Text>
+            <Text style={[typography.caption, styles.muted]}>{formatPercent(coin.change24hPercent)} · 24 ч</Text>
+          </View>
+        } />
+      ))}
+    </Card>
+  );
+}
+
+const ASSET_CAPABILITIES = [
+  { key: 'funding', title: 'Основной счёт', icon: 'account-balance-wallet' },
+  { key: 'spot', title: 'Спотовый счёт', icon: 'candlestick-chart' },
+  { key: 'futures', title: 'Фьючерсный счёт', icon: 'show-chart' },
+  { key: 'deposits', title: 'Пополнения', icon: 'south-west' },
+  { key: 'withdrawals', title: 'Выводы', icon: 'north-east' },
+  { key: 'transfers', title: 'Внутренние переводы', icon: 'swap-horiz' },
+] as const;
+
+export function WalletAvailability({ onDemo, onSandboxSpot }: { onDemo: () => void; onSandboxSpot: () => void }) {
+  const { status, retry } = useExchangeAvailability();
+  const sandboxSpotAvailable = status.state === 'ready' && status.availability.spot?.state === 'AVAILABLE';
+  return (
+    <ScrollView contentContainerStyle={[styles.content, readable]}>
+      <AvailabilityCard icon="account-balance-wallet" title="Активы VeltriX" description="Счета и операции с активами." />
+      <Card>
+        {ASSET_CAPABILITIES.map(({ key, title, icon }) => (
+          <ListRow key={key} icon={icon} title={title} subtitle={exchangeStatusLabel(status, key)} />
+        ))}
+      </Card>
+      {status.state === 'unconfirmed' ? <StatusRetry onPress={retry} /> : null}
+      {sandboxSpotAvailable ? <Button label="Открыть тестовый спотовый счёт" onPress={onSandboxSpot} /> : null}
+      <Button label="Открыть демо-портфель" variant="secondary" onPress={onDemo} />
+    </ScrollView>
+  );
+}
+
+export function OwnMarketOverview({ onSelect }: { onSelect: (market: 'spot' | 'futures') => void }) {
+  const { status, retry } = useExchangeAvailability();
+  return (
+    <ScrollView testID="own-markets" contentContainerStyle={[styles.content, readable]}>
+      <SectionLabel>Собственные рынки VeltriX</SectionLabel>
+      <Card>
+        <ListRow icon="candlestick-chart" title="Спот" subtitle={exchangeStatusLabel(status, 'spot')} onPress={() => onSelect('spot')} />
+        <ListRow icon="show-chart" title="Фьючерсы" subtitle={exchangeStatusLabel(status, 'futures')} onPress={() => onSelect('futures')} />
+        <ListRow icon="percent" title="Маржа" subtitle="Недоступно" />
+        <ListRow icon="timeline" title="Опционы" subtitle="Недоступно" />
+      </Card>
+      {status.state === 'unconfirmed' ? <StatusRetry onPress={retry} /> : null}
+    </ScrollView>
+  );
+}
+
+function StatusRetry({ onPress }: { onPress: () => void }) {
+  return <Button label="Повторить проверку статуса" variant="secondary" onPress={onPress} />;
+}
+
+function AvailabilityCard({ icon, title, description, statusLabel }: { icon: Icon; title: string; description: string; statusLabel?: string }) {
+  return (
+    <Card style={styles.card}>
+      <View style={styles.top}>
+        <View style={styles.icon}><MaterialIcons name={icon} size={25} color={colors.accent} /></View>
+        {statusLabel ? <View accessibilityLiveRegion="polite"><Pill label={statusLabel} tone="warning" /></View> : null}
+      </View>
+      <Text accessibilityRole="header" style={[typography.title, styles.text]}>{title}</Text>
+      <Text style={[typography.body, styles.muted]}>{description}</Text>
+    </Card>
+  );
+}
+
+const styles = StyleSheet.create({
+  content: { padding: spacing.lg, paddingBottom: spacing.xxl, gap: spacing.md },
+  actions: { gap: spacing.sm },
+  card: { gap: spacing.md, padding: spacing.xl },
+  top: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: spacing.sm },
+  icon: { padding: spacing.md, borderRadius: radius.md, backgroundColor: colors.accentSoft },
+  text: { color: colors.textPrimary },
+  muted: { color: colors.textSecondary },
+  reference: { gap: spacing.sm },
+  quote: { alignItems: 'flex-end', flexShrink: 1 },
+});

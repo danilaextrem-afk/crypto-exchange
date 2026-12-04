@@ -20,6 +20,8 @@ declare module 'react' {
   export function useRef<T>(init: T): { current: T };
   export function useRef<T>(init: T | null): { current: T | null };
   export function useMemo<T>(fn: () => T, deps: readonly unknown[]): T;
+  export function isValidElement<P = unknown>(value: unknown): value is JSX.Element & { props: P };
+  export function cloneElement<P>(element: JSX.Element & { props: P }, props?: Partial<P>): JSX.Element;
   export interface Context<T> {
     Provider: (props: { value: T; children?: ReactNode }) => JSX.Element;
   }
@@ -69,10 +71,12 @@ declare module 'react-native' {
     onRequestClose?: () => void;
   };
   type Props = Handlers & { [prop: string]: any };
+  export interface View { measure(callback: (...bounds: number[]) => void): void }
   export const View: (props: Props) => any;
   export const Text: (props: Props) => any;
   type StyleValue = object | readonly unknown[] | null | false | undefined;
   export const Pressable: (props: Handlers & { style?: StyleValue | ((state: { pressed: boolean }) => StyleValue); children?: unknown; [prop: string]: any }) => any;
+  export interface ScrollView { scrollTo(options: { x?: number; y?: number; animated?: boolean }): void; scrollToEnd(options?: { animated?: boolean }): void }
   export const ScrollView: Loose;
   export const TextInput: (props: Props) => any;
   export const RefreshControl: Loose;
@@ -85,6 +89,7 @@ declare module 'react-native' {
   export const KeyboardAvoidingView: Loose;
   export const Platform: { OS: 'ios' | 'android' | 'web'; select<T>(o: Record<string, T>): T };
   export const Alert: { alert(title: string, message?: string, buttons?: Array<{ text: string; style?: 'cancel' | 'destructive' | 'default'; onPress?: () => void }>): void };
+  export const Share: { share(content: { message: string; title?: string; url?: string }): Promise<{ action: string; activityType?: string | null }>; sharedAction: string; dismissedAction: string };
   export const Linking: { openURL(url: string): Promise<unknown>; openSettings(): Promise<unknown> };
   export const AppState: { currentState: string; addEventListener(event: 'change', fn: (state: string) => void): { remove(): void } };
   export const StatusBar: ((props: any) => any) & { currentHeight?: number };
@@ -96,11 +101,11 @@ declare module 'react-native' {
   export const Dimensions: any;
   export const PanResponder: {
     create(config: {
-      onStartShouldSetPanResponder?: () => boolean;
-      onMoveShouldSetPanResponder?: () => boolean;
+      onStartShouldSetPanResponder?: (event: GestureResponderEvent, state: PanResponderGestureState) => boolean;
+      onMoveShouldSetPanResponder?: (event: GestureResponderEvent, state: PanResponderGestureState) => boolean;
       onPanResponderGrant?: (event: GestureResponderEvent) => void;
       onPanResponderMove?: (event: GestureResponderEvent, state: PanResponderGestureState) => void;
-      onPanResponderRelease?: () => void;
+      onPanResponderRelease?: (event: GestureResponderEvent, state: PanResponderGestureState) => void;
       onPanResponderTerminate?: () => void;
       [key: string]: unknown;
     }): { panHandlers: Record<string, unknown> };
@@ -116,7 +121,7 @@ declare module 'react-native' {
     }
     const View: Loose;
     function timing(value: Value, config: { toValue: number; duration: number; useNativeDriver: boolean }): CompositeAnimation;
-    function spring(value: Value, config: { toValue: number; damping?: number; stiffness?: number; mass?: number; useNativeDriver: boolean }): CompositeAnimation;
+    function spring(value: Value, config: { toValue: number; damping?: number; stiffness?: number; mass?: number; isInteraction?: boolean; useNativeDriver: boolean }): CompositeAnimation;
     function sequence(animations: CompositeAnimation[]): CompositeAnimation;
     function delay(ms: number): CompositeAnimation;
     function loop(animation: CompositeAnimation): CompositeAnimation;
@@ -156,7 +161,7 @@ declare module 'react-native-safe-area-context' {
   export function useSafeAreaInsets(): { top: number; bottom: number; left: number; right: number };
 }
 declare module '@react-native-async-storage/async-storage' {
-  const AsyncStorage: { getItem(k: string): Promise<string | null>; setItem(k: string, v: string): Promise<void>; removeItem(k: string): Promise<void> };
+  const AsyncStorage: { getItem(k: string): Promise<string | null>; setItem(k: string, v: string): Promise<void>; removeItem(k: string): Promise<void>; getAllKeys(): Promise<readonly string[]> };
   export default AsyncStorage;
 }
 declare module 'expo-secure-store' {
@@ -186,6 +191,7 @@ declare module 'expo-router' {
   }
   export function useRouter(): Router;
   export function useSegments(): string[];
+  export function usePathname(): string;
   export function useLocalSearchParams<T>(): T;
   export function useFocusEffect(fn: () => unknown): void;
 }
@@ -203,3 +209,11 @@ declare module 'expo-notifications' {
   export function addNotificationResponseReceivedListener(fn: (r: any) => void): { remove(): void };
 }
 declare const process: { env: Record<string, string | undefined> };
+declare module 'expo-local-authentication' {
+  export enum SecurityLevel { NONE = 0, SECRET = 1, BIOMETRIC_WEAK = 2, BIOMETRIC_STRONG = 3 }
+  export function hasHardwareAsync(): Promise<boolean>;
+  export function isEnrolledAsync(): Promise<boolean>;
+  export function supportedAuthenticationTypesAsync(): Promise<number[]>;
+  export function getEnrolledLevelAsync(): Promise<SecurityLevel>;
+  export function authenticateAsync(options?: { promptMessage?: string; cancelLabel?: string; disableDeviceFallback?: boolean }): Promise<{ success: boolean; error?: string }>;
+}

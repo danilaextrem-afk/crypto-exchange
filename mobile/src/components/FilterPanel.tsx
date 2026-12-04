@@ -147,9 +147,9 @@ export function FilterPanel({ form, onChange, onReset, invalid, warnings, active
 const styles = StyleSheet.create({
   panel: {
     backgroundColor: colors.surface,
-    borderColor: colors.border,
+    borderColor: colors.hairline,
     borderWidth: 1,
-    borderRadius: radius.lg,
+    borderRadius: radius.xl,
     padding: spacing.lg,
     marginHorizontal: sizes.screenPadding,
     marginTop: spacing.md,
@@ -162,8 +162,8 @@ const styles = StyleSheet.create({
   spacer: { height: spacing.sm },
   segmented: {
     flexDirection: 'row',
-    backgroundColor: colors.surfaceElevated,
-    borderRadius: radius.md,
+    backgroundColor: colors.blackSheet,
+    borderRadius: radius.pill,
     padding: spacing.xs,
   },
   segment: {

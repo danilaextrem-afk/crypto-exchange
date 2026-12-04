@@ -6,6 +6,7 @@ import type { OutboundHttp } from '../common/outbound-http.ts';
 import type { SupportConfig } from '../config/config.ts';
 import type { SupportStatus, SupportTicket, TicketCategory } from '../contracts/api-types.ts';
 import type { Database } from '../db/database.ts';
+import { classifySupportText } from './support-classifier.ts';
 
 interface Row {
   id: string;
@@ -13,6 +14,7 @@ interface Row {
   subject: string;
   message: string;
   status: string;
+  staff_reply: string | null;
   attempts?: number;
   created_at: number;
   updated_at: number;
@@ -24,7 +26,7 @@ const MAX_ATTEMPTS = 8;
 
 /** Ticket text as forwarded to the helpdesk: no control, bidi or other invisible characters. */
 // eslint-disable-next-line no-control-regex -- removing control characters is the purpose of this pattern
-const sanitize = (text: string) => text.normalize('NFC').replace(/\p{Cf}/gu, '').replace(/[\u0000-\u0008\u000B-\u001F\u007F]/g, '');
+export const sanitizeSupportText = (text: string) => text.normalize('NFC').replace(/\p{Cf}/gu, '').replace(/[\u0000-\u0008\u000B-\u001F\u007F]/g, '');
 
 function toView(row: Row): SupportTicket {
   return {
@@ -32,6 +34,7 @@ function toView(row: Row): SupportTicket {
     category: row.category as TicketCategory,
     subject: row.subject,
     message: row.message,
+    ...(row.staff_reply === null ? {} : { staffReply: row.staff_reply }),
     status: row.status === 'forwarded' || row.status === 'failed' ? row.status : 'pending',
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
@@ -40,9 +43,8 @@ function toView(row: Row): SupportTicket {
 
 /**
  * Support tickets. A ticket is stored in the database and forwarded to the support team's system
- * (SUPPORT_WEBHOOK_URL: a helpdesk or chat webhook that accepts JSON). Without a webhook nobody
- * would read the ticket, so ticket creation is disabled and the app shows the help center and the
- * public support e-mail instead. Tickets that could not be delivered stay `pending` and are retried.
+ * (SUPPORT_WEBHOOK_URL: a helpdesk or chat webhook that accepts JSON). Staff can also reply
+ * from the admin panel. Tickets that could not be delivered stay `pending` and are retried.
  */
 export class SupportService {
   private readonly db: Database;
@@ -62,18 +64,20 @@ export class SupportService {
     this.newId = options.idFactory ?? (() => randomUUID());
   }
 
+  /**
+   * Tickets are always accepted and stored (Phase 9). Without SUPPORT_WEBHOOK_URL no operator is
+   * connected: the ticket honestly stays «ожидает обработки» and is delivered once a helpdesk is set.
+   */
   status(aiAvailable: boolean): SupportStatus {
-    return { ticketsEnabled: this.config.webhookUrl !== undefined, email: this.config.email ?? null, aiAvailable, helpCenter: true };
+    return { ticketsEnabled: true, operatorConnected: this.config.webhookUrl !== undefined, email: this.config.email ?? null, aiAvailable, helpCenter: true };
   }
 
   list(userId: string): SupportTicket[] {
     return this.db.all<Row>('SELECT * FROM support_tickets WHERE user_id = ? ORDER BY seq DESC LIMIT 100', userId).map(toView);
   }
 
-  async create(userId: string, email: string, input: { category: TicketCategory; subject: string; message: string }): Promise<SupportTicket> {
-    if (this.config.webhookUrl === undefined) {
-      throw new AppError(ErrorCodes.FEATURE_DISABLED, 'Обращения в поддержку не подключены на сервере', 503, { email: this.config.email ?? null });
-    }
+  async create(userId: string, email: string, input: { category?: TicketCategory | undefined; subject: string; message: string }): Promise<SupportTicket> {
+    const category = input.category ?? classifySupportText(`${input.subject}\n${input.message}`).category;
     const now = this.clock.now();
     const today = Number(
       this.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM support_tickets WHERE user_id = ? AND created_at > ?', userId, now - 86_400_000)?.n ?? 0,
@@ -84,13 +88,14 @@ export class SupportService {
       "INSERT INTO support_tickets (id, user_id, category, subject, message, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)",
       id,
       userId,
-      input.category,
-      sanitize(input.subject),
-      sanitize(input.message),
+      category,
+      sanitizeSupportText(input.subject),
+      sanitizeSupportText(input.message),
       now,
       now,
     );
-    await this.forward(id, userId, email);
+    if (this.config.webhookUrl !== undefined) await this.forward(id, userId, email);
+    else this.logger.info('Support ticket stored; no operator connected (SUPPORT_WEBHOOK_URL is not set)', { ticketId: id, category });
     return toView(this.require(userId, id));
   }
 

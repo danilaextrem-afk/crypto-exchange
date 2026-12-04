@@ -49,6 +49,7 @@ const ROLE: Record<string, string> = { header: 'heading', button: 'button', imag
 function a11y(props: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   if (typeof props.accessibilityLabel === 'string') out['aria-label'] = props.accessibilityLabel;
+  if (typeof props.testID === 'string') out['data-testid'] = props.testID;
   if (typeof props.accessibilityRole === 'string' && ROLE[props.accessibilityRole]) out.role = ROLE[props.accessibilityRole];
   const state = props.accessibilityState as Record<string, boolean> | undefined;
   if (state?.disabled) out['aria-disabled'] = true;
@@ -66,15 +67,32 @@ export function View({ style, children, pointerEvents, onLayout, ...rest }: Base
   const ref = useRef<HTMLDivElement | null>(null);
   const css = toCss(flattenStyle(style));
   if (pointerEvents === 'none') css.pointerEvents = 'none';
+  // As in React Native: onLayout fires on mount and when the frame (position or size) CHANGES — not on
+  // every render. The handler is read through a ref, so an inline function does not re-fire it.
+  const handler = useRef(onLayout);
+  handler.current = onLayout;
+  const last = useRef('');
+  const has = onLayout !== undefined;
+  const check = () => {
+    const el = ref.current;
+    if (!el || !handler.current) return;
+    const layout = { x: el.offsetLeft, y: el.offsetTop, width: el.offsetWidth, height: el.offsetHeight };
+    const key = `${layout.x}:${layout.y}:${layout.width}:${layout.height}`;
+    if (key === last.current) return;
+    last.current = key;
+    handler.current({ nativeEvent: { layout } });
+  };
+  useEffect(() => {
+    if (has) check();
+  });
   useEffect(() => {
     const el = ref.current;
-    if (!onLayout || !el) return undefined;
-    const report = () => onLayout({ nativeEvent: { layout: { x: el.offsetLeft, y: el.offsetTop, width: el.offsetWidth, height: el.offsetHeight } } });
-    report();
-    const observer = new ResizeObserver(report);
+    if (!has || !el) return undefined;
+    const observer = new ResizeObserver(check);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [onLayout]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [has]);
   return <div ref={ref} className="rn-v" style={css} {...a11y(rest)}>{children}</div>;
 }
 
@@ -168,7 +186,21 @@ export function Pressable({ style, children, onPress, disabled, ...rest }: BaseP
 }
 export const TouchableOpacity = Pressable;
 
-export function ScrollView({ style, contentContainerStyle, children, horizontal }: BaseProps) {
+export const ScrollView = forwardRef(function ScrollView({ style, contentContainerStyle, children, horizontal, onLayout }: BaseProps & { onLayout?: (e: LayoutEvent) => void }, ref) {
+  const host = useRef<HTMLDivElement | null>(null);
+  useImperativeHandle(ref as never, () => ({
+    scrollTo: ({ y = 0, animated = true }: { y?: number; animated?: boolean }) => host.current?.scrollTo({ top: y, behavior: animated ? 'smooth' : 'auto' }),
+    scrollToEnd: () => host.current?.scrollTo({ top: 1e9, behavior: 'smooth' }),
+  }));
+  useEffect(() => {
+    const el = host.current;
+    if (!onLayout || !el) return undefined;
+    const report = () => onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: el.clientWidth, height: el.clientHeight } } });
+    report();
+    const observer = new ResizeObserver(report);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [onLayout]);
   const outer = toCss(flattenStyle(style));
   const inner = toCss(flattenStyle(contentContainerStyle));
   if (horizontal) {
@@ -179,11 +211,11 @@ export function ScrollView({ style, contentContainerStyle, children, horizontal 
     );
   }
   return (
-    <div className="rn-v rn-scroll" style={outer}>
+    <div ref={host} className="rn-v rn-scroll" style={outer}>
       <div className="rn-v" style={inner}>{children}</div>
     </div>
   );
-}
+});
 
 function renderSlot(slot: unknown): ReactNode {
   if (slot === null || slot === undefined || slot === false) return null;
@@ -514,3 +546,14 @@ export type StyleProp<T> = T | unknown;
 export type ViewStyle = Style;
 export type TextStyle = Style;
 void Children;
+
+/** Share (Phase 11 journal export): the preview never runs the native branch; kept for imports. */
+export const Share = {
+  sharedAction: 'sharedAction',
+  dismissedAction: 'dismissedAction',
+  async share(content: { message: string; title?: string }): Promise<{ action: string }> {
+    const nav = (globalThis as { navigator?: { share?: (d: { text: string; title?: string }) => Promise<void> } }).navigator;
+    if (nav?.share) await nav.share({ text: content.message, title: content.title });
+    return { action: 'sharedAction' };
+  },
+};

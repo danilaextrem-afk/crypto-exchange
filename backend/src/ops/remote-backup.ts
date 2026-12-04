@@ -61,7 +61,7 @@ function keyBytes(secret: string): Buffer {
 /** gzip + AES-256-GCM. Layout: "VXS1" | iv(12) | tag(16) | ciphertext. Returned as base64 text. */
 export function sealSnapshot(plain: Buffer, secret: string): string {
   const iv = randomBytes(12);
-  const cipher = createCipheriv('aes-256-gcm', keyBytes(secret), iv);
+  const cipher = createCipheriv('aes-256-gcm', keyBytes(secret), iv, { authTagLength: 16 });
   cipher.setAAD(AAD);
   const body = Buffer.concat([cipher.update(gzipSync(plain)), cipher.final()]);
   return Buffer.concat([MAGIC, iv, cipher.getAuthTag(), body]).toString('base64');
@@ -70,7 +70,7 @@ export function sealSnapshot(plain: Buffer, secret: string): string {
 export function openSnapshot(sealed: string, secret: string): Buffer {
   const raw = Buffer.from(sealed.trim(), 'base64');
   if (raw.length < 32 || !raw.subarray(0, 4).equals(MAGIC)) throw new Error('not a VeltriX snapshot');
-  const decipher = createDecipheriv('aes-256-gcm', keyBytes(secret), raw.subarray(4, 16));
+  const decipher = createDecipheriv('aes-256-gcm', keyBytes(secret), raw.subarray(4, 16), { authTagLength: 16 });
   decipher.setAAD(AAD);
   decipher.setAuthTag(raw.subarray(16, 32));
   let packed: Buffer;

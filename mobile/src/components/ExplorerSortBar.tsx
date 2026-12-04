@@ -42,8 +42,8 @@ export function ExplorerSortBar({ value, onChange }: ExplorerSortBarProps) {
             style={[
               styles.chip,
               {
-                backgroundColor: active ? colors.surfaceHigh : colors.surface,
-                borderColor: active ? colors.borderStrong : colors.border,
+                backgroundColor: active ? colors.surfaceHigh : colors.surfaceElevated,
+                borderColor: active ? colors.accentBorder : colors.hairlineStrong,
               },
             ]}
           >

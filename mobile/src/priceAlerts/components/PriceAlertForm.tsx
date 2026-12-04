@@ -61,6 +61,9 @@ export function PriceAlertForm({
   const [searchError, setSearchError] = useState<string | null>(null);
   const [condition, setCondition] = useState<AlertCondition>('above');
   const [target, setTarget] = useState('');
+  // Phase 11: «Цена» — a fixed target; «Изменение, %» — the server counts the target from the current price.
+  const [mode, setMode] = useState<'price' | 'percent'>('price');
+  const [percent, setPercent] = useState('');
   const [errors, setErrors] = useState<{ coin?: string; targetPrice?: string; form?: string }>({});
   const [saving, setSaving] = useState(false);
 
@@ -84,6 +87,8 @@ export function PriceAlertForm({
       setSelected(initialCoin);
       setCondition('above');
       setTarget('');
+      setMode('price');
+      setPercent('');
     }
   }, [visible, editing, initialCoin]);
 
@@ -118,6 +123,26 @@ export function PriceAlertForm({
 
   const submit = async () => {
     if (saving) return;
+    if (!editing && mode === 'percent') {
+      const value = Number(percent.replace(',', '.'));
+      if (!selected) {
+        setErrors({ coin: 'Выберите монету' });
+        return;
+      }
+      if (!Number.isFinite(value) || value <= 0 || (condition === 'below' ? value >= 100 : value > 1000)) {
+        setErrors({ targetPrice: condition === 'below' ? 'Процент — больше 0 и меньше 100' : 'Процент — больше 0 и не больше 1000' });
+        return;
+      }
+      setSaving(true);
+      try {
+        await onAdd({ coinId: selected.id, name: selected.name, symbol: selected.symbol, image: selected.image, condition, targetPrice: 0, changePercent: value });
+        onClose();
+      } catch (e) {
+        setErrors({ form: e instanceof Error ? e.message : 'Не удалось сохранить оповещение.' });
+        setSaving(false);
+      }
+      return;
+    }
     const validation = validateAlertForm({
       coinId: selected?.id ?? null,
       condition,
@@ -236,19 +261,42 @@ export function PriceAlertForm({
               })}
             </View>
 
-            <Text style={styles.label}>Целевая цена, {unit}</Text>
-            <TextInput
-              style={[styles.input, errors.targetPrice ? styles.inputError : null]}
-              value={target}
-              onChangeText={setTarget}
-              placeholder="70000"
-              placeholderTextColor={t.colors.textMuted}
-              keyboardType="decimal-pad"
-            />
-            {errors.targetPrice ? <Text style={styles.error}>{errors.targetPrice}</Text> : null}
-            <Text style={styles.hint}>
-              Уведомление придёт, когда цена станет {condition === 'above' ? 'равна порогу или выше' : 'равна порогу или ниже'}.
-            </Text>
+            {!editing ? (
+              <View style={styles.segment}>
+                {(['price', 'percent'] as const).map((value) => {
+                  const active = mode === value;
+                  return (
+                    <Pressable key={value} style={[styles.segmentItem, active && styles.segmentActive]} onPress={() => setMode(value)} accessibilityRole="button" accessibilityState={{ selected: active }}>
+                      <Text style={[styles.segmentText, active && styles.segmentTextActive]}>{value === 'price' ? 'Цена' : 'Изменение, %'}</Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            ) : null}
+            {mode === 'percent' && !editing ? (
+              <>
+                <Text style={styles.label}>{condition === 'above' ? 'Рост на, %' : 'Падение на, %'}</Text>
+                <TextInput style={[styles.input, errors.targetPrice ? styles.inputError : null]} value={percent} onChangeText={setPercent} placeholder="5" placeholderTextColor={t.colors.textMuted} keyboardType="decimal-pad" accessibilityLabel={condition === 'above' ? 'Рост на, процентов' : 'Падение на, процентов'} />
+                {errors.targetPrice ? <Text style={styles.error}>{errors.targetPrice}</Text> : null}
+                <Text style={styles.hint}>Сервер возьмёт текущую цену CoinGecko и поставит порог на {percent === '' ? 'N' : percent} % {condition === 'above' ? 'выше' : 'ниже'} неё.</Text>
+              </>
+            ) : (
+              <>
+                <Text style={styles.label}>Целевая цена, {unit}</Text>
+                <TextInput
+                  style={[styles.input, errors.targetPrice ? styles.inputError : null]}
+                  value={target}
+                  onChangeText={setTarget}
+                  placeholder="70000"
+                  placeholderTextColor={t.colors.textMuted}
+                  keyboardType="decimal-pad"
+                />
+                {errors.targetPrice ? <Text style={styles.error}>{errors.targetPrice}</Text> : null}
+                <Text style={styles.hint}>
+                  Уведомление придёт, когда цена станет {condition === 'above' ? 'равна порогу или выше' : 'равна порогу или ниже'}.
+                </Text>
+              </>
+            )}
 
             {errors.form ? <Text style={styles.error}>{errors.form}</Text> : null}
           </ScrollView>

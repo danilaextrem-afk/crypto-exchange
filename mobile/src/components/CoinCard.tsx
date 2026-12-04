@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { colors, radius, sizes, spacing, typography } from '../theme';
@@ -12,6 +13,7 @@ interface CoinCardProps {
   /** Если не передан, карточка не нажимается (мёртвых кнопок нет). */
   onPress?: (coin: Coin) => void;
   showRank?: boolean;
+  action?: ReactNode;
 }
 
 function CoinCardBody({ coin, showRank }: { coin: Coin; showRank: boolean }) {
@@ -35,26 +37,23 @@ function CoinCardBody({ coin, showRank }: { coin: Coin; showRank: boolean }) {
   );
 }
 
-export function CoinCard({ coin, onPress, showRank = true }: CoinCardProps) {
+export function CoinCard({ coin, onPress, showRank = true, action }: CoinCardProps) {
   const label = `${coin.name}, цена ${formatPrice(coin.priceUsd)}, изменение за сутки ${formatPercent(coin.change24hPercent)}`;
-
-  if (onPress === undefined) {
-    return (
-      <View accessibilityLabel={label} style={styles.card}>
-        <CoinCardBody coin={coin} showRank={showRank} />
-      </View>
-    );
-  }
-  return (
+  const body = <CoinCardBody coin={coin} showRank={showRank} />;
+  const contentStyle = action ? styles.contentWithAction : styles.card;
+  const content = onPress === undefined ? (
+    <View accessibilityLabel={label} style={contentStyle}>{body}</View>
+  ) : (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
       onPress={() => onPress(coin)}
-      style={({ pressed }) => [styles.card, pressed && styles.pressed]}
+      style={({ pressed }) => [contentStyle, pressed && styles.pressed]}
     >
-      <CoinCardBody coin={coin} showRank={showRank} />
+      {body}
     </Pressable>
   );
+  return action ? <View style={styles.cardWithAction}>{content}{action}</View> : content;
 }
 
 const styles = StyleSheet.create({
@@ -62,11 +61,29 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: colors.surface,
-    borderColor: colors.border,
+    borderColor: colors.hairline,
     borderWidth: 1,
-    borderRadius: radius.lg,
+    borderRadius: radius.xl,
     padding: spacing.md,
     marginHorizontal: sizes.screenPadding,
+  },
+  cardWithAction: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.surface,
+    borderColor: colors.hairline,
+    borderWidth: 1,
+    borderRadius: radius.xl,
+    marginHorizontal: sizes.screenPadding,
+    overflow: 'hidden',
+  },
+  contentWithAction: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: spacing.sm,
+    paddingLeft: spacing.md,
   },
   pressed: { backgroundColor: colors.surfaceElevated },
   rank: { width: 28, textAlign: 'center', marginRight: spacing.xs },

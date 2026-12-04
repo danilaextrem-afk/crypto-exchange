@@ -1,0 +1,157 @@
+import { Decimal } from '../common/decimal.ts';
+import type { Database } from '../db/database.ts';
+import { SPOT_FEE_ACCOUNT } from './spot-fees.ts';
+
+export type SpotBalance = {
+  accountId: string;
+  bucket: 'AVAILABLE' | 'LOCKED';
+};
+
+type LedgerAccount = SpotBalance | { accountId: '@sandbox'; bucket: 'ISSUANCE' };
+type JournalRow = {
+  asset: string;
+  from_account: string;
+  from_bucket: LedgerAccount['bucket'];
+  to_account: string;
+  to_bucket: LedgerAccount['bucket'];
+  amount: string;
+};
+type Transfer = { asset: string; from: LedgerAccount; to: LedgerAccount; amount: string };
+
+export class SpotInsufficientFunds extends Error {
+  constructor() {
+    super('Insufficient spot funds');
+    this.name = 'SpotInsufficientFunds';
+  }
+}
+
+/** Independent sandbox books. Each journal row records equal and opposite legs in one asset. */
+export class SpotLedger {
+  private readonly db: Database;
+
+  constructor(db: Database) {
+    this.db = db;
+  }
+
+  balance(account: SpotBalance, asset: string): string {
+    return this.read(account, asset).toString();
+  }
+
+  /** Fixture funding used by tests and the local sandbox registration hook. */
+  issueSandbox(reference: string, accountId: string, asset: string, amount: string): void {
+    if (accountId === SPOT_FEE_ACCOUNT) throw new RangeError('Spot fees must come from settlement');
+    this.post(reference, [{
+      asset, amount,
+      from: { accountId: '@sandbox', bucket: 'ISSUANCE' },
+      to: { accountId, bucket: 'AVAILABLE' },
+    }]);
+  }
+
+  /** Repeat the same reference and canonical postings to replay a committed batch. */
+  postBatch(reference: string, transfers: readonly { asset: string; from: SpotBalance; to: SpotBalance; amount: string }[]): void {
+    for (const { from, to } of transfers) {
+      if (!isUserBucket(from.bucket) || !isUserBucket(to.bucket)) {
+        throw new RangeError('Issuance requires sandbox funding');
+      }
+      if (from.accountId === SPOT_FEE_ACCOUNT) throw new RangeError('Spot fee account cannot be debited');
+    }
+    this.post(reference, transfers);
+  }
+
+  /** Replay the journal and report every discrepancy against the stored balances. */
+  reconcile(): { accountId: string; asset: string; bucket: string; expected: string; actual: string }[] {
+    return this.db.transaction(() => {
+      const balances = new Map<string, { accountId: string; asset: string; bucket: string; expected: Decimal; actual: Decimal }>();
+      const entry = (accountId: string, asset: string, bucket: string) => {
+        const key = JSON.stringify([accountId, asset, bucket]);
+        let value = balances.get(key);
+        if (value === undefined) {
+          value = { accountId, asset, bucket, expected: Decimal.ZERO, actual: Decimal.ZERO };
+          balances.set(key, value);
+        }
+        return value;
+      };
+      for (const row of this.db.all<JournalRow>('SELECT asset, from_account, from_bucket, to_account, to_bucket, amount FROM exchange_spot_journal')) {
+        const amount = Decimal.parse(row.amount);
+        const from = entry(row.from_account, row.asset, row.from_bucket);
+        const to = entry(row.to_account, row.asset, row.to_bucket);
+        from.expected = from.expected.sub(amount);
+        to.expected = to.expected.add(amount);
+      }
+      for (const row of this.db.all<{ account_id: string; asset: string; bucket: string; amount: string }>(
+        'SELECT account_id, asset, bucket, amount FROM exchange_spot_balances',
+      )) {
+        entry(row.account_id, row.asset, row.bucket).actual = Decimal.parse(row.amount);
+      }
+      return [...balances.values()].filter(({ expected, actual }) => !expected.eq(actual))
+        .map(({ expected, actual, ...account }) => ({ ...account, expected: expected.toString(), actual: actual.toString() }));
+    });
+  }
+
+  private post(reference: string, transfers: readonly Transfer[]): void {
+    if (reference.length === 0 || reference.length > 160 || transfers.length === 0) throw new RangeError('Invalid journal batch');
+    const rows = transfers.map(({ asset, from, to, amount }): JournalRow => {
+      const quantity = Decimal.parse(amount);
+      if (!quantity.isPositive() || !/^[A-Z0-9]{1,16}$/.test(asset) ||
+          !validAccount(from) || !validAccount(to) || to.bucket === 'ISSUANCE' ||
+          (from.accountId === to.accountId && from.bucket === to.bucket)) {
+        throw new RangeError('Invalid spot journal transfer');
+      }
+      return { asset, from_account: from.accountId, from_bucket: from.bucket,
+        to_account: to.accountId, to_bucket: to.bucket, amount: quantity.toString() };
+    });
+    this.db.transaction(() => {
+      const existing = this.db.all<JournalRow>(
+        'SELECT asset, from_account, from_bucket, to_account, to_bucket, amount FROM exchange_spot_journal WHERE reference = ? ORDER BY line',
+        reference,
+      );
+      if (existing.length > 0) {
+        if (JSON.stringify(existing) !== JSON.stringify(rows)) throw new Error('Spot journal reference conflict');
+        return;
+      }
+      rows.forEach((row, line) => {
+        const from = { accountId: row.from_account, bucket: row.from_bucket } as LedgerAccount;
+        const to = { accountId: row.to_account, bucket: row.to_bucket } as LedgerAccount;
+        const amount = Decimal.parse(row.amount);
+        const debit = this.read(from, row.asset).sub(amount);
+        if (from.bucket !== 'ISSUANCE' && debit.isNegative()) throw new SpotInsufficientFunds();
+        this.save(from, row.asset, debit);
+        this.save(to, row.asset, this.read(to, row.asset).add(amount));
+        this.db.run(
+          'INSERT INTO exchange_spot_journal VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+          reference, line, row.asset, row.from_account, row.from_bucket, row.to_account, row.to_bucket, row.amount,
+        );
+      });
+    });
+  }
+
+  private read(account: LedgerAccount, asset: string): Decimal {
+    const row = this.db.get<{ amount: string }>(
+      'SELECT amount FROM exchange_spot_balances WHERE account_id = ? AND asset = ? AND bucket = ?',
+      account.accountId, asset, account.bucket,
+    );
+    return row === undefined ? Decimal.ZERO : Decimal.parse(row.amount);
+  }
+
+  private save(account: LedgerAccount, asset: string, balance: Decimal): void {
+    const amount = balance.toString();
+    // Keep persisted values within the Decimal parser's exact range.
+    Decimal.parse(amount);
+    this.db.run(
+      'INSERT INTO exchange_spot_balances VALUES (?, ?, ?, ?) ON CONFLICT(account_id, asset, bucket) DO UPDATE SET amount = excluded.amount',
+      account.accountId, asset, account.bucket, amount,
+    );
+  }
+}
+
+function validAccount(account: LedgerAccount): boolean {
+  if (account.bucket === 'ISSUANCE') return account.accountId === '@sandbox';
+  if (account.accountId === SPOT_FEE_ACCOUNT) return account.bucket === 'AVAILABLE';
+  return isUserBucket(account.bucket) &&
+    typeof account.accountId === 'string' && account.accountId.length > 0 && account.accountId.length <= 128 &&
+    !account.accountId.startsWith('@') && account.accountId.trim() === account.accountId;
+}
+
+function isUserBucket(bucket: string): bucket is SpotBalance['bucket'] {
+  return bucket === 'AVAILABLE' || bucket === 'LOCKED';
+}

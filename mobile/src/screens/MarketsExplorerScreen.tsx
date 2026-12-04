@@ -1,12 +1,14 @@
-import { ReactNode, useMemo, useState } from 'react';
+import { Fragment, ReactNode, useMemo, useState } from 'react';
 import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
 
-import { CoinCard, EmptyState, ErrorState, LoadingState, Screen, ScreenHeader, SearchInput } from '../components';
+import { CoinCard, EmptyState, ErrorState, FavoriteButton, LoadingState, Screen, ScreenHeader, SearchInput } from '../components';
 import { CategoryChips } from '../components/CategoryChips';
 import { ExplorerSortBar } from '../components/ExplorerSortBar';
 import { FilterPanel } from '../components/FilterPanel';
 import { useCategories } from '../hooks/useCategories';
+import { useFavoriteCoins } from '../hooks/useFavoriteCoins';
 import { useCategoryMarkets } from '../hooks/useCategoryMarkets';
+import { useFavorites } from '../providers/FavoritesProvider';
 import { useMarketData } from '../providers/MarketsProvider';
 import { DEFAULT_PER_PAGE, describeMarketError, MarketApiError } from '../services/marketApi';
 import { colors, radius, sizes, spacing, typography } from '../theme';
@@ -21,14 +23,25 @@ import {
   getFilterWarnings,
   parseFilterForm,
 } from '../utils/explorer';
-import { formatTime } from '../utils/format';
-import { readable } from '../ui/layout';
+import { formatPercent, formatTime } from '../utils/format';
+import { readable, useLayout } from '../ui/layout';
+import { MetricPill, FeatureCard } from '../ui/kit';
+import { CoinTableHeader, CoinTableRow } from '../components/CoinTableRow';
+import { MarketPulse } from './MarketPulse';
+import { TradingPairsFallback } from '../components/TradingPairsFallback';
 
 const ALL_KEY = 'all';
+const FAVORITES_KEY = 'account-watchlist';
+const BASE_CATEGORIES = [
+  { key: ALL_KEY, label: 'Все монеты' },
+  { key: FAVORITES_KEY, label: 'Избранное' },
+];
 
 interface MarketsExplorerScreenProps {
+  embedded?: boolean;
   /** Открытие страницы монеты. */
   onCoinPress?: (coin: Coin) => void;
+  onOpenTrade?: (symbol: string) => void;
 }
 
 /** Откуда сейчас берутся монеты: общий список рынка или выбранная категория. */
@@ -41,8 +54,10 @@ interface DataSource {
   readonly reload: () => void;
 }
 
-export default function MarketsExplorerScreen({ onCoinPress }: MarketsExplorerScreenProps) {
+export default function MarketsExplorerScreen({ embedded, onCoinPress, onOpenTrade }: MarketsExplorerScreenProps) {
+  const Container = embedded ? Fragment : Screen;
   const market = useMarketData();
+  const { desktop } = useLayout();
   const categories = useCategories();
 
   const [categoryKey, setCategoryKey] = useState<string>(ALL_KEY);
@@ -50,6 +65,10 @@ export default function MarketsExplorerScreen({ onCoinPress }: MarketsExplorerSc
   const [sort, setSort] = useState<ExplorerSort>(DEFAULT_EXPLORER_SORT);
   const [form, setForm] = useState<FilterForm>(EMPTY_FILTER_FORM);
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const favorites = useFavorites();
+  const favoritesOnly = categoryKey === FAVORITES_KEY;
+  const favoriteCoins = useFavoriteCoins(favoritesOnly);
+  const favoriteIds = useMemo(() => new Set(favorites.favoriteIds), [favorites.favoriteIds]);
 
   const selectedCategory = useMemo(
     () => categories.resolved?.available.find((category) => category.key === categoryKey) ?? null,
@@ -58,7 +77,7 @@ export default function MarketsExplorerScreen({ onCoinPress }: MarketsExplorerSc
   const categoryMarket = useCategoryMarkets(selectedCategory === null ? null : selectedCategory.categoryId);
 
   // «Все монеты» используют уже загруженный общий список: лишнего запроса нет.
-  const source: DataSource =
+  const marketSource: DataSource =
     selectedCategory === null
       ? {
           status: market.status,
@@ -77,6 +96,10 @@ export default function MarketsExplorerScreen({ onCoinPress }: MarketsExplorerSc
           reload: categoryMarket.reload,
         };
 
+  const source: DataSource = favoritesOnly
+    ? { ...favoriteCoins, status: favoriteCoins.status === 'empty' ? 'ready' : favoriteCoins.status, updatedAt: null }
+    : marketSource;
+
   const parsed = useMemo(() => parseFilterForm(form), [form]);
   const activeCount = countActiveFilters(parsed.filters);
   const warnings = useMemo(() => getFilterWarnings(parsed.filters), [parsed.filters]);
@@ -87,7 +110,7 @@ export default function MarketsExplorerScreen({ onCoinPress }: MarketsExplorerSc
 
   const chips = useMemo(
     () => [
-      { key: ALL_KEY, label: 'Все монеты' },
+      ...BASE_CATEGORIES,
       ...(categories.resolved?.available ?? []).map(({ key, label }) => ({ key, label })),
     ],
     [categories.resolved],
@@ -97,7 +120,9 @@ export default function MarketsExplorerScreen({ onCoinPress }: MarketsExplorerSc
   const hasCriteria = query.trim() !== '' || activeCount > 0 || parsed.invalid.length > 0;
 
   let scopeText: string;
-  if (selectedCategory === null) {
+  if (favoritesOnly) {
+    scopeText = `Избранное аккаунта · цены CoinGecko${favoriteCoins.unavailableCount > 0 ? ` · без данных: ${favoriteCoins.unavailableCount}` : ''}.`;
+  } else if (selectedCategory === null) {
     scopeText = `Загружен только топ-${loadedCount} монет по капитализации, это не весь рынок.`;
   } else if (loadedCount < DEFAULT_PER_PAGE) {
     scopeText = `Категория «${selectedCategory.label}»: все монеты, которые вернул CoinGecko (${loadedCount}).`;
@@ -116,8 +141,12 @@ export default function MarketsExplorerScreen({ onCoinPress }: MarketsExplorerSc
     source.updatedAt === null ? 'Данные: CoinGecko' : `Данные: CoinGecko · обновлено в ${formatTime(source.updatedAt)}`;
 
   let emptyNode: ReactNode;
-  if (source.status === 'loading') {
-    emptyNode = <LoadingState message={selectedCategory === null ? 'Загружаем рынок…' : 'Загружаем категорию…'} />;
+  if (favoritesOnly && favorites.storageError === 'load' && favorites.favoriteIds.length === 0) {
+    emptyNode = <EmptyState title="Избранное недоступно" message="Не удалось загрузить список аккаунта. Приложение повторит попытку при возвращении." />;
+  } else if (favoritesOnly && favoriteCoins.status === 'empty') {
+    emptyNode = <EmptyState title="В избранном пока пусто" message="Отметьте монету звездой в общем списке." actionLabel="Показать все монеты" onAction={() => { resetAll(); setCategoryKey(ALL_KEY); }} />;
+  } else if (source.status === 'loading') {
+    emptyNode = <LoadingState message={favoritesOnly ? 'Загружаем избранное…' : selectedCategory === null ? 'Загружаем рынок…' : 'Загружаем категорию…'} />;
   } else if (source.status === 'error') {
     emptyNode = <ErrorState {...describeMarketError(source.error?.kind ?? 'network')} onRetry={source.reload} />;
   } else if (loadedCount === 0) {
@@ -137,15 +166,58 @@ export default function MarketsExplorerScreen({ onCoinPress }: MarketsExplorerSc
     );
   }
 
+  const movers = useMemo(() => {
+    const withChange = source.coins.filter((c) => c.change24hPercent !== null && c.change24hPercent !== undefined);
+    if (withChange.length === 0) return null;
+    const sorted = [...withChange].sort((a, b) => (b.change24hPercent ?? 0) - (a.change24hPercent ?? 0));
+    return { best: sorted[0]!, worst: sorted[sorted.length - 1]! };
+  }, [source.coins]);
+
+  if (!favoritesOnly && onOpenTrade !== undefined && source.status === 'error' && loadedCount === 0) {
+    return (
+      <Container>
+        <FlatList
+          data={[]}
+          renderItem={() => null}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={[styles.header, readable]}
+          ListHeaderComponent={
+            <View style={[styles.header, styles.padded, styles.fallback]}>
+              {embedded ? null : <ScreenHeader title="Рынок" />}
+              <CategoryChips chips={BASE_CATEGORIES} selectedKey={ALL_KEY} onSelect={setCategoryKey} />
+              <SearchInput value={query} onChangeText={setQuery} placeholder="Поиск торговой пары" />
+              <TradingPairsFallback onTrade={onOpenTrade} onRetry={() => { source.reload(); categories.reload(); }} query={query} />
+            </View>
+          }
+        />
+      </Container>
+    );
+  }
+
   const header = (
     <View style={styles.header}>
+      {source.status === 'ready' && !desktop ? (
+        <View style={styles.padded}>
+          <FeatureCard style={styles.hero}>
+            <Text style={[typography.label, { color: colors.textSecondary }]}>Монет в списке</Text>
+            <Text style={[styles.heroNumber, { color: colors.textPrimary }]} accessibilityLabel={`Монет в списке: ${loadedCount}`}>{String(explored.coins.length)}</Text>
+            <Text style={[typography.caption, { color: colors.textSecondary }]}>{`из ${loadedCount} загруженных · CoinGecko`}</Text>
+            {movers !== null ? (
+              <View style={styles.heroPills}>
+                <MetricPill label={`▲ ${movers.best.symbol} ${formatPercent(movers.best.change24hPercent ?? null, false)}`} />
+                <MetricPill label={`▼ ${movers.worst.symbol} ${formatPercent(movers.worst.change24hPercent ?? null, false)}`} />
+              </View>
+            ) : null}
+          </FeatureCard>
+        </View>
+      ) : null}
       <View style={styles.padded}>
         <SearchInput value={query} onChangeText={setQuery} />
       </View>
 
       <CategoryChips
         chips={chips}
-        selectedKey={selectedCategory === null ? ALL_KEY : selectedCategory.key}
+        selectedKey={categoryKey}
         onSelect={setCategoryKey}
       />
       {categories.status === 'loading' ? (
@@ -167,6 +239,9 @@ export default function MarketsExplorerScreen({ onCoinPress }: MarketsExplorerSc
         </Text>
       ) : null}
 
+      {/* Phase 11: market pulse and the analytics of the VeltriX pairs, on the full list without a search. */}
+      {!favoritesOnly && selectedCategory === null && query.trim() === '' && market.coins.length > 0 ? <MarketPulse coins={market.coins} updatedAt={market.updatedAt} onCoinPress={(coin) => onCoinPress?.(coin)} /> : null}
+
       <View style={styles.sortRow}>
         <ExplorerSortBar value={sort} onChange={setSort} />
       </View>
@@ -179,10 +254,10 @@ export default function MarketsExplorerScreen({ onCoinPress }: MarketsExplorerSc
           onPress={() => setFiltersOpen((open) => !open)}
           style={[
             styles.filterButton,
-            { borderColor: activeCount > 0 ? colors.accent : colors.border },
+            { borderColor: activeCount > 0 ? colors.sheet : colors.hairlineStrong },
           ]}
         >
-          <Text style={[typography.bodyStrong, { color: activeCount > 0 ? colors.accent : colors.textPrimary }]}>
+          <Text style={[typography.bodyStrong, { color: activeCount > 0 ? colors.sheet : colors.textPrimary }]}>
             {`Фильтры${activeCount > 0 ? ` · ${activeCount}` : ''} ${filtersOpen ? '▲' : '▼'}`}
           </Text>
         </Pressable>
@@ -204,6 +279,12 @@ export default function MarketsExplorerScreen({ onCoinPress }: MarketsExplorerSc
         />
       ) : null}
 
+      {favorites.storageError === 'save' ? (
+        <Text accessibilityRole="alert" style={[typography.caption, styles.note, { color: colors.warning }]}>
+          Изменение избранного пока не сохранилось на сервере.
+        </Text>
+      ) : null}
+
       {source.status === 'ready' && source.error !== null ? (
         <View style={styles.banner}>
           <Text style={[typography.caption, { color: colors.warning }]}>
@@ -213,7 +294,7 @@ export default function MarketsExplorerScreen({ onCoinPress }: MarketsExplorerSc
       ) : null}
 
       {source.status === 'ready' ? (
-        <View style={styles.summary}>
+        <View style={[styles.summary, desktop && styles.summaryWide]}>
           <Text style={[typography.bodyStrong, { color: colors.textPrimary }]}>
             {`Найдено: ${explored.coins.length} из ${loadedCount} загруженных`}
           </Text>
@@ -222,22 +303,33 @@ export default function MarketsExplorerScreen({ onCoinPress }: MarketsExplorerSc
               {`Без данных для выбранных условий: ${explored.excludedForMissingData} (не показаны, нулями не заменены).`}
             </Text>
           ) : null}
-          <Text style={[typography.caption, styles.summaryLine, { color: colors.textSecondary }]}>{scopeText}</Text>
+          <Text style={[typography.caption, styles.summaryLine, { color: colors.textSecondary }]}>{embedded && !favoritesOnly ? `${scopeText} ${subtitle}` : scopeText}</Text>
+        </View>
+      ) : null}
+      {desktop && explored.coins.length > 0 ? (
+        <View style={styles.tableTop}>
+          <CoinTableHeader hasAction />
         </View>
       ) : null}
     </View>
   );
 
   return (
-    <Screen>
-      <ScreenHeader title="Рынок" subtitle={subtitle} />
+    <Container>
+      {embedded ? null : <ScreenHeader title="Рынок" subtitle={subtitle} />}
       <FlatList
         data={explored.coins}
         keyExtractor={(coin) => coin.id}
-        renderItem={({ item }) => <CoinCard coin={item} onPress={onCoinPress} />}
-        ItemSeparatorComponent={Separator}
+        renderItem={({ item }) => {
+          const action = <FavoriteButton coinName={item.name} active={favoriteIds.has(item.id)}
+            disabled={!favorites.isLoaded || favorites.storageError === 'load'} onPress={() => favorites.toggleFavorite(item.id)} />;
+          return desktop
+            ? <View style={styles.tableRow}><CoinTableRow coin={item} onPress={onCoinPress} action={action} /></View>
+            : <CoinCard coin={item} onPress={onCoinPress} action={action} />;
+        }}
+        ItemSeparatorComponent={desktop ? undefined : Separator}
         keyboardShouldPersistTaps="handled"
-        contentContainerStyle={[styles.listContent, readable]}
+        contentContainerStyle={[styles.listContent, desktop ? styles.wide : readable]}
         refreshControl={
           <RefreshControl
             refreshing={source.isRefreshing}
@@ -250,7 +342,7 @@ export default function MarketsExplorerScreen({ onCoinPress }: MarketsExplorerSc
         ListHeaderComponent={header}
         ListEmptyComponent={emptyNode}
       />
-    </Screen>
+    </Container>
   );
 }
 
@@ -261,6 +353,7 @@ function Separator() {
 const styles = StyleSheet.create({
   listContent: { paddingBottom: spacing.xxxl },
   header: { paddingBottom: spacing.md },
+  fallback: { gap: spacing.md },
   padded: { paddingHorizontal: sizes.screenPadding },
   note: { marginHorizontal: sizes.screenPadding, marginTop: spacing.sm },
   link: { marginTop: spacing.xs },
@@ -272,16 +365,23 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderRadius: radius.pill,
     paddingHorizontal: spacing.lg,
-    backgroundColor: colors.surface,
+    backgroundColor: colors.surfaceElevated,
   },
+  hero: { marginBottom: spacing.lg },
+  heroNumber: { fontSize: 48, lineHeight: 54, fontWeight: '700', letterSpacing: -1.6 },
+  heroPills: { flexDirection: 'row', gap: spacing.sm, flexWrap: 'wrap', marginTop: spacing.sm },
   banner: {
     marginHorizontal: sizes.screenPadding,
     marginTop: spacing.md,
     padding: spacing.md,
-    borderRadius: radius.md,
+    borderRadius: radius.lg,
     backgroundColor: colors.warningMuted,
   },
   summary: { marginHorizontal: sizes.screenPadding, marginTop: spacing.md },
   summaryLine: { marginTop: spacing.xs },
   separator: { height: spacing.sm },
+  wide: { width: '100%', maxWidth: 1320, alignSelf: 'center', paddingHorizontal: spacing.lg },
+  summaryWide: { flexDirection: 'row', alignItems: 'baseline', gap: spacing.md, flexWrap: 'wrap' },
+  tableTop: { marginTop: spacing.lg, marginHorizontal: sizes.screenPadding, backgroundColor: colors.surface, borderTopLeftRadius: radius.lg, borderTopRightRadius: radius.lg, borderWidth: 1, borderBottomWidth: 0, borderColor: colors.hairlineStrong, overflow: 'hidden' },
+  tableRow: { marginHorizontal: sizes.screenPadding, backgroundColor: colors.surface, borderLeftWidth: 1, borderRightWidth: 1, borderColor: colors.hairlineStrong },
 });

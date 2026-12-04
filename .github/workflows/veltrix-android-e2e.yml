@@ -1,0 +1,153 @@
+name: VeltriX — Android E2E (APK on an emulator, every screen)
+
+# A release APK of the SAME code, with two test-only differences: the server address is compiled in
+# (http://127.0.0.1:8080, forwarded to the runner with `adb reverse`) and cleartext HTTP is allowed
+# for that local server. The shipped APK keeps https-only. The emulator is set to 390 dp wide.
+on:
+  workflow_dispatch:
+  push:
+    branches: [veltrix-design, veltrix-ai-phase9, veltrix-final-release]
+    # Same ignore list as the build workflow, so that for every built commit there is also an E2E run
+    # (the final release checks that both ran green on the same commit).
+    paths-ignore: ["**.md", "docs/**", ".github/workflows/veltrix-release.yml", ".github/workflows/veltrix-final-release.yml", ".github/workflows/veltrix-ai-live.yml", "RELEASE_VERSION"]
+
+concurrency:
+  group: veltrix-android-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write   # the screenshots are committed back to veltrix-design / veltrix-ai-phase9 only (never to veltrix-final-release)
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            mobile/package-lock.json
+            backend/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Install
+        run: |
+          npm ci --prefix mobile
+          npm ci --prefix backend
+      - name: Native project for the test server
+        working-directory: mobile
+        env:
+          EXPO_PUBLIC_VELTRIX_API_URL: http://127.0.0.1:8080
+        run: |
+          npx expo prebuild --platform android --no-install --clean
+          sed -i 's/<application /<application android:usesCleartextTraffic="true" /' android/app/src/main/AndroidManifest.xml
+          grep -o 'usesCleartextTraffic="true"' android/app/src/main/AndroidManifest.xml
+          # services.gradle.org timed out at the wrapper's 10 s limit on 9 Nov: give it 2 minutes.
+          sed -i 's/^networkTimeout=.*/networkTimeout=120000/' android/gradle/wrapper/gradle-wrapper.properties
+          grep -q '^networkTimeout' android/gradle/wrapper/gradle-wrapper.properties || echo 'networkTimeout=120000' >> android/gradle/wrapper/gradle-wrapper.properties
+      - name: Build the release APK (x86_64 for the emulator)
+        working-directory: mobile/android
+        env:
+          # EXPO_PUBLIC_ values are inlined when Gradle bundles the JavaScript, so they belong here too.
+          EXPO_PUBLIC_VELTRIX_API_URL: http://127.0.0.1:8080
+        run: |
+          ok=0; for i in 1 2 3 4; do ./gradlew --no-daemon -PreactNativeArchitectures=x86_64 assembleRelease && ok=1 && break; echo "retry $i"; sleep $((i * 30)); done; [ $ok = 1 ]
+          cp app/build/outputs/apk/release/app-release.apk ../../VeltriX-e2e.apk
+      - name: Start the VeltriX server (local exchange imitations, local AI imitation)
+        working-directory: backend
+        run: |
+          mkdir -p /tmp/vx
+          PORT=8080 HOST=127.0.0.1 LOG_LEVEL=warn DATABASE_PATH=/tmp/vx/e2e.db EMAIL_VERIFICATION=off FAKE_AI=1 PASSWORD_SCRYPT_COST=14 \
+            nohup node --experimental-strip-types --disable-warning=ExperimentalWarning src/dev/run-fake.ts > /tmp/vx/server.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8080/health && break; sleep 1; done
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /usr/share/swift "$AGENT_TOOLSDIRECTORY/CodeQL" /usr/local/share/powershell
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      # The install script's download sometimes gets a 504 and the step still «passed» — then the test
+      # never ran («maestro: not found»). Download the release zip with retries and FAIL if it is missing.
+      - name: Install Maestro
+        run: |
+          set -euo pipefail
+          for i in 1 2 3 4 5; do
+            if curl -fsSL --retry 3 --retry-all-errors -o /tmp/maestro.zip "https://github.com/mobile-dev-inc/maestro/releases/latest/download/maestro.zip"; then break; fi
+            echo "Maestro download failed (attempt $i), retrying in 20 s"; sleep 20
+          done
+          unzip -q -o /tmp/maestro.zip -d "$HOME/.maestro-dist"
+          echo "$HOME/.maestro-dist/maestro/bin" >> "$GITHUB_PATH"
+          "$HOME/.maestro-dist/maestro/bin/maestro" --version
+      - name: Every screen on Android 14 (390 dp)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          cores: 4
+          ram-size: 4096M
+          disable-animations: true
+          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: |
+            # A slow software-GPU emulator can show «System UI isn't responding» over the app; such
+            # system dialogs are not part of VeltriX, so they are switched off for the test.
+            adb shell settings put global hide_error_dialogs 1
+            adb shell settings put secure anr_show_background 0 || true
+            adb shell wm size 1170x2532
+            adb shell wm density 480
+            adb install -r VeltriX-e2e.apk
+            adb reverse tcp:8080 tcp:8080
+            mkdir -p tools/android-e2e/shots
+            sleep 20; adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS || true
+            for i in 1 2 3; do adb shell am start -W -n com.veltrix.app/.MainActivity || true; sleep 30; adb shell dumpsys activity activities | grep -m1 -E "topResumedActivity|mResumedActivity" | grep -q com.veltrix.app && { echo "VeltriX is in front (attempt $i)"; break; }; echo "VeltriX is not in front yet (attempt $i)"; done; adb exec-out screencap -p > tools/android-e2e/shots/00-first-launch.png
+            command -v maestro >/dev/null || { echo "::error::Maestro is not installed — the test did not run"; exit 1; }; cd tools/android-e2e && maestro test flow.yaml -e EMAIL=android.e2e.$(date +%s)@example.com --format junit --output report.xml --debug-output debug; echo $? > exit.txt; cd ../..
+            adb exec-out screencap -p > tools/android-e2e/shots/99-last.png
+            maestro hierarchy > tools/android-e2e/hierarchy.json 2>/dev/null || true; grep -oE '"(accessibilityText|text|resource-id)" *: *"[^"]+"' tools/android-e2e/hierarchy.json | sort | uniq | head -120 || true
+            adb logcat -d > tools/android-e2e/logcat.txt
+            grep -B2 -A12 "FATAL EXCEPTION" tools/android-e2e/logcat.txt | head -60 || true
+            grep -E "com\.veltrix\.app" tools/android-e2e/logcat.txt | grep -iE "died|kill|crash|anr|start proc|displayed|lowmem" | tail -30 || true
+            find tools/android-e2e/debug -name "maestro.log" -exec tail -n 60 {} \; 2>/dev/null | grep -vE "^\s*$" | cut -c1-300 | tail -60 || true
+            if grep -q "AndroidRuntime: Process: com.veltrix.app" tools/android-e2e/logcat.txt; then echo "::error::VeltriX crashed (see above)"; exit 1; fi
+            exit $(cat tools/android-e2e/exit.txt)
+      - name: The server saw the Android account, its filled market order and the cancelled limit order
+        if: always()
+        run: |
+          tail -n 40 /tmp/vx/server.log || true
+          sqlite3 /tmp/vx/e2e.db "select u.email, o.type, o.status, o.side from demo_orders o join users u on u.id = o.user_id order by o.created_at;" 2>/dev/null || node -e "
+            const { DatabaseSync } = require('node:sqlite');
+            const db = new DatabaseSync('/tmp/vx/e2e.db', { readOnly: true });
+            const t = db.prepare(\"select name from sqlite_master where type='table'\").all().map(r=>r.name);
+            console.log('tables:', t.join(', '));
+            for (const n of t.filter(x=>/order/.test(x))) console.log(n, JSON.stringify(db.prepare('select * from '+n).all()).slice(0, 2000));
+          "
+      - name: Commit the Android screenshots to the branch (docs/design/android-390)
+        if: always() && (github.ref_name == 'veltrix-design' || github.ref_name == 'veltrix-ai-phase9')
+        run: |
+          rm -rf docs/design/android-390 && mkdir -p docs/design/android-390
+          cp tools/android-e2e/shots/*.png docs/design/android-390/ 2>/dev/null || true
+          # Maestro may write takeScreenshot files next to the flow, into its debug folder or ~/.maestro.
+          find tools/android-e2e "$HOME/.maestro" -name "[0-9][0-9]-*.png" -newer tools/android-e2e/flow.yaml 2>/dev/null | while read -r f; do cp "$f" docs/design/android-390/; done
+          ls docs/design/android-390
+          cp tools/android-e2e/report.xml docs/design/android-390/ 2>/dev/null || true
+          git config user.name "VeltriX CI"; git config user.email "actions@users.noreply.github.com"
+          git add docs/design/android-390
+          git commit -q -m "Android E2E screenshots (run ${{ github.run_id }}) [skip ci]" || exit 0
+          git pull -q --rebase --autostash origin ${{ github.ref_name }} && git push -q origin HEAD:${{ github.ref_name }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-e2e
+          path: |
+            tools/android-e2e/shots
+            tools/android-e2e/report.xml
+            tools/android-e2e/logcat.txt
+            tools/android-e2e/debug
+          retention-days: 14

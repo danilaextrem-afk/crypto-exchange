@@ -24,10 +24,10 @@ export default function PortfolioRoute() {
         <Text accessibilityRole="header" style={[typography.title, styles.title]}>
           Портфель
         </Text>
-        <Segmented options={[{ value: 'demo', label: 'Демо-счёт' }, { value: 'own', label: 'Мои активы' }]} value={section} onChange={(v) => setSection(v as Section)} accessibilityLabel="Раздел портфеля" />
+        <Segmented options={[{ value: 'demo', label: 'Демо-счёт' }, { value: 'own', label: 'Личный учёт' }]} value={section} onChange={(v) => setSection(v as Section)} accessibilityLabel="Раздел портфеля" />
       </View>
       {section === 'demo' ? (
-        <DemoPortfolio onTrade={(symbol) => router.navigate(symbol ? { pathname: '/trade', params: { symbol } } : '/trade')} onOpenHistory={() => router.push('/history')} />
+        <DemoPortfolio onTrade={(symbol) => router.navigate(symbol ? { pathname: '/trade', params: { symbol, mode: 'demo' } } : { pathname: '/trade', params: { mode: 'demo' } })} onOpenHistory={() => router.push('/history')} onOpenAnalytics={() => router.push('/analytics')} onOpenJournal={() => router.push('/journal')} />
       ) : (
         <PortfolioScreen showTitle={false} onCoinPress={(id) => router.push({ pathname: '/coin/[id]', params: { id } })} />
       )}

@@ -4,14 +4,17 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { api } from '../api/runtime';
 import { useSettings } from '../auth/AuthProvider';
-import { DemoBadge } from '../components';
-import { colors, numeric, radius, spacing, typography } from '../theme';
-import { Amount } from '../ui/kit';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+
+import { BalanceAmount } from '../ui/BalanceAmount';
+import { colors, radius, spacing, typography } from '../theme';
+import { MetricPill, FeatureCard, RoundAction } from '../ui/kit';
 import { formatDecimal, formatSigned, formatSignedPercent, signOf } from './format';
 import { useRemote } from './hooks';
+import { ValueHistoryCard } from './ValueHistoryCard';
 
-/** Dashboard header: value and result of the DEMO account, one tap to the portfolio. */
-export function DemoSummaryCard({ onPress }: { onPress: () => void }) {
+/** Account summary with a direct link to the demo portfolio. */
+export function DemoSummaryCard({ onPress, actions }: { onPress: () => void; actions?: readonly { key: string; label: string; icon: keyof typeof MaterialIcons.glyphMap; onPress?: () => void }[] }) {
   const hidden = useSettings().hideBalances;
   const portfolio = useRemote(() => api.portfolio(), []);
   const { reload } = portfolio;
@@ -29,30 +32,56 @@ export function DemoSummaryCard({ onPress }: { onPress: () => void }) {
   );
   const p = portfolio.data;
   const pnl = p?.totals.totalPnl ?? null;
-  const color = signOf(pnl) > 0 ? colors.positive : signOf(pnl) < 0 ? colors.negative : colors.textSecondary;
+  const up = signOf(pnl) >= 0;
+  const positions = p?.positions.filter((x) => x.quantity !== '0').length ?? 0;
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel="Открыть портфель" onPress={onPress} style={({ pressed }) => [styles.card, pressed && styles.pressed]}>
-      <View style={styles.row}>
-        <Text style={[typography.label, styles.muted]}>Демо-счёт</Text>
-        <DemoBadge />
-      </View>
-      {p === null ? (
-        <Text style={[typography.body, styles.muted]}>{portfolio.error !== null ? 'Портфель не загрузился — нажмите, чтобы открыть' : 'Загружаем…'}</Text>
-      ) : (
-        <>
-          <Amount text={p.totals.equity === null ? '—' : formatDecimal(p.totals.equity, 2, 2)} suffix={p.quoteAsset} size="display" hidden={hidden} />
-          <Text style={[typography.caption, numeric, { color }]}>
-            {pnl === null ? 'Нет живой цены по одной из позиций' : hidden ? '••••' : `${formatSigned(pnl)} ${p.quoteAsset} · ${formatSignedPercent(p.totals.totalPnlPercent)} · позиций: ${p.positions.filter((x) => x.quantity !== '0').length}`}
-          </Text>
-        </>
-      )}
-    </Pressable>
+    <FeatureCard style={styles.sheet}>
+      <Pressable accessibilityRole="button" accessibilityLabel="Открыть портфель" onPress={onPress} style={({ pressed }) => [styles.top, pressed && styles.pressed]}>
+        <View style={styles.row}>
+          <Text style={[typography.bodyStrong, { color: colors.textPrimary }]}>Демо-счёт{p !== null ? ` · ${p.quoteAsset}` : ''}</Text>
+          <View style={[styles.demo, { borderColor: colors.hairlineStrong }]}>
+            <Text style={[typography.micro, { color: colors.textPrimary }]}>DEMO</Text>
+          </View>
+        </View>
+        {p === null ? (
+          <Text style={[typography.body, { color: colors.textSecondary }]}>{portfolio.error !== null ? 'Портфель не загрузился — нажмите, чтобы открыть' : 'Загружаем…'}</Text>
+        ) : (
+          <>
+            <BalanceAmount hidden={hidden} value={p.totals.equity === null ? '—' : formatDecimal(p.totals.equity, 2, 2)} />
+            <View style={styles.pills}>
+              {pnl === null ? (
+                <MetricPill label="Нет живой цены по позиции" />
+              ) : (
+                <>
+                  <MetricPill label={hidden ? 'PnL ••••' : `PnL ${formatSigned(pnl)}`} accessibilityLabel={hidden ? undefined : `Результат ${formatSigned(pnl)} ${p.quoteAsset}`} />
+                  <MetricPill label={hidden ? '••••' : `${up ? '▲' : '▼'} ${formatSignedPercent(p.totals.totalPnlPercent)}`} />
+                </>
+              )}
+              <Text style={[typography.caption, { color: colors.textSecondary }]}>позиций: {positions}</Text>
+            </View>
+          </>
+        )}
+      </Pressable>
+      {p !== null ? <ValueHistoryCard hidden={hidden} quoteAsset={p.quoteAsset} compact /> : null}
+      {actions !== undefined && actions.length > 0 ? (
+        <View style={styles.actions}>
+          {actions.map((a) => (
+            <RoundAction key={a.key} icon={a.icon} label={a.label} onPress={a.onPress} />
+          ))}
+        </View>
+      ) : null}
+    </FeatureCard>
   );
 }
 
 const styles = StyleSheet.create({
-  card: { backgroundColor: colors.surface, borderRadius: radius.xl, borderWidth: 1, borderColor: colors.accentBorder, padding: spacing.lg, marginBottom: spacing.lg, gap: spacing.xs },
-  pressed: { opacity: 0.85 },
-  row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: spacing.xs },
-  muted: { color: colors.textSecondary },
+  sheet: { marginBottom: spacing.lg },
+  top: { gap: spacing.sm },
+  pressed: { opacity: 0.8 },
+  row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  ink: { color: colors.textPrimary },
+  inkMuted: { color: colors.textSecondary },
+  demo: { borderWidth: 1.5, borderColor: colors.hairlineStrong, borderRadius: radius.pill, paddingHorizontal: spacing.sm, paddingVertical: 2 },
+  pills: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, flexWrap: 'wrap' },
+  actions: { flexDirection: 'row', justifyContent: 'space-between', gap: spacing.sm, marginTop: spacing.md },
 });
