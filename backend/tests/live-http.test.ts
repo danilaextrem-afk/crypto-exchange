@@ -131,7 +131,7 @@ describe('LIVE with the default configuration: closed, nothing sent', () => {
     assert.equal((await req(stack, 'PATCH', '/v1/admin/live/flags/live_trading', admin, { enabled: true, password: admin.password })).body.error.code, 'MFA_SETUP_REQUIRED');
     const seed = await enrolMfa(stack, admin);
     // Enrolled but this session is password-only: refused.
-    assert.equal((await req(stack, 'PATCH', '/v1/admin/live/flags/live_trading', admin, { enabled: true, password: admin.password })).body.error.details.reasons[0].code, 'STRONG_AUTH_REQUIRED');
+    assert.equal((await req(stack, 'PATCH', '/v1/admin/live/flags/live_trading', admin, { enabled: true, password: admin.password })).body.error.details.reason, 'STRONG_AUTH_REQUIRED');
     const strongAdmin = await mfaSession(stack, admin, seed);
     Object.assign(admin, strongAdmin);
     assert.equal((await req(stack, 'PATCH', '/v1/admin/live/flags/live_trading', admin, { enabled: true })).status, 400);

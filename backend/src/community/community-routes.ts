@@ -3,6 +3,7 @@
  * Order of checks for every route: session (401) → the «community» flag (403 FEATURE_DISABLED, the
  * same shape as the «ai» flag) → for moderation, role + permission + two-factor → input → action.
  */
+import type { AuthContext } from '../accounts/accounts-service.ts';
 import { AppError, ErrorCodes } from '../common/errors.ts';
 import { badRequest, cursorParam, intParam } from '../common/validate.ts';
 import type { BodyReader } from '../common/validate.ts';
@@ -16,7 +17,7 @@ interface RouteCtx {
   readonly ip: string;
   readonly url: URL;
   readonly params: readonly string[];
-  readonly auth: { readonly userId: string };
+  readonly auth: AuthContext;
   body(): Promise<BodyReader>;
 }
 export interface CommunityRoute {
@@ -36,7 +37,7 @@ function idOf(params: readonly string[], prefix: string): string {
   return id;
 }
 
-export function communityRoutes(deps: { community: CommunityService; flags?: FeatureFlags; staff: (userId: string, permission: Permission, ip: string | null) => unknown }): CommunityRoute[] {
+export function communityRoutes(deps: { community: CommunityService; flags?: FeatureFlags; staff: (auth: AuthContext, permission: Permission, ip: string | null) => unknown }): CommunityRoute[] {
   const { community, flags } = deps;
   const ok = (data: unknown, status = 200) => ({ status, body: { ok: true, data } });
   const on = (): void => {
@@ -45,7 +46,7 @@ export function communityRoutes(deps: { community: CommunityService; flags?: Fea
   const route = (method: CommunityRoute['method'], path: string, handler: CommunityRoute['handler']): CommunityRoute => ({ method, pattern: new RegExp(`^/v1/community${path}$`), auth: true, handler: (ctx) => { on(); return handler(ctx); } });
   const moderate = (method: CommunityRoute['method'], path: string, handler: CommunityRoute['handler']): CommunityRoute =>
     route(method, `/moderation${path}`, (ctx) => {
-      deps.staff(ctx.auth.userId, 'community.moderate', ctx.ip);
+      deps.staff(ctx.auth, 'community.moderate', ctx.ip);
       return handler(ctx);
     });
   const text = (reader: BodyReader, name = 'text'): unknown => {
