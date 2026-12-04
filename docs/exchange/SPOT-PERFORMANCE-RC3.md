@@ -25,3 +25,18 @@ node --experimental-strip-types --no-warnings scripts/bench-independent-spot.ts 
 ```
 
 Local result: 1,000 trades across five maker accounts, 1,825 ms, 548 commands/s, p50 1.58 ms, p95 3.23 ms, p99 5.45 ms; all assertions passed. The CI gate checks correctness, not a hardware-dependent throughput threshold. A representative sustained multi-market HTTP workload with independent monitoring is still required before capacity planning. Real-money operation remains disabled.
+
+## Two-market book snapshots
+
+Read-side optimization groups identical `(side, price, resting)` text values by integer count in SQLite, then aggregates using exact Decimal/BigInt arithmetic. No SQL floating-point sums, cache, schema changes or weaker durability are introduced. Book and outbox cursor are still read in one transaction. Matching and settlement paths are unchanged.
+
+Three sequential before/after runs of `scripts/bench-spot-books.ts 1000 100` on the same local Node v24.22.3 environment: 1,000 resting orders per market (BTCUSDT and ETHUSDT), five bid and five ask price levels with varied quantities, 100 reads of each market. All snapshots are compared against expected depth and cursor, and the ledger reconciles. Time excludes setup and networking.
+
+| Metric (median of three runs) | Before | After |
+|---|---:|---:|
+| 200 snapshot reads, elapsed ms | 310 | 96 |
+| Per-read p50 ms | 1.284 | 0.436 |
+| Per-read p95 ms | 2.319 | 0.615 |
+| Per-read p99 ms | 3.778 | 0.845 |
+
+Elapsed results: before 318, 292, 310; after 104, 96, 93 ms. This workload is ~3.2x faster; workloads with mostly unique price/quantity groups may show different results. Added an engine-level two-market regression verifying exact depth after fills/cancels, market-specific cursors, shared quote balance across restart and no cross-market cancellation. The public sandbox API remains single-market; these tests do not activate additional public trading pairs or real-money features. CI runs a smaller correctness workload without a latency threshold.

@@ -51,6 +51,9 @@ jobs:
       - name: Mixed-level Spot correctness benchmark (sandbox, no timing threshold)
         working-directory: backend
         run: node --experimental-strip-types --no-warnings scripts/bench-independent-spot.ts 1000 mixed
+      - name: Multi-market Spot book correctness benchmark (sandbox)
+        working-directory: backend
+        run: node --experimental-strip-types --no-warnings scripts/bench-spot-books.ts 500 50
 
   package-smoke:
     if: >-
