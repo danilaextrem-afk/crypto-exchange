@@ -5,19 +5,20 @@ LIVE opens only when ALL of the following hold, evaluated on every request (`src
 1. `LIVE_TRADING_ENABLED=true` (production also requires `SERVER_SECRET`);
 2. a gates file (`LIVE_GATES_FILE`) with a valid detached **Ed25519 signature** (`LIVE_GATES_SIGNATURE_FILE`,
    default `<file>.sig`, base64) verified with `LIVE_GATES_PUBLIC_KEY` (base64 SPKI DER) — no key, no signature
-   or a bad signature closes every gate; optionally also pinned by `LIVE_GATES_SHA256` — in which each of the six gates
-   below has `status: "PASSED"`, non-empty `evidence`, `signedBy`, `signedAt` not in the future, an optional
-   unexpired `expiresAt`, and whose `venueEnv` matches `LIVE_VENUE_ENV`;
+   or a bad signature closes every gate. The optional `LIVE_GATES_SHA256` pin binds the file's exact bytes.
+   In the signed file, `venueEnv` matches `LIVE_VENUE_ENV` and each of the six gates below has `status: "PASSED"`,
+   non-empty `evidence`, `signedBy`, and valid UTC timestamps satisfying `signedAt ≤ now < expiresAt`;
 3. the admin flag `live_trading` (staff, a session authenticated with a second factor, password re-check, audit entry);
 4. per user: an active venue link, a session authenticated with TOTP or a passkey, and the compliance layer's gate allowing the action
    (KYC, age, sanctions screening, consents, jurisdiction allow-list `COMPLIANCE_ALLOWED_COUNTRIES`).
 
-Absent file = all six closed.
+An absent file closes all six gates. An approval with a missing, invalid or expired `expiresAt` closes its gate.
+Replace older signoffs without expiries with newly reviewed, signed approvals before relying on them.
 
 **Kill switch.** Turning `live_trading` off closes placing and amending at once and stops the background
 streams. Cancelling one's own orders that were placed earlier stays possible (it reduces risk): it needs a
 valid session, ownership of the order and the order's link, and reaches the venue only while LIVE is on in
-the environment and the signed gates file is valid. To stop ALL venue traffic, set `LIVE_TRADING_ENABLED=false`.
+the environment and all six signoffs are valid and unexpired. To stop ALL venue traffic, set `LIVE_TRADING_ENABLED=false`.
 
 Signing: `openssl genpkey -algorithm ed25519 -out gates.key`, `openssl pkey -in gates.key -pubout -outform DER | base64 -w0`
 (→ `LIVE_GATES_PUBLIC_KEY`), `openssl pkeyutl -sign -inkey gates.key -rawin -in gates.json | base64 -w0 > gates.json.sig`.

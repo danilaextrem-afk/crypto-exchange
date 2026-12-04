@@ -4,7 +4,7 @@
  *
  *   global : LIVE_TRADING_ENABLED=true
  *            a signed-off gates file listing the six release gates (Technical, Security, Financial,
- *            Integration, Legal, Operations), each PASSED with evidence; absent / invalid = closed
+ *            Integration, Legal, Operations), each PASSED with evidence and an unexpired signoff
  *            admin flag live_trading (changed only with password re-check + audit)
  *   user   : a linked venue account (except for the link request itself)
  *            two-factor sign-in (TOTP) or a passkey
@@ -70,7 +70,19 @@ export interface GateDeps {
   readonly readFile?: (path: string) => string | null;
 }
 
-const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?Z$/;
+const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::(\d{2})(?:\.(\d{1,3}))?)?Z$/;
+
+function parseApprovalTime(value: unknown): number | null {
+  if (typeof value !== 'string') return null;
+  const iso = ISO.exec(value);
+  if (iso === null || iso[0] !== value) return null;
+  const seconds = iso[1] ?? '00';
+  const millis = (iso[2] ?? '').padEnd(3, '0');
+  const canonical = `${value.slice(0, 16)}:${seconds}.${millis}Z`;
+  const time = Date.parse(canonical);
+  // Date.parse can roll invalid calendar dates into the next month.
+  return Number.isFinite(time) && new Date(time).toISOString() === canonical ? time : null;
+}
 
 function readText(path: string): string | null {
   try {
@@ -121,8 +133,9 @@ export function readReleaseGates(config: LiveConfig, now: number, read: (path: s
       ? value as Record<string, unknown>
       : undefined;
     const evidence = entry?.evidence;
-    const signedAt = typeof entry?.signedAt === 'string' && ISO.test(entry.signedAt) ? entry.signedAt : null;
-    const expiresAt = typeof entry?.expiresAt === 'string' && ISO.test(entry.expiresAt) ? Date.parse(entry.expiresAt) : null;
+    const signedAt = typeof entry?.signedAt === 'string' ? entry.signedAt : null;
+    const signingTime = parseApprovalTime(signedAt);
+    const expiryTime = parseApprovalTime(entry?.expiresAt);
     const passed =
       entry !== undefined &&
       entry.status === 'PASSED' &&
@@ -132,9 +145,8 @@ export function readReleaseGates(config: LiveConfig, now: number, read: (path: s
       typeof entry.signedBy === 'string' &&
       entry.signedBy.trim().length >= 2 &&
       entry.signedBy.length <= 100 &&
-      signedAt !== null &&
-      Date.parse(signedAt) <= now &&
-      (entry.expiresAt === undefined || (expiresAt !== null && expiresAt > now));
+      signingTime !== null && signingTime <= now &&
+      expiryTime !== null && now < expiryTime;
     views.push({ gate, passed, signedAt: passed ? signedAt : null });
     if (!passed) reasons.push({ code: 'GATE_NOT_PASSED', gate });
   }
