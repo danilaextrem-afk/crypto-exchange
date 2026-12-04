@@ -1,7 +1,7 @@
 import { AppError, ErrorCodes } from '../common/errors.ts';
 import type { Database } from '../db/database.ts';
 import type { CandleInterval } from '../contracts/api-types.ts';
-import { isSpotSequence, SpotCommandConflict, SpotCommandQueue } from './spot-command-queue.ts';
+import { isSpotSequence, SpotCommandConflict, SpotCommandQueue, SpotQueueFull } from './spot-command-queue.ts';
 import type { SpotCommand } from './spot-command-queue.ts';
 import { SpotLedger } from './spot-ledger.ts';
 import { SpotSettlement } from './spot-settlement.ts';
@@ -76,10 +76,11 @@ export class SandboxSpot {
         const account = this.db.get<{ suspended_at: number | null }>('SELECT suspended_at FROM users WHERE id = ?', userId);
         if (account === undefined) throw new AppError(ErrorCodes.UNAUTHORIZED, 'Account no longer exists', 401);
         if (account.suspended_at !== null) throw new AppError(ErrorCodes.ACCOUNT_SUSPENDED, 'Account is suspended', 403);
-        return this.queue.enqueue(userId, key, command);
+        return this.queue.enqueue(userId, key, command, true);
       });
     } catch (error) {
       if (error instanceof SpotCommandConflict) throw new AppError(ErrorCodes.IDEMPOTENCY_CONFLICT, error.message, 409);
+      if (error instanceof SpotQueueFull) throw new AppError(ErrorCodes.RATE_LIMITED, error.message, 429, { retryAfterMs: 1000, scope: error.scope });
       throw error;
     }
   }
