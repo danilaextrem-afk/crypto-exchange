@@ -42,6 +42,8 @@ test('strict Spot preflight checks migration identity and shape without changing
     { name: 'table', sql: 'DROP TABLE exchange_spot_journal', error: /missing table exchange_spot_journal/ },
     { name: 'column', sql: 'ALTER TABLE exchange_spot_trades DROP COLUMN taker_fee', error: /changed column exchange_spot_trades\.taker_fee/ },
     { name: 'trigger', sql: 'DROP TRIGGER exchange_spot_journal_no_updates', error: /missing trigger exchange_spot_journal_no_updates/ },
+    { name: 'open-index-missing', sql: 'DROP INDEX exchange_spot_orders_open_account', error: /missing index exchange_spot_orders_open_account/ },
+    { name: 'open-index-modified', sql: 'DROP INDEX exchange_spot_orders_open_account; CREATE INDEX exchange_spot_orders_open_account ON exchange_spot_orders(account_id)', error: /changed index exchange_spot_orders_open_account/ },
     { name: 'wal', sql: 'PRAGMA journal_mode = WAL', error: /standalone SQLite copy/ },
   ];
   for (const fixture of fixtures) {

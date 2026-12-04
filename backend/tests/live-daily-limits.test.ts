@@ -61,6 +61,35 @@ describe('LIVE daily notional limits', () => {
       assert.deepEqual([again.replayed, again.order.orderId], [true, first.order.orderId]);
     });
 
+    it('an acknowledged reduction does not release budget while venue status is unavailable', async () => {
+      const { order } = await place(a, 'idem-d-amend01', { qty: '0.0015' }); // 90
+      await place(a, 'idem-d-amend02'); // 150
+      const status = h.live.venue.getOrderStatus;
+      try {
+        h.live.venue.getOrderStatus = async () => { throw new Error('status unavailable'); };
+        await h.live.orders.amend(a, order.orderId, { qty: '0.0005', price: null });
+      } finally {
+        h.live.venue.getOrderStatus = status;
+      }
+      const sent = createCalls();
+      await assert.rejects(place(a, 'idem-d-amend03'), limit('DAILY_USER_NOTIONAL'));
+      assert.equal(createCalls(), sent, 'the extra order never reached the venue');
+      assert.equal(h.live.store.dailyNotional(a, dayStart()).toString(), '150');
+    });
+
+    it('even a confirmed reduction retains the daily high-water mark; increases and refusals use it', async () => {
+      const { order } = await place(a, 'idem-d-amend04', { qty: '0.0015' }); // 90
+      await h.live.orders.amend(a, order.orderId, { qty: '0.001', price: null });
+      const current = h.live.store.order(a, order.orderId);
+      assert.equal(current?.qty, '0.001', 'the actual order was reduced');
+      assert.equal(current?.notional_estimate, '90', 'daily budget cannot be reused');
+      await h.live.orders.amend(a, order.orderId, { qty: '0.0016', price: null });
+      assert.equal(h.live.store.dailyNotional(a, dayStart()).toString(), '96');
+      h.mock.fault('/v5/order/amend', { kind: 'retCode', retCode: 170131 });
+      await assert.rejects(h.live.orders.amend(a, order.orderId, { qty: '0.00165', price: null }));
+      assert.equal(h.live.store.dailyNotional(a, dayStart()).toString(), '96');
+    });
+
     it('parallel requests cannot overshoot the limit: exactly two of five get through, one venue order each', async () => {
       const results = await Promise.allSettled([1, 2, 3, 4, 5].map((i) => place(a, `idem-d-par00${i}`)));
       const ok = results.filter((r) => r.status === 'fulfilled');
@@ -74,6 +103,16 @@ describe('LIVE daily notional limits', () => {
 
   describe('platform-wide', () => {
     beforeEach(async () => start({ LIVE_MAX_DAILY_NOTIONAL_PER_USER: '150', LIVE_MAX_DAILY_NOTIONAL_GLOBAL: '150' }));
+
+    it('a reduction cannot free global budget for a different account', async () => {
+      const { order } = await place(a, 'idem-g-amend01', { qty: '0.0015' });
+      await place(a, 'idem-g-amend02'); // global 150
+      await h.live.orders.amend(a, order.orderId, { qty: '0.001', price: null });
+      const sent = createCalls();
+      await assert.rejects(place(b, 'idem-g-amend03', { qty: '0.0005' }), limit('DAILY_GLOBAL_NOTIONAL'));
+      assert.equal(createCalls(), sent);
+      assert.equal(h.live.store.dailyNotional(null, dayStart()).toString(), '150');
+    });
 
     it('the global limit stops an account that is still under its own', async () => {
       await place(a, 'idem-g-a00001');
