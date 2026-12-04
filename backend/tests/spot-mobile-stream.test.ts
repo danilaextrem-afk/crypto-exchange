@@ -152,6 +152,20 @@ test('mobile chart intervals and exclusive trade cursor work against committed l
     assert.deepEqual(marketReport.markets.map(m => m.symbol), [eth.symbol]);
     assert.equal(marketReport.markets[0]?.sell.averagePrice, '2000');
     assert.equal(spotExecutionAnalytics(await strangerApi.independentSpotExecutions(SPOT_ANALYTICS_LIMIT)).count, 0);
+    const { spotExecutionActivity, spotTurnoverChart } = await import(new URL('../../mobile/src/api/spotTurnoverChart.ts', import.meta.url).href) as typeof import('../../mobile/src/api/spotTurnoverChart.ts');
+    const activity = spotExecutionActivity(await api.independentSpotExecutions(SPOT_ANALYTICS_LIMIT));
+    const btcChart = spotTurnoverChart(activity, btc.symbol, 7);
+    const ethChart = spotTurnoverChart(activity, eth.symbol, 30);
+    assert.equal(btcChart?.total, '50');
+    assert.equal(btcChart?.count, 1);
+    assert.equal(ethChart?.total, '400');
+    assert.equal(ethChart?.count, 2);
+    assert.equal(btcChart?.end, ethChart?.end);
+    const filteredActivity = spotExecutionActivity(await api.independentSpotExecutions(SPOT_ANALYTICS_LIMIT, null, undefined, filter));
+    assert.equal(spotTurnoverChart(filteredActivity, btc.symbol, 7), null);
+    assert.equal(spotTurnoverChart(filteredActivity, eth.symbol, 7)?.buy, '0');
+    assert.equal(spotTurnoverChart(spotExecutionActivity(await strangerApi.independentSpotExecutions(SPOT_ANALYTICS_LIMIT)), eth.symbol, 7), null);
+
 
     for (const query of ['symbol=btc', 'side=buy', 'role=both', 'symbol=']) {
       assert.equal((await http(stack, '/v1/exchange/spot/executions?' + query, { headers: alice.auth })).status, 400);

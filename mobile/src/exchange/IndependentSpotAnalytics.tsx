@@ -5,11 +5,13 @@ import { AppState, Text, View, StyleSheet } from 'react-native';
 import type { IndependentSpotExecutionFilter } from '../api/independentSpotAccount';
 import { api } from '../api/runtime';
 import { spotExecutionAnalytics, SPOT_ANALYTICS_LIMIT } from '../api/spotExecutionAnalytics';
+import { spotExecutionActivity } from '../api/spotTurnoverChart';
+import { IndependentSpotTurnoverChart } from './IndependentSpotTurnoverChart';
 import { Button, LoadingState } from '../components';
 import { colors, spacing, typography } from '../theme';
 
 type Analytics = ReturnType<typeof spotExecutionAnalytics>;
-type Status = { kind: 'loading' | 'error' } | { kind: 'ready'; value: Analytics };
+type Status = { kind: 'loading' | 'error' } | { kind: 'ready'; value: Analytics; activity: ReturnType<typeof spotExecutionActivity> };
 
 /** Only mounted on explicit request while balances are visible, under the account/filter key. */
 export function IndependentSpotAnalytics({ filter }: { filter: IndependentSpotExecutionFilter }) {
@@ -29,7 +31,7 @@ export function IndependentSpotAnalytics({ filter }: { filter: IndependentSpotEx
       active.current = controller;
       setStatus({ kind: 'loading' });
       void api.independentSpotExecutions(SPOT_ANALYTICS_LIMIT, null, controller.signal, { symbol, side, role })
-        .then(page => { if (!controller.signal.aborted) setStatus({ kind: 'ready', value: spotExecutionAnalytics(page) }); })
+        .then(page => { if (!controller.signal.aborted) setStatus({ kind: 'ready', value: spotExecutionAnalytics(page), activity: spotExecutionActivity(page) }); })
         .catch(() => { if (!controller.signal.aborted) setStatus({ kind: 'error' }); });
     };
     if (AppState.currentState === 'active' || AppState.currentState == null) start();
@@ -46,6 +48,7 @@ export function IndependentSpotAnalytics({ filter }: { filter: IndependentSpotEx
     {status.kind === 'ready' && <>
       <Text style={styles.heading}>Исполнений: {status.value.count}</Text>
       <Text style={styles.note}>{status.value.hasEarlier ? 'Есть более ранние исполнения вне этого снимка.' : 'В снимок вошли все исполнения по выбранным фильтрам на момент загрузки.'}</Text>
+      <IndependentSpotTurnoverChart activity={status.activity} />
       {status.value.markets.map(market => <View style={styles.section} key={market.symbol}>
         <Text style={styles.heading}>{market.symbol} · Maker {market.maker} / Taker {market.taker}</Text>
         {([{ label: 'Покупки', value: market.buy }, { label: 'Продажи', value: market.sell }]).map(({ label, value }) =>
