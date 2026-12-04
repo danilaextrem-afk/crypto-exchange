@@ -8,6 +8,11 @@ export interface IndependentSpotMarket {
   readonly quote: string;
 }
 
+/** Default only on first entry; a disappeared/unknown pair requires an explicit selection. */
+export function selectIndependentSpotMarket(markets: readonly IndependentSpotMarket[], requested?: string): IndependentSpotMarket | undefined {
+  return requested === undefined ? markets[0] : markets.find((market) => market.symbol === requested);
+}
+
 export interface IndependentSpotLevel {
   readonly price: string;
   readonly quantity: string;

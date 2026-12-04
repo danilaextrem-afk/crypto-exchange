@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { ApiError, createMemoryTokenStore, VeltrixApi } from '../client';
-import { parseSpotExecutions, parseIndependentSpotBook, parseIndependentSpotMarkets } from '../independentSpot';
+import { parseSpotExecutions, parseIndependentSpotBook, parseIndependentSpotMarkets, selectIndependentSpotMarket } from '../independentSpot';
 import { parseSpotHours } from '../spotCandles';
 
 const market = {
@@ -81,4 +81,41 @@ test('independent candles require a displayable UTC window and exact OHLC bounds
   assert.equal(parseSpotHours({ ...window, candles: [{ ...candle, low: '1.0000000000000002' }] }, market.symbol), null);
   const from = 8_640_000_000_000_000 + hourMs;
   assert.equal(parseSpotHours({ ...window, from, until: from + 24 * hourMs, candles: [{ ...candle, openTime: from }] }, market.symbol), null);
+});
+
+
+test('multi-market selection retains the exact pair on refresh and requires a choice if removed', () => {
+  const eth = { ...market, symbol: 'ETHUSDT', base: 'ETH' };
+  const catalog = parseIndependentSpotMarkets({ items: [market, eth] })!;
+  assert.equal(selectIndependentSpotMarket(catalog)?.symbol, 'BTCUSDT');
+  assert.equal(selectIndependentSpotMarket(catalog, 'ETHUSDT')?.base, 'ETH');
+  // Refresh may return a different order or a smaller catalog.
+  const reversed = parseIndependentSpotMarkets({ items: [eth, market] })!;
+  assert.equal(selectIndependentSpotMarket(reversed, 'ETHUSDT')?.symbol, 'ETHUSDT');
+  assert.equal(selectIndependentSpotMarket([catalog[0]], 'ETHUSDT'), undefined);
+  assert.equal(selectIndependentSpotMarket(catalog, 'SOLUSDT'), undefined);
+  assert.equal(selectIndependentSpotMarket([], undefined), undefined);
+});
+
+test('parallel reads for BTC/ETH reject crossed responses and never hand another pair to the UI', async () => {
+  const ethBook = { ...book, symbol: 'ETHUSDT', bids: [{ price: '2000.01', quantity: '1' }] };
+  const calls: string[] = [];
+  let crossed = false;
+  const api = new VeltrixApi({
+    baseUrl: 'https://veltrix.example',
+    tokens: createMemoryTokenStore('private-session'),
+    fetchImpl: async (input) => {
+      const path = new URL(String(input)).pathname;
+      calls.push(path);
+      const requested = path.includes('/ETHUSDT/');
+      return Response.json({ ok: true, data: requested !== crossed ? ethBook : book });
+    },
+  });
+  const [btc, eth] = await Promise.all([api.independentSpotBook('BTCUSDT'), api.independentSpotBook('ETHUSDT')]);
+  assert.deepEqual(btc, book);
+  assert.deepEqual(eth, ethBook);
+  crossed = true;
+  await assert.rejects(api.independentSpotBook('ETHUSDT'), (error) => error instanceof ApiError && error.code === 'BAD_RESPONSE');
+  assert.equal(parseSpotHours({ symbol: 'BTCUSDT', interval: '1h', from: 0, until: 86400000, candles: [] }, 'ETHUSDT'), null);
+  assert.deepEqual(calls, ['/v1/exchange/markets/BTCUSDT/book', '/v1/exchange/markets/ETHUSDT/book', '/v1/exchange/markets/ETHUSDT/book']);
 });

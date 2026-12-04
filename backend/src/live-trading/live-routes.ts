@@ -96,7 +96,7 @@ export function liveRoutes<R>(deps: LiveRouteDeps<R>): Array<LiveRoute<R>> {
   const orderLimiter = new RateLimiter({ capacity: 10, refillPerSec: 1, maxKeys: 50_000, now: deps.now });
 
   /** Every gate, every request. Closed → 403 with the reasons; nothing reaches the venue. */
-  const gate = async (auth: LiveCtx['auth'], ip: string, action: ComplianceAction = 'live.trade_spot', requireLink = true): Promise<void> => {
+  const gate = (auth: LiveCtx['auth'], ip: string, action: ComplianceAction = 'live.trade_spot', requireLink = true): void => {
     const result = live.gates.forUser(auth.userId, { requireLink, action, sessionId: auth.sessionId, ip });
     if (!result.open) throw new AppError(ErrorCodes.LIVE_TRADING_CLOSED, 'LIVE trading is closed for this account', 403, { reasons: result.reasons });
   };
@@ -247,7 +247,7 @@ export function liveRoutes<R>(deps: LiveRouteDeps<R>): Array<LiveRoute<R>> {
         const input = parseOrder(await body());
         await gate(auth, ip, tradeAction(input.category));
         throttle(auth.userId);
-        const outcome = await guarded(() => live.orders.place(auth.userId, input));
+        const outcome = await guarded(() => live.orders.place(auth.userId, input, (category) => gate(auth, ip, tradeAction(category))));
         if (!outcome.replayed) deps.audit('live.order_placed', { userId: auth.userId, ip, details: { orderId: outcome.order.orderId, symbol: outcome.order.symbol, side: outcome.order.side, state: outcome.order.state } });
         return liveOk({ order: outcome.order, replayed: outcome.replayed }, outcome.replayed ? 200 : outcome.order.state === 'UNKNOWN' ? 202 : 201);
       },
@@ -275,9 +275,10 @@ export function liveRoutes<R>(deps: LiveRouteDeps<R>): Array<LiveRoute<R>> {
         const triggerPrice = reader.optionalString('triggerPrice', { max: 42, pattern: DECIMAL_RE, hint: 'triggerPrice: a decimal string' }) ?? null;
         reader.finish();
         if (qty === null && price === null && triggerPrice === null) throw badRequest('qty, price or triggerPrice is required');
-        await gate(auth, ip);
+        const owned = live.store.order(auth.userId, id);
+        await gate(auth, ip, tradeAction(owned?.category ?? 'spot'));
         throttle(auth.userId);
-        const order = await guarded(() => live.orders.amend(auth.userId, id, { qty, price, triggerPrice }));
+        const order = await guarded(() => live.orders.amend(auth.userId, id, { qty, price, triggerPrice }, (category) => gate(auth, ip, tradeAction(category))));
         deps.audit('live.order_amend_requested', { userId: auth.userId, ip, details: { orderId: id } });
         return liveOk({ order });
       },

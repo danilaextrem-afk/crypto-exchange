@@ -1,5 +1,5 @@
 // Tests the Expo web export against the real independent Spot engine in an isolated loopback sandbox.
-// Run after the web export; VELTRIX_SANDBOX_BACKEND points at an installed backend supporting #33+.
+// Run after the web export; VELTRIX_SANDBOX_BACKEND points at an installed backend supporting explicit multi-market sandbox mode.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -33,7 +33,7 @@ try {
   symlinkSync(join(backend, 'src'), join(dir, 'src'), 'dir');
   runner = spawn(process.execPath, ['--experimental-strip-types', '--disable-warning=ExperimentalWarning', 'src/dev/run-fake.ts'], {
     cwd: dir,
-    env: { ...process.env, HOST: '127.0.0.1', PORT: '0', INDEPENDENT_SPOT_SANDBOX: '1', LIVE_TRADING_ENABLED: 'false',
+    env: { ...process.env, HOST: '127.0.0.1', PORT: '0', INDEPENDENT_SPOT_SANDBOX: '1', INDEPENDENT_SPOT_MULTI_MARKET: '1', LIVE_TRADING_ENABLED: 'false',
       WEB_DIST_DIR: dist, WEB_COOKIE_SECURE: 'false', PASSWORD_SCRYPT_COST: '14', LOG_LEVEL: 'warn' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -82,6 +82,7 @@ try {
   await chart.getByText('За 24 часа сделок не было.').waitFor();
   const book = page.getByTestId('independent-spot-book');
   await book.getByText('В стакане пока нет заявок.', { exact: true }).waitFor();
+  await book.getByText('Поток подключён', { exact: true }).waitFor();
   await page.getByText('Тестовая среда', { exact: true }).waitFor();
 
   // A real committed test order from a separate loopback-only account, seeded by the sandbox.
@@ -105,7 +106,7 @@ try {
     }
     await sleep(100);
   }
-  await page.getByRole('button', { name: 'Обновить рынок VeltriX' }).click();
+  // No refresh click: depth must arrive from the independent WebSocket stream.
   await book.getByText('45000.01', { exact: true }).waitFor();
   await book.getByText('0.123', { exact: true }).waitFor();
   const fits = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
@@ -189,24 +190,61 @@ try {
   await chart.screenshot({ path: screenshot.replace(/\.png$/, '-candles.png') });
   console.log('Verified sandbox candles:', JSON.stringify(hours));
 
-  // #38 lists one independent instrument. Inject only the second picker entry;
-  // the subsequent ETH request goes to the real sandbox and must fail closed.
-  const candleCatalogUrl = base + '/v1/exchange/markets';
-  await page.route(candleCatalogUrl, async route => {
-    const response = await route.fetch();
-    const payload = await response.json();
-    payload.data.items.push({ ...payload.data.items[0], symbol: 'ETHUSDT', base: 'ETH' });
-    await route.fulfill({ response, json: payload });
-  });
-  await page.getByRole('button', { name: 'Обновить рынок VeltriX' }).click();
-  await chart.getByText(details, { exact: false }).waitFor();
-  await page.getByText('ETH/USDT', { exact: true }).click();
+  // A real second independent market, not a fabricated catalog entry.
+  const catalog = await responseJson(await fetch(base + '/v1/exchange/markets'), 200);
+  assert.deepEqual(catalog.items.map(m => m.symbol), ['BTCUSDT', 'ETHUSDT']);
+  for (const [side, token, quantity] of [['SELL', seller.session.token, '0.2'], ['BUY', buyer.session.token, '0.1']]) {
+    const command = await responseJson(await post('/v1/exchange/spot/orders', {
+      clientRequestId: 'eth-' + side, symbol: 'ETHUSDT', side, type: 'LIMIT',
+      limitPrice: '2100.01', quantity, timeInForce: 'GTC',
+    }, token), 202);
+    for (let i = 0; i < 50; i++) {
+      const receipt = await responseJson(await fetch(base + '/v1/exchange/spot/commands/' + command.sequence,
+        { headers: { authorization: 'Bearer ' + token } }), 200);
+      if (receipt.state === 'PROCESSED') { assert.ok(receipt.result.orderId); break; }
+      assert.ok(i < 49);
+      await sleep(100);
+    }
+  }
+  const ethTab = page.getByTestId('spot-pair-ETHUSDT');
+  const btcTab = page.getByTestId('spot-pair-BTCUSDT');
+  await ethTab.click();
   await chart.getByText('ETH/USDT · Часовые свечи').waitFor();
-  await chart.getByRole('alert').waitFor();
-  assert.equal(await chart.count(), 1);
-  assert.equal(await page.getByText('BTC/USDT · Часовые свечи', { exact: true }).count(), 0);
+  await chart.getByText('Открытие 2100.01', { exact: false }).waitFor();
+  await trades.getByText('0.1 ETH', { exact: true }).waitFor();
+  await book.getByText('2100.01', { exact: true }).waitFor();
+  assert.equal(await ethTab.getAttribute('aria-selected'), 'true');
   assert.equal(await chart.getByText(details, { exact: false }).count(), 0);
-  await page.unroute(candleCatalogUrl);
+  assert.equal(await book.getByText('45000.01', { exact: true }).count(), 0);
+  const form = page.getByTestId('sandbox-limit-form');
+  await form.getByText('Количество, ETH', { exact: true }).waitFor();
+  await form.getByLabel('Лимитная цена', { exact: true }).fill('2000');
+  await form.getByLabel('Количество в заявке', { exact: true }).fill('0.02');
+  await form.getByRole('button', { name: 'Отправить тестовую заявку' }).click();
+  await form.getByText(/Тестовая заявка № .* обработана/).waitFor();
+  // Successful placement refreshes all public reads without switching the pair.
+  await book.getByText('2000', { exact: true }).waitFor();
+  await page.getByTestId('independent-spot-orders').getByText('ETHUSDT · Покупка', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Обновить рынок VeltriX' }).click();
+  await book.getByText('2000', { exact: true }).waitFor();
+  assert.equal(await ethTab.getAttribute('aria-selected'), 'true');
+  await btcTab.click();
+  await chart.getByText(details, { exact: false }).waitFor();
+  assert.equal(await book.getByText('2100.01', { exact: true }).count(), 0);
+  await ethTab.click();
+  await book.getByText('2100.01', { exact: true }).waitFor();
+  await page.screenshot({ path: screenshot.replace(/\.png$/, '-multi-market.png') });
+
+  // A transport failure on ETH never displays cached BTC data or silently switches markets.
+  const ethBookUrl = base + '/v1/exchange/markets/ETHUSDT/book';
+  await page.route(ethBookUrl, route => route.abort('connectionfailed'));
+  await page.getByRole('button', { name: 'Обновить рынок VeltriX' }).click();
+  await page.getByText('Не удалось получить стакан VeltriX.', { exact: true }).waitFor();
+  assert.equal(await book.count(), 0);
+  assert.equal(await ethTab.getAttribute('aria-selected'), 'true');
+  await page.unroute(ethBookUrl);
+  await page.getByRole('button', { name: 'Обновить рынок VeltriX' }).click();
+  await book.getByText('2100.01', { exact: true }).waitFor();
 
   await page.route(base + '/v1/exchange/availability', (route) => route.fulfill({ status: 200,
     json: { ok: true, data: { version: 1, capabilities: { spot: { state: 'CLOSED', reason: 'ENGINE_NOT_ENABLED' } } } } }));
@@ -216,7 +254,7 @@ try {
   assert.equal(await book.count(), 0, 'Closed capability retained sandbox depth');
   assert.deepEqual(requests, [['GET', '/v1/exchange/availability']]);
   assert.deepEqual(errors, []);
-  console.log('PASS: independent Spot empty book, real committed depth, transport outage, recovery, CLOSED and no fallback.');
+  console.log('PASS: independent Spot BTC/ETH selection, committed depth and deals, pair-specific form, refresh retention, outage recovery and CLOSED.');
 } finally {
   await browser?.close();
   if (runner && runner.exitCode === null && runner.signalCode === null) {
