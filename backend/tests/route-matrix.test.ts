@@ -26,7 +26,7 @@ import { systemClock } from '../src/common/clock.ts';
 import { FakeBybitServer } from '../src/dev/fake-bybit-server.ts';
 import { base32Decode, hotp, totpStep } from '../src/security/totp.ts';
 import type { Stack, TestUser } from './e2e-support.ts';
-import { http, json, jsonPost, register, startStack, waitLive } from './e2e-support.ts';
+import { http, json, jsonPost, register, signInWithTotp, startStack, waitLive } from './e2e-support.ts';
 import { SoftAuthenticator } from './webauthn-authenticator.ts';
 
 const ADMIN = 'matrix.admin@example.com';
@@ -84,7 +84,7 @@ async function withMfa(user: TestUser): Promise<string> {
 async function staffMember(role: 'support' | 'moderator' | 'admin', mfa: boolean): Promise<TestUser> {
   const user = await register(stack);
   stack.app.db.run('INSERT INTO user_roles (user_id, role, granted_by, granted_at) VALUES (?, ?, ?, ?)', user.userId, role, 'matrix', Date.now());
-  if (mfa) await withMfa(user);
+  if (mfa) return signInWithTotp(stack, user, await withMfa(user));
   return user;
 }
 
@@ -431,6 +431,33 @@ describe('matrix 4: staff routes', () => {
       }
     }
     assert.deepEqual(bad, []);
+  });
+
+  it('every staff route rejects a password-only enrolment session even after MFA is enabled', async () => {
+    const user = await staffMember('admin', false);
+    const secret = await withMfa(user);
+    for (const r of routes.filter(isStaff)) {
+      const res = await call(r, user.auth);
+      assert.deepEqual([res.status, res.body?.error?.details?.reason], [403, 'STRONG_AUTH_REQUIRED'], template(r));
+    }
+    const verified = await signInWithTotp(stack, user, secret);
+    assert.equal((await request('GET', '/v1/admin/overview', verified)).status, 200);
+    assert.equal((await request('GET', '/v1/admin/overview', user)).status, 403);
+  });
+
+  it('changing TOTP invalidates the strong status of the retained session', async () => {
+    const user = await staffMember('admin', false);
+    const secret = await withMfa(user);
+    const verified = await signInWithTotp(stack, user, secret);
+    assert.equal((await request('GET', '/v1/admin/overview', verified)).status, 200);
+    const off = await http(stack, '/v1/me/mfa/disable', jsonPost({ password: verified.password, code: hotp(base32Decode(secret), totpStep(Date.now()) + 1) }, verified.auth));
+    assert.equal(off.status, 200, JSON.stringify(off.body));
+    assert.equal((await request('GET', '/v1/me', verified)).status, 200);
+    const next = await withMfa(verified);
+    const denied = await request('GET', '/v1/admin/overview', verified);
+    assert.deepEqual([denied.status, denied.body.error.details.reason], [403, 'STRONG_AUTH_REQUIRED']);
+    const reverified = await signInWithTotp(stack, verified, next);
+    assert.equal((await request('GET', '/v1/admin/overview', reverified)).status, 200);
   });
 
   it('with two-factor on, a role gets exactly its permissions: others answer 403 FORBIDDEN naming the permission', async () => {

@@ -8,7 +8,7 @@ import { after, before, describe, it } from 'node:test';
 import { FakeBybitServer } from '../src/dev/fake-bybit-server.ts';
 import { base32Decode, hotp, totpStep } from '../src/security/totp.ts';
 import type { Stack, TestUser } from './e2e-support.ts';
-import { http, jsonPost, register, startStack, waitLive } from './e2e-support.ts';
+import { http, jsonPost, register, signInWithTotp, startStack, waitLive } from './e2e-support.ts';
 
 const ADMIN = 'chief.admin@example.com';
 let bybit: FakeBybitServer;
@@ -63,6 +63,9 @@ describe('Admin panel: access', () => {
     const res = await req('GET', '/v1/admin/overview', admin);
     assert.deepEqual([res.status, res.body.error.code], [403, 'MFA_SETUP_REQUIRED']);
     adminSeed = await withMfa(admin);
+    const denied = await req('GET', '/v1/admin/me', admin);
+    assert.deepEqual([denied.status, denied.body.error.details.reason], [403, 'STRONG_AUTH_REQUIRED']);
+    admin = await signInWithTotp(stack, admin, adminSeed);
     const ok = await req('GET', '/v1/admin/me', admin);
     assert.equal(ok.status, 200);
     assert.deepEqual(ok.body.data.roles, ['admin']);
@@ -97,7 +100,7 @@ describe('Admin panel: roles and least privilege', () => {
     assert.equal((await req('PATCH', `/v1/admin/users/${agent.userId}/roles`, admin, { roles: ['support'], password: 'wrong-pass-9' })).status, 401);
     const set = await req('PATCH', `/v1/admin/users/${agent.userId}/roles`, admin, { roles: ['support'], password: admin.password });
     assert.deepEqual([set.status, set.body.data.roles], [200, ['support']]);
-    await withMfa(agent);
+    agent = await signInWithTotp(stack, agent, await withMfa(agent));
 
     const tickets = await req('GET', '/v1/admin/tickets', agent);
     assert.equal(tickets.status, 200);

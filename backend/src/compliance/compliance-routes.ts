@@ -7,6 +7,7 @@
  *                                          decisions also need the password again
  */
 import type { IncomingMessage } from 'node:http';
+import type { AuthContext } from '../accounts/accounts-service.ts';
 import { AppError, ErrorCodes } from '../common/errors.ts';
 import { badRequest, BodyReader, cursorParam, intParam } from '../common/validate.ts';
 import type { Permission } from '../admin/admin-service.ts';
@@ -23,7 +24,7 @@ interface RouteCtx {
   readonly ip: string;
   readonly url: URL;
   readonly params: readonly string[];
-  readonly auth: { readonly userId: string };
+  readonly auth: AuthContext;
   body(): Promise<BodyReader>;
 }
 export interface ComplianceRoute {
@@ -67,7 +68,7 @@ export interface ComplianceRouteDeps {
   readonly compliance: ComplianceBundle;
   readonly bodyLimitBytes: number;
   readonly audit: AuditFn;
-  readonly staff: (userId: string, permission: Permission, ip: string | null) => unknown;
+  readonly staff: (auth: AuthContext, permission: Permission, ip: string | null) => unknown;
   readonly confirmPassword: (userId: string, password: string, ip: string | null) => Promise<unknown>;
 }
 
@@ -80,7 +81,7 @@ export function complianceRoutes(deps: ComplianceRouteDeps): ComplianceRoute[] {
     pattern: new RegExp(`^/v1/admin/compliance${path}$`),
     auth: true,
     handler: (ctx) => {
-      deps.staff(ctx.auth.userId, 'compliance', ctx.ip);
+      deps.staff(ctx.auth, 'compliance', ctx.ip);
       return handler(ctx);
     },
   });

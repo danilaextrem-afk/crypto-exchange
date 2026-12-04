@@ -92,10 +92,10 @@ export class AdminService {
   }
 
   /**
-   * The gate of every staff request: a role with this permission AND two-factor sign-in on. A refusal
+   * The gate of every staff request: a role with this permission AND two-factor sign-in on and verified by this session. A refusal
    * looks like a missing page for users without any role (the panel is not advertised to them).
    */
-  require(userId: string, permission: Permission, ip: string | null, mfaEnabled: boolean): void {
+  require(userId: string, permission: Permission, ip: string | null, mfaEnabled: boolean, sessionVerified: boolean): void {
     const roles = this.rolesOf(userId);
     if (roles.length === 0) {
       this.options.audit('admin.access_denied', { userId, ip, details: { permission, reason: 'no_role' } });
@@ -104,6 +104,10 @@ export class AdminService {
     if (!mfaEnabled) {
       this.options.audit('admin.access_denied', { userId, ip, details: { permission, reason: 'no_mfa' } });
       throw new AppError(ErrorCodes.MFA_SETUP_REQUIRED, 'Для работы в панели администратора включите двухфакторный вход', 403);
+    }
+    if (!sessionVerified) {
+      this.options.audit('admin.access_denied', { userId, ip, details: { permission, reason: 'no_session_mfa' } });
+      throw new AppError(ErrorCodes.FORBIDDEN, 'Войдите заново с кодом двухфакторной аутентификации или passkey для доступа к панели администратора', 403, { reason: 'STRONG_AUTH_REQUIRED' });
     }
     if (!this.permissionsOf(userId).includes(permission)) {
       this.options.audit('admin.access_denied', { userId, ip, details: { permission, reason: 'no_permission' } });
