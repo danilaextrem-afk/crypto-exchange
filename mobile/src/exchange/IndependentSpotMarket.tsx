@@ -2,28 +2,35 @@ import { SpotCandleChart } from './SpotCandleChart';
 import { useAuth } from '../auth/AuthProvider';
 import { SpotLimitForm } from './SpotLimitForm';
 import { useEffect, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { selectIndependentSpotMarket } from '../api/independentSpot';
 import type { SpotExecution, IndependentSpotBook, IndependentSpotLevel, IndependentSpotMarket as Market } from '../api/independentSpot';
 import { api } from '../api/runtime';
 import { Button, LoadingState } from '../components';
-import { colors, spacing, typography } from '../theme';
-import { Card, ListRow, Pill, SectionLabel } from '../ui/kit';
+import { colors, radius, sizes, spacing, typography } from '../theme';
+import { Card, Pill, SectionLabel } from '../ui/kit';
+import { tapHaptic } from '../ui/motion';
 import { formatTime } from '../utils/format';
 
 type Load<T> = { kind: 'loading' } | { kind: 'error' } | { kind: 'ready'; value: T };
 
-export function IndependentSpotMarket({ initialSymbol, onRefresh, onCommitted }: {
-  initialSymbol?: string;
+export function IndependentSpotMarket({ selectedSymbol, onSelectMarket, onRefresh, onCommitted }: {
+  selectedSymbol?: string;
+  onSelectMarket: (symbol: string) => void;
   onCommitted: () => void;
   onRefresh: () => void;
 }) {
   const { state } = useAuth();
   const [markets, setMarkets] = useState<Load<Market[]>>({ kind: 'loading' });
-  const [selectedSymbol, setSelectedSymbol] = useState<string | undefined>();
+  const [dataVersion, setDataVersion] = useState(0);
   const selected = markets.kind === 'ready'
-    ? markets.value.find((row) => row.symbol === (selectedSymbol ?? initialSymbol)) ?? markets.value[0]
+    ? selectIndependentSpotMarket(markets.value, selectedSymbol)
     : undefined;
+
+  useEffect(() => {
+    if (selected && selected.symbol !== selectedSymbol) onSelectMarket(selected.symbol);
+  }, [selected, selectedSymbol, onSelectMarket]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -45,17 +52,29 @@ export function IndependentSpotMarket({ initialSymbol, onRefresh, onCommitted }:
       {markets.kind === 'error' ? (
         <Text accessibilityLiveRegion="polite" style={styles.body}>Не удалось загрузить торговые пары VeltriX.</Text>
       ) : null}
-      {markets.kind === 'ready' && !selected ? <Text style={styles.body}>Торговых пар пока нет.</Text> : null}
-      {markets.kind === 'ready' && markets.value.length > 1 ? markets.value.map((row) => (
-        <ListRow key={row.symbol} title={pairName(row)} subtitle={selected?.symbol === row.symbol ? 'Выбрана' : undefined}
-          onPress={() => setSelectedSymbol(row.symbol)} />
-      )) : null}
-      {selected ? <OrderBook key={`book:${selected.symbol}`} market={selected} /> : null}
-      {selected ? <RecentTrades key={`trades:${selected.symbol}`} market={selected} /> : null}
-      {selected && state.status === 'signedIn' && api.sandboxOrderEntryEnabled ? (
-        <SpotLimitForm key={state.user.id + selected.symbol} owner={state.user.id} market={selected} onCommitted={onCommitted} />
+      {markets.kind === 'ready' && markets.value.length === 0 ? <Text style={styles.body}>Торговых пар пока нет.</Text> : null}
+      {markets.kind === 'ready' && markets.value.length > 0 && !selected ? (
+        <Text accessibilityLiveRegion="polite" style={styles.body}>Выбранная пара недоступна. Выберите другую торговую пару.</Text>
       ) : null}
-      {selected ? <SpotCandleChart key={`candles:${selected.symbol}`} market={selected} /> : null}
+      {markets.kind === 'ready' && (markets.value.length > 1 || (markets.value.length === 1 && !selected)) ? (
+        <View style={styles.picker} accessibilityRole="tablist" accessibilityLabel="Торговые пары VeltriX" testID="independent-spot-pairs">
+          {markets.value.map((row) => {
+            const active = selected?.symbol === row.symbol;
+            return <Pressable key={row.symbol} testID={`spot-pair-${row.symbol}`} accessibilityRole="tab"
+              accessibilityState={{ selected: active }} accessibilityLabel={pairName(row)}
+              onPress={() => { if (!active) { tapHaptic(); onSelectMarket(row.symbol); } }}
+              style={({ pressed }) => [styles.pair, active && styles.pairActive, pressed && styles.pairPressed]}>
+              <Text style={[styles.pairText, active && styles.pairTextActive]}>{pairName(row)}</Text>
+            </Pressable>;
+          })}
+        </View>
+      ) : null}
+      {selected ? <OrderBook key={`book:${selected.symbol}:${dataVersion}`} market={selected} /> : null}
+      {selected ? <RecentTrades key={`trades:${selected.symbol}:${dataVersion}`} market={selected} /> : null}
+      {selected && state.status === 'signedIn' && api.sandboxOrderEntryEnabled ? (
+        <SpotLimitForm key={JSON.stringify([state.user.id, selected.symbol])} owner={state.user.id} market={selected} onCommitted={() => { setDataVersion((value) => value + 1); onCommitted(); }} />
+      ) : null}
+      {selected ? <SpotCandleChart key={`candles:${selected.symbol}:${dataVersion}`} market={selected} /> : null}
       <Button label="Обновить рынок VeltriX" variant="secondary" onPress={onRefresh} />
     </Card>
   );
@@ -173,6 +192,13 @@ function Side({ label, asset, quote, levels }: {
 
 const styles = StyleSheet.create({
   card: { gap: spacing.sm },
+  picker: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs },
+  pair: { minHeight: sizes.touchTarget, justifyContent: 'center', paddingHorizontal: spacing.md,
+    borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surfaceSunken },
+  pairActive: { borderColor: colors.accent, backgroundColor: colors.accentMuted },
+  pairPressed: { opacity: 0.8 },
+  pairText: { ...typography.bodyStrong, color: colors.textSecondary },
+  pairTextActive: { color: colors.accent },
   head: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: spacing.xs },
   side: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border, paddingTop: spacing.sm, gap: spacing.xs },
   row: { flexDirection: 'row', gap: spacing.sm },
