@@ -426,7 +426,8 @@ export class LiveOrderService {
     if (notional.gt(this.o.risk.maxOrderNotional)) throw riskError('ORDER_NOTIONAL', 'Order value exceeds the LIVE limit per order');
     if (this.o.venue.sendWait(creds, 'amend') > 0) throw new AppError(ErrorCodes.RATE_LIMITED, 'Venue rate limit window for this account; not sent, retry later', 429, { retryAfterMs: Math.max(1_000, this.o.venue.sendWait(creds, 'amend')) });
     const before = Decimal.parse(row.notional_estimate);
-    // Check and reserve atomically: the LARGER notional stays reserved until the venue's answer is known.
+    // Check and reserve atomically: keep the order's daily high-water notional.
+    // A smaller amendment cannot undo exposure that may already have traded.
     this.store.db.transaction(() => {
       const increase = notional.gt(before) ? notional.sub(before) : Decimal.ZERO;
       if (increase.isPositive()) this.checkLimits(userId, increase);
@@ -447,7 +448,8 @@ export class LiveOrderService {
     }
     const current = this.store.order(userId, orderId) ?? row;
     this.store.event(row.id, userId, current.state, current.state, 'amend_acked', 'venue_rest');
-    this.store.setNotional(row.id, notional.toString());
+    // An amend ACK is not execution confirmation. Even a confirmed reduction does
+    // not undo previously submitted exposure, so keep the daily high-water mark.
     return this.view(await this.resolve(this.store.order(userId, orderId) ?? current, creds, 'venue_rest'));
   }
 

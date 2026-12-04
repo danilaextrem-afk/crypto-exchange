@@ -166,7 +166,7 @@ export class LiveStore {
       : this.db.all<OrderRow>("SELECT * FROM live_orders WHERE link_id = ? AND state IN ('CREATED', 'SENT', 'UNKNOWN', 'ACKED', 'UNTRIGGERED', 'PARTIALLY_FILLED') ORDER BY created_at LIMIT 5000", linkId);
   }
 
-  /** Reservation of an order (amend: the larger value while the outcome is unknown). */
+  /** Daily exposure high-water reservation (only a definitive amend refusal rolls it back). */
   setNotional(orderId: string, notional: string): void {
     this.db.run('UPDATE live_orders SET notional_estimate = ? WHERE id = ?', notional, orderId);
   }
