@@ -86,7 +86,14 @@ describe('amount input', () => {
   it('blocks negative sign and junk', () => {
     expect(sanitizeAmountInput('-5')).toBe('5');
     expect(sanitizeAmountInput('abc')).toBe('');
-    expect(sanitizeAmountInput('1e5')).toBe('15');
+  });
+
+  it('expands pasted exponents exactly within the supported precision', () => {
+    expect(sanitizeAmountInput('1e5')).toBe('100000');
+    expect(sanitizeAmountInput('1,2e-3')).toBe('0.0012');
+    expect(sanitizeAmountInput('1E+15')).toBe('');
+    expect(sanitizeAmountInput('1e-19')).toBe('');
+    expect(sanitizeAmountInput('1e-')).toBe('');
   });
 
   it('normalises leading zeros and separators', () => {
