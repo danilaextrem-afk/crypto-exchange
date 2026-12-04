@@ -1,6 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 
+import { getSpotAccess } from '../../exchange/spotAvailability';
 import { ApiError, createMemoryTokenStore, parseExchangeAvailability, VeltrixApi } from '../client';
 
 test('exchange availability accepts recognised entries and leaves malformed or absent ones unconfirmed', () => {
@@ -40,4 +41,16 @@ test('exchange availability uses the public VeltriX endpoint and rejects invalid
   });
   await assert.rejects(api.exchangeAvailability(), (error) => error instanceof ApiError && error.code === 'BAD_RESPONSE');
   assert.deepEqual(calls, ['https://veltrix.example/v1/exchange/availability']);
+});
+
+test('spot maintenance is distinct from full closure and from order placement', () => {
+  const spot = (entry: unknown) =>
+    parseExchangeAvailability({ version: 1, capabilities: { spot: entry } })?.spot ?? null;
+
+  assert.equal(getSpotAccess(spot({ state: 'AVAILABLE', reason: null })), 'trading');
+  assert.equal(getSpotAccess(spot({ state: 'CLOSED', reason: 'MAINTENANCE' })), 'maintenance');
+  assert.equal(getSpotAccess(spot({ state: 'CLOSED', reason: 'ENGINE_NOT_ENABLED' })), 'closed');
+  assert.equal(getSpotAccess(spot({ state: 'CLOSED', reason: 'UNKNOWN_REASON' })), 'closed');
+  assert.equal(getSpotAccess(spot({ state: 'MAINTENANCE', reason: null })), 'closed');
+  assert.equal(getSpotAccess(spot(undefined)), 'closed');
 });

@@ -11,6 +11,7 @@ import { Card, ListRow, Pill, SectionLabel } from '../ui/kit';
 import { readable } from '../ui/layout';
 import { IndependentSpotAccount } from './IndependentSpotAccount';
 import { IndependentSpotMarket } from './IndependentSpotMarket';
+import { getSpotAccess } from './spotAvailability';
 import { exchangeStatusLabel, useExchangeAvailability } from './useExchangeAvailability';
 
 type Icon = keyof typeof MaterialIcons.glyphMap;
@@ -26,20 +27,28 @@ export function TradingAvailability({ market, initialSymbol, onMarket, onDemo, o
   const [accountVersion, setAccountVersion] = useState(0);
   const spot = market === 'spot';
   const { status, retry } = useExchangeAvailability();
+  const access = getSpotAccess(status.state === 'ready' ? status.availability.spot : null);
   return (
     <ScrollView contentContainerStyle={[styles.content, readable]}>
       <AvailabilityCard
         icon={spot ? 'candlestick-chart' : 'show-chart'}
         title={spot ? 'Спот VeltriX' : 'Фьючерсы VeltriX'}
         statusLabel={exchangeStatusLabel(status, market)}
-        description={spot
-          ? 'Спотовые сделки и стакан собственного рынка VeltriX.'
-          : 'Контракты и управление фьючерсными позициями VeltriX.'}
+        description={spot && access === 'maintenance'
+          ? 'Новые тестовые заявки приостановлены. Вы можете посмотреть рынок, проверить баланс и отменить открытые заявки.'
+          : spot
+            ? 'Спотовые сделки и стакан собственного рынка VeltriX.'
+            : 'Контракты и управление фьючерсными позициями VeltriX.'}
       />
       {status.state === 'unconfirmed' ? <StatusRetry onPress={retry} /> : null}
-      {spot && status.state === 'ready' && status.availability.spot?.state === 'AVAILABLE' ? (
+      {spot && access !== 'closed' ? (
         <>
-          <IndependentSpotMarket initialSymbol={initialSymbol} onRefresh={retry} onCommitted={() => setAccountVersion((value) => value + 1)} />
+          <IndependentSpotMarket
+            initialSymbol={initialSymbol}
+            allowPlacement={access === 'trading'}
+            onRefresh={retry}
+            onCommitted={() => setAccountVersion((value) => value + 1)}
+          />
           <IndependentSpotAccount key={accountVersion} />
         </>
       ) : null}
@@ -99,7 +108,7 @@ const ASSET_CAPABILITIES = [
 
 export function WalletAvailability({ onDemo, onSandboxSpot }: { onDemo: () => void; onSandboxSpot: () => void }) {
   const { status, retry } = useExchangeAvailability();
-  const sandboxSpotAvailable = status.state === 'ready' && status.availability.spot?.state === 'AVAILABLE';
+  const sandboxSpotAccessible = status.state === 'ready' && getSpotAccess(status.availability.spot) !== 'closed';
   return (
     <ScrollView contentContainerStyle={[styles.content, readable]}>
       <AvailabilityCard icon="account-balance-wallet" title="Активы VeltriX" description="Счета и операции с активами." />
@@ -109,7 +118,7 @@ export function WalletAvailability({ onDemo, onSandboxSpot }: { onDemo: () => vo
         ))}
       </Card>
       {status.state === 'unconfirmed' ? <StatusRetry onPress={retry} /> : null}
-      {sandboxSpotAvailable ? <Button label="Открыть тестовый спотовый счёт" onPress={onSandboxSpot} /> : null}
+      {sandboxSpotAccessible ? <Button label="Открыть тестовый спотовый счёт" onPress={onSandboxSpot} /> : null}
       <Button label="Открыть демо-портфель" variant="secondary" onPress={onDemo} />
     </ScrollView>
   );
