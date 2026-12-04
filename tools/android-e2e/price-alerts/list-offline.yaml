@@ -1,0 +1,12 @@
+appId: com.veltrix.app
+---
+- back
+- extendedWaitUntil:
+    visible: "Оповещения"
+    timeout: 30000
+- tapOn: "Оповещения"
+- extendedWaitUntil:
+    visible: "Повторить загрузку оповещений"
+    timeout: 30000
+- assertNotVisible: "Оповещений пока нет"
+- takeScreenshot: price-alerts-offline
