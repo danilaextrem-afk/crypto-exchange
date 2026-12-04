@@ -1,9 +1,11 @@
+import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import type { AdminMeView, AdminOverview, AdminTicketView, AdminUserView, FeatureFlagView, SecurityEventView, StaffRole } from '../api/contracts';
-import { describeError } from '../api/client';
+import { ApiError, describeError, isStaffReauthenticationRequired } from '../api/client';
 import { api } from '../api/runtime';
+import { useAuth } from '../auth/AuthProvider';
 import { Button } from '../components';
 import { colors, numeric, radius, spacing, typography } from '../theme';
 import { Banner, Card, Chip, Pill, SectionLabel, Tabs, TextField } from '../ui/kit';
@@ -17,17 +19,27 @@ import type { AdminTab } from './adminModel';
  * checked again on the server. Critical actions ask for the password in place.
  */
 /** Loads once per `key` (a string of what the request depends on); `reload` asks again. */
-function useLoad<T>(load: () => Promise<T>, key: string) {
+function useLoad<T>(load: () => Promise<T>, key: string, loadOnMount = true) {
   const [data, setData] = useState<T | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [failure, setFailure] = useState<{ cause: unknown } | null>(null);
   const latest = useRef(load);
+  const request = useRef(0);
   latest.current = load;
   const reload = useCallback(() => {
-    setError(null);
-    latest.current().then(setData, (e: unknown) => setError(describeError(e)));
+    const id = ++request.current;
+    setFailure(null);
+    latest.current().then(
+      (value) => { if (id === request.current) setData(value); },
+      (cause: unknown) => { if (id === request.current) setFailure({ cause }); },
+    );
   }, []);
-  useEffect(() => reload(), [reload, key]);
-  return { data, error, reload, setData };
+  const cancel = useCallback(() => { request.current += 1; }, []);
+  useEffect(() => {
+    if (!loadOnMount) return;
+    reload();
+    return cancel;
+  }, [cancel, reload, key, loadOnMount]);
+  return { data, error: failure === null ? null : describeError(failure.cause), failure, reload, setData, cancel };
 }
 
 function Stat({ label, value, tone }: { label: string; value: string | number; tone?: 'negative' | 'positive' }) {
@@ -310,12 +322,41 @@ function Security() {
 }
 
 export function AdminScreen() {
-  const { data: me, error } = useLoad(() => api.adminMe(), 'me');
+  const router = useRouter();
+  const { signOut } = useAuth();
+  const { data: me, error, failure, reload, setData, cancel } = useLoad(() => api.adminMe(), 'me', false);
   const [tab, setTab] = useState<AdminTab>('overview');
+  const [signingOut, setSigningOut] = useState(false);
+
+  useFocusEffect(useCallback(() => {
+    setData(null);
+    reload();
+    return cancel;
+  }, [cancel, reload, setData]));
+
+  const reauthenticate = async () => {
+    setSigningOut(true);
+    try {
+      await signOut();
+    } finally {
+      setSigningOut(false);
+    }
+  };
+
   if (me === null) {
+    const cause = failure?.cause;
     return (
       <View style={[styles.content, readable]}>
         {error !== null ? <Banner tone="error" title="Панель недоступна" message={error} /> : <Text style={[typography.caption, styles.muted]}>Проверяем права…</Text>}
+        {isStaffReauthenticationRequired(cause) ? (
+          <Button label="Выйти и войти снова" loading={signingOut} onPress={() => void reauthenticate().catch(() => undefined)} />
+        ) : null}
+        {cause instanceof ApiError && cause.code === 'MFA_SETUP_REQUIRED' ? (
+          <Button label="Открыть настройки" onPress={() => router.push('/settings')} />
+        ) : null}
+        {cause instanceof ApiError && (cause.isOffline || cause.status >= 500) ? (
+          <Button label="Повторить проверку" variant="secondary" onPress={reload} />
+        ) : null}
       </View>
     );
   }
