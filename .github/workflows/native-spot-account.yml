@@ -12,6 +12,7 @@ on:
       - 'tools/android-e2e/converter/**'
       - 'tools/android-e2e/independent-spot/**'
       - 'tools/web-site/converter-amount-e2e.mjs'
+      - 'tools/web-site/staff-mfa-e2e.mjs'
       - 'tools/web-site/independent-spot-account-e2e.mjs'
       - '.github/workflows/native-spot-account.yml'
 permissions:
@@ -168,7 +169,7 @@ jobs:
           mkdir "$RUNNER_TEMP/native-spot"
           ln -s "$GITHUB_WORKSPACE/$backend/src" "$RUNNER_TEMP/native-spot/src"
           cd "$RUNNER_TEMP/native-spot"
-          HOST=127.0.0.1 PORT=8080 LIVE_TRADING_ENABLED=false INDEPENDENT_SPOT_SANDBOX=1 EMAIL_VERIFICATION=off PASSWORD_SCRYPT_COST=14 nohup node src/dev/run-fake.ts > server.log 2>&1 &
+          HOST=127.0.0.1 PORT=8080 LIVE_TRADING_ENABLED=false INDEPENDENT_SPOT_SANDBOX=1 EMAIL_VERIFICATION=off PASSWORD_SCRYPT_COST=14 ADMIN_EMAILS=staff-recovery@example.com nohup node src/dev/run-fake.ts > server.log 2>&1 &
           curl -fsS --retry 25 --retry-connrefused --retry-delay 1 http://127.0.0.1:8080/health
           node "$GITHUB_WORKSPACE/tools/android-e2e/independent-spot/seed.mjs"
           if [ "$VERIFY_CANDIDATE" = true ]; then
@@ -186,6 +187,11 @@ jobs:
           node tools/web-site/independent-spot-e2e.mjs
           export VELTRIX_SPOT_SCREENSHOT="$GITHUB_WORKSPACE/evidence/web-spot-account.png"
           node tools/web-site/independent-spot-account-e2e.mjs
+      - name: Verify staff MFA recovery in Chromium
+        if: env.VERIFY_CANDIDATE == 'true'
+        env:
+          VELTRIX_TEST_ORIGIN: http://127.0.0.1:8080
+        run: node tools/web-site/staff-mfa-e2e.mjs
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
