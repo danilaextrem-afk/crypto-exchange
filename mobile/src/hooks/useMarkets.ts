@@ -55,7 +55,7 @@ export function useMarkets(): UseMarketsResult {
   }, [load]);
 
   const hasData = coins.length > 0;
-  const status: MarketsStatus = hasData ? 'ready' : error !== null ? 'error' : 'loading';
+  const status: MarketsStatus = hasData ? 'ready' : isLoading ? 'loading' : error !== null ? 'error' : 'loading';
 
   return { coins, status, isRefreshing: isLoading && hasData, error, updatedAt, reload };
 }

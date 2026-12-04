@@ -193,6 +193,10 @@ await step('desktop layout: sidebar with five primary sections and a two-column 
   await text('КАПИТАЛИЗАЦИЯ РЫНКА').waitFor({ timeout: 15_000 });
   await page.waitForTimeout(800);
   await shot('02-dashboard-desktop');
+  const history = page.getByRole('tablist', { name: 'Период истории стоимости' });
+  const reply = page.waitForResponse((response) => response.url().includes('/portfolio/history') && response.url().includes('days=7') && response.ok());
+  await history.getByRole('tab', { name: '7 дней' }).click();
+  await reply;
 });
 
 await step('search finds settings and assets while financial products remain closed', async () => {
@@ -253,34 +257,55 @@ await step('VeltriX spot, futures and asset screens keep native operations separ
   await page.goto(BASE);
 });
 
-await step('market sources and server availability stay separate during a status outage', async () => {
-  const endpoint = '**/v1/exchange/availability';
-  const closed = { state: 'CLOSED', reason: 'ENGINE_NOT_ENABLED' };
-  let statusFails = false;
-  await page.route(endpoint, (route) => statusFails
-    ? route.fulfill({ status: 404, body: 'Unavailable' })
-    : route.fulfill({ json: { ok: true, data: { version: 1, capabilities: { spot: closed, futures: closed } } } }));
+await step('combined backend: native market availability, outage and recovery without demo fallback', async () => {
+  const endpoint = `${BASE}/v1/exchange/availability`;
+  const readAvailability = () => page.waitForResponse((response) =>
+    response.url() === endpoint && response.request().method() === 'GET' && response.ok());
+  const watchedRequests = [];
+  const collect = (request) => {
+    const path = new URL(request.url()).pathname;
+    if (/^\/v1\/(?:market|demo|live|exchange|portfolio)\b/.test(path) && request.url() !== endpoint) {
+      watchedRequests.push(`${request.method()} ${path}`);
+    }
+  };
   try {
     await page.getByRole('link', { name: 'Рынки', exact: true }).click();
+    const lookup = readAvailability();
     await page.getByRole('tab', { name: 'Рынки VeltriX' }).click();
+    const { ok, data } = await (await lookup).json();
+    if (ok !== true || data?.version !== 1 || data.capabilities?.spot?.state !== 'CLOSED') {
+      throw new Error('Expected the combined backend to report a closed Spot market through availability v1');
+    }
     const ownMarkets = page.getByTestId('own-markets');
-    await ownMarkets.getByText('Собственные рынки VeltriX', { exact: true }).waitFor();
-    await ownMarkets.getByText('Закрыто', { exact: true }).first().waitFor();
+    await ownMarkets.getByRole('button', { name: 'Спот', exact: true }).getByText('Закрыто', { exact: true }).waitFor();
     if (await ownMarkets.getByText('Bitcoin', { exact: true }).count()) throw new Error('Reference quote leaked into the own-market list');
+
+    page.on('request', collect);
     await ownMarkets.getByRole('button', { name: 'Спот', exact: true }).click();
     const spotHeading = page.getByRole('heading', { name: 'Спот VeltriX', exact: true });
     await spotHeading.locator('..').getByText('Закрыто', { exact: true }).waitFor();
-    statusFails = true;
+    await page.route(endpoint, (route) => route.fulfill({ status: 503, body: 'Unavailable' }));
+    simulatingOutage = true;
     await page.getByRole('link', { name: 'Активы', exact: true }).click();
     const retry = page.getByRole('button', { name: 'Повторить проверку статуса' });
     await retry.waitFor();
-    await page.getByText('Статус недоступен', { exact: true }).first().waitFor();
-    statusFails = false;
-    await retry.click();
-    await page.getByText('Закрыто', { exact: true }).first().waitFor();
-    await retry.waitFor({ state: 'hidden' });
-  } finally {
+    const funding = page.getByText('Основной счёт', { exact: true }).locator('..');
+    await funding.getByText('Статус недоступен', { exact: true }).waitFor();
     await page.unroute(endpoint);
+    simulatingOutage = false;
+    const recovery = readAvailability();
+    await retry.click();
+    await recovery;
+    await funding.getByText('Закрыто', { exact: true }).waitFor();
+    await retry.waitFor({ state: 'hidden' });
+    if (watchedRequests.length > 0) {
+      throw new Error(`Native availability triggered a fallback or extra exchange request: ${watchedRequests.join(', ')}`);
+    }
+    await shot('VeltriX-Own-Exchange-Recovered');
+  } finally {
+    page.off('request', collect);
+    await page.unroute(endpoint);
+    simulatingOutage = false;
     await page.getByRole('link', { name: 'Рынки', exact: true }).click();
     await page.getByRole('tab', { name: 'Справочные цены' }).click();
   }
@@ -297,6 +322,16 @@ await step('terminal on desktop: chart, order book and order panel side by side'
   if (chart === null || book === null || !(chart.x > book.x + 300)) throw new Error(`order panel is not to the right of the market: form x=${chart?.x}, book x=${book?.x}`);
   await page.waitForTimeout(800);
   await shot('03-terminal-desktop');
+});
+
+await step('terminal Lite keeps the order form and opens the full chart; Pro restores the order book', async () => {
+  const selector = page.getByRole('tablist', { name: 'Режим терминала' });
+  await selector.getByRole('tab', { name: 'Lite' }).click();
+  await page.getByText('Новая заявка', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'График на весь экран', exact: true }).click();
+  await page.getByRole('button', { name: 'Закрыть полноэкранный график', exact: true }).click();
+  await selector.getByRole('tab', { name: 'Pro' }).click();
+  await page.getByText('Стакан', { exact: true }).first().waitFor();
 });
 
 await step('market order with the site dialog (react-native-web has no Alert) → filled, balance changes', async () => {
@@ -520,6 +555,19 @@ for (const [label, viewport] of [
     const tabs = await p.getByRole('tab', { name: 'Активы' }).boundingBox();
     if (tabs === null || tabs.y < viewport.height - 120) throw new Error(`tabs are not at the bottom (y=${tabs?.y})`);
     await p.screenshot({ path: join(screens, `11-terminal-${label}.png`) });
+    if (label === 'phone') {
+      await p.setViewportSize({ width: 320, height: 640 });
+      await p.getByRole('button', { name: 'График на весь экран', exact: true }).click();
+      const closeChart = p.getByRole('button', { name: 'Закрыть полноэкранный график', exact: true });
+      await closeChart.waitFor();
+      await p.screenshot({ path: join(screens, '13-full-chart-320.png') });
+      await closeChart.click();
+      await p.getByRole('tab', { name: 'Lite', exact: true }).click();
+      await p.getByRole('button', { name: 'График на весь экран', exact: true }).click();
+      await closeChart.click();
+      const narrowOverflow = await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      if (narrowOverflow > 1) throw new Error(`terminal overflows at 320px by ${narrowOverflow}px`);
+    }
   });
   await ctx.close();
 }

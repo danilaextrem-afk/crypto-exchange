@@ -56,6 +56,24 @@ appId: com.veltrix.app.staging
     timeout: 30000
 - assertVisible: "Открыть спот DEMO"
 - takeScreenshot: 06-native-spot
+- tapOn: "Открыть спот DEMO"
+- extendedWaitUntil:
+    visible: "Lite"
+    timeout: 30000
+- tapOn: "Lite"
+- assertVisible: "График на весь экран"
+- assertVisible: "Количество, BTC"
+- takeScreenshot: 10-terminal-lite
+- tapOn: "График на весь экран"
+- extendedWaitUntil:
+    visible: "Закрыть полноэкранный график"
+    timeout: 30000
+- takeScreenshot: 11-terminal-full-chart
+- tapOn: "Закрыть полноэкранный график"
+- tapOn: "Pro"
+- assertVisible: "График на весь экран"
+- assertVisible: "Настройки индикаторов: MACD, Стохастик, VWAP, периоды"
+- takeScreenshot: 12-terminal-pro
 - tapOn:
     text: "Рынки"
     index: 0

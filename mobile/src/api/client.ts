@@ -1,3 +1,4 @@
+import type { SpotLimit } from './spotLimit.ts';
 /**
  * Typed client for the VeltriX 1.0 API. One implementation for the whole app; every screen goes
  * through it. No React Native imports: tested in Node against the real backend
@@ -8,6 +9,10 @@
  * for the screen. A 401 UNAUTHORIZED on a signed-in call clears the stored session and calls
  * `onSessionExpired`, so the app returns to the sign-in screen instead of failing silently.
  */
+import { independentSpotSequence, parseIndependentSpotBalances, parseIndependentSpotOrders } from './independentSpotAccount.ts';
+import type { IndependentSpotBalance, IndependentSpotOrderPage } from './independentSpotAccount.ts';
+import { parseIndependentSpotBook, parseIndependentSpotMarkets } from './independentSpot.ts';
+import type { IndependentSpotBook, IndependentSpotMarket } from './independentSpot.ts';
 import type {
   AdminMeView,
   AdminOverview,
@@ -216,6 +221,8 @@ interface CallOptions {
   readonly timeoutMs?: number;
   /** Phase 11: return the response text as is (CSV export). */
   readonly raw?: boolean;
+  /** Exact auth generation for private sandbox reads, including cookie-backed sign-ins. */
+  readonly sessionVersion?: number;
 }
 
 export interface ListQuery {
@@ -241,6 +248,7 @@ export class VeltrixApi {
   private readonly options: VeltrixApiOptions;
   private readonly fetchImpl: typeof fetch;
   private token: string | null | undefined = undefined;
+  private sessionVersion = 0;
 
   constructor(options: VeltrixApiOptions) {
     this.options = options;
@@ -402,6 +410,74 @@ export class VeltrixApi {
     const availability = parseExchangeAvailability(data);
     if (availability === null) throw new ApiError('BAD_RESPONSE', 'Неверный формат статуса рынков VeltriX.', 200);
     return availability;
+  }
+
+  async independentSpotMarkets(signal?: AbortSignal): Promise<IndependentSpotMarket[]> {
+    const data = await this.call<unknown>('GET', '/v1/exchange/markets', { auth: false, signal });
+    const markets = parseIndependentSpotMarkets(data);
+    if (markets === null) throw new ApiError('BAD_RESPONSE', 'Неверный формат списка рынков VeltriX.', 200);
+    return markets;
+  }
+
+  async independentSpotBook(symbol: string, signal?: AbortSignal): Promise<IndependentSpotBook> {
+    const data = await this.call<unknown>('GET', `/v1/exchange/markets/${encodeURIComponent(symbol)}/book`, { auth: false, signal });
+    const book = parseIndependentSpotBook(data, symbol);
+    if (book === null) throw new ApiError('BAD_RESPONSE', 'Неверный формат стакана VeltriX.', 200);
+    return book;
+  }
+
+  get sandboxOrderEntryEnabled(): boolean {
+    return /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/.test(this.options.baseUrl ?? '');
+  }
+
+  private async spotReceipt(path: string, signal: AbortSignal, body?: Record<string, unknown>) {
+    if (!this.sandboxOrderEntryEnabled) throw new ApiError('NOT_CONFIGURED', 'Требуется локальный sandbox.', 0);
+    const data = await this.call<{ sequence?: unknown; state?: unknown; result?: { reason?: unknown; orderId?: unknown } | null }>(
+      body ? 'POST' : 'GET', path, { signal, sessionVersion: this.sessionVersion,
+        ...(body ? { body } : {}) });
+    if (data && independentSpotSequence(data.sequence)) {
+      if (data.state === 'PENDING' && data.result === null) return { state: 'PENDING', sequence: data.sequence } as const;
+      if (data.state === 'PROCESSED' && typeof data.result?.reason === 'string' &&
+          (data.result.orderId === undefined || independentSpotSequence(data.result.orderId))) {
+        return { state: 'PROCESSED', sequence: data.sequence, reason: data.result.reason, orderId: data.result.orderId } as const;
+      }
+    }
+    throw new ApiError('BAD_RESPONSE', 'Не удалось подтвердить результат заявки.', 200);
+  }
+
+  submitSandboxLimit(order: SpotLimit, signal: AbortSignal) {
+    return this.spotReceipt('/v1/exchange/spot/orders', signal, { ...order, type: 'LIMIT', timeInForce: 'GTC' });
+  }
+
+  async cancelSandboxOrder(orderId: string, clientRequestId: string, signal: AbortSignal) {
+    if (!independentSpotSequence(orderId)) throw new ApiError('BAD_RESPONSE', 'Неверный номер заявки.', 0);
+    return this.spotReceipt('/v1/exchange/spot/orders/' + orderId + '/cancel', signal, { clientRequestId });
+  }
+
+  async sandboxCommand(sequence: string, signal: AbortSignal) {
+    if (!independentSpotSequence(sequence)) throw new ApiError('BAD_RESPONSE', 'Неверный номер запроса.', 0);
+    const receipt = await this.spotReceipt('/v1/exchange/spot/commands/' + sequence, signal);
+    if (receipt.sequence !== sequence) throw new ApiError('BAD_RESPONSE', 'Неверный номер ответа.', 200);
+    return receipt;
+  }
+
+  async independentSpotBalances(signal?: AbortSignal): Promise<IndependentSpotBalance[]> {
+    const data = await this.call<unknown>('GET', '/v1/exchange/accounts', { signal, sessionVersion: this.sessionVersion });
+    const balances = parseIndependentSpotBalances(data);
+    if (balances === null) throw new ApiError('BAD_RESPONSE', 'Неверный формат тестовых балансов VeltriX.', 200);
+    return balances;
+  }
+
+  async independentSpotOrders(limit: number, before: string | null = null, signal?: AbortSignal): Promise<IndependentSpotOrderPage> {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 200 || (before !== null && !independentSpotSequence(before))) {
+      throw new ApiError('BAD_RESPONSE', 'Неверная страница спотовых заявок.', 0);
+    }
+    const data = await this.call<unknown>('GET', `/v1/exchange/spot/orders${query({ limit, before })}`, {
+      signal, sessionVersion: this.sessionVersion,
+    });
+    const page = parseIndependentSpotOrders(data, before, limit);
+    if (page === null) throw new ApiError('BAD_RESPONSE', 'Неверный формат спотовых заявок VeltriX.', 200);
+    return page;
   }
 
   config(): Promise<PublicConfig> {
@@ -743,6 +819,7 @@ export class VeltrixApi {
   }
 
   private async storeToken(token: string | null): Promise<void> {
+    this.sessionVersion += 1;
     this.token = token;
     if (token === null) await this.options.tokens.clear();
     else await this.options.tokens.save(token);
@@ -757,12 +834,20 @@ export class VeltrixApi {
     const base = this.options.baseUrl;
     if (base === null) throw new ApiError('NOT_CONFIGURED', MESSAGES.NOT_CONFIGURED ?? 'Not configured', 0);
     const auth = options.auth ?? true;
+    const assertCurrentSession = () => {
+      if (options.sessionVersion !== undefined &&
+          (options.sessionVersion !== this.sessionVersion || options.signal?.aborted)) {
+        throw new ApiError('NETWORK', 'Request cancelled', 0);
+      }
+    };
+    assertCurrentSession();
     const headers: Record<string, string> = { accept: 'application/json' };
     if (this.options.clientName) headers['x-veltrix-client'] = this.options.clientName;
     if (options.body !== undefined) headers['content-type'] = 'application/json';
     let token: string | null = null;
     if (auth) {
       token = await this.currentToken();
+      assertCurrentSession();
       if (token === null) throw new ApiError('UNAUTHORIZED', MESSAGES.UNAUTHORIZED ?? 'Unauthorized', 401);
       // Website: the server sent "cookie" instead of the token; the browser sends the HttpOnly cookie itself.
       if (token !== WEB_COOKIE_SESSION) headers.authorization = `Bearer ${token}`;
@@ -795,6 +880,7 @@ export class VeltrixApi {
     } catch {
       throw new ApiError('BAD_RESPONSE', MESSAGES.BAD_RESPONSE ?? 'Bad response', response.status);
     }
+    assertCurrentSession();
     if (!response.ok) {
       if (isErrorBody(body)) {
         const error = new ApiError(body.error.code, body.error.message, response.status, body.error.details);

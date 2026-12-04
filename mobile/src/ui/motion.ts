@@ -1,14 +1,20 @@
 import * as Haptics from 'expo-haptics';
 import { useEffect, useState } from 'react';
-import { AccessibilityInfo } from 'react-native';
+import { AccessibilityInfo, Platform } from 'react-native';
 
 /**
  * «Reduce Motion» (iOS) / «Remove animations» (Android): looping decorative animations stop and
  * show a static state instead. HIG → Motion: «Make motion optional».
  */
 export function useReduceMotion(): boolean {
-  const [reduce, setReduce] = useState(false);
+  const [reduce, setReduce] = useState(() => Platform.OS === 'web' && globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true);
   useEffect(() => {
+    if (Platform.OS === 'web') {
+      const query = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
+      const onChange = (event: { matches: boolean }) => setReduce(event.matches);
+      query?.addEventListener('change', onChange);
+      return () => query?.removeEventListener('change', onChange);
+    }
     let alive = true;
     AccessibilityInfo.isReduceMotionEnabled()
       .then((value) => {

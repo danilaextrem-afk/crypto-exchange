@@ -1,0 +1,137 @@
+// Tests the Expo web export against the real independent Spot engine in an isolated loopback sandbox.
+// Run after the web export; VELTRIX_SANDBOX_BACKEND points at an installed backend supporting #32+.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const root = resolve(here, '../..');
+const require = createRequire(join(root, 'tools/web-preview/e2e.mjs'));
+const { chromium } = require('playwright');
+const backend = resolve(process.env.VELTRIX_SANDBOX_BACKEND ?? join(root, 'backend'));
+const dist = resolve(process.env.VELTRIX_WEB_DIST ?? join(here, 'dist'));
+const screenshot = resolve(process.env.VELTRIX_SPOT_SCREENSHOT ?? join(root, 'artifacts/browser/site/VeltriX-Independent-Spot.png'));
+const dir = mkdtempSync(join(tmpdir(), 'veltrix-spot-web-'));
+let runner;
+let browser;
+
+async function responseJson(response, status) {
+  assert.equal(response.status, status);
+  const payload = await response.json();
+  assert.equal(payload.ok, true);
+  return payload.data;
+}
+
+try {
+  // The fake runner uses a relative sandbox database path; isolate it even when a checkout has its own data.
+  symlinkSync(join(backend, 'src'), join(dir, 'src'), 'dir');
+  runner = spawn(process.execPath, ['--experimental-strip-types', '--disable-warning=ExperimentalWarning', 'src/dev/run-fake.ts'], {
+    cwd: dir,
+    env: { ...process.env, HOST: '127.0.0.1', PORT: '0', INDEPENDENT_SPOT_SANDBOX: '1', LIVE_TRADING_ENABLED: 'false',
+      WEB_DIST_DIR: dist, WEB_COOKIE_SECURE: 'false', PASSWORD_SCRYPT_COST: '14', LOG_LEVEL: 'warn' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  runner.stderr.on('data', (data) => process.stderr.write(data));
+  const port = await new Promise((ok, no) => {
+    let output = '';
+    const timeout = setTimeout(() => no(new Error('Independent loopback runner did not start')), 20_000);
+    runner.stdout.on('data', (data) => {
+      output += String(data);
+      const match = /Independent sandbox markets: curl http:\/\/127\.0\.0\.1:(\d+)\/v1\/exchange\/markets/.exec(output);
+      if (match) { clearTimeout(timeout); ok(match[1]); }
+    });
+    runner.once('exit', (code) => { clearTimeout(timeout); no(new Error(`Loopback runner exited: ${code}`)); });
+    runner.once('error', (error) => { clearTimeout(timeout); no(error); });
+  });
+  const base = `http://127.0.0.1:${port}`;
+  const bookPath = '/v1/exchange/markets/BTCUSDT/book';
+  const empty = await responseJson(await fetch(base + bookPath), 200);
+  assert.deepEqual(empty.bids, []);
+  assert.deepEqual(empty.asks, []);
+
+  browser = await chromium.launch(process.env.E2E_BROWSER_PATH
+    ? { executablePath: process.env.E2E_BROWSER_PATH, args: ['--no-sandbox'] } : {});
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'ru-RU', deviceScaleFactor: 1, hasTouch: true, isMobile: true });
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  // An isolated web account through the app UI, not a localStorage shortcut.
+  await page.goto(base);
+  await page.getByRole('button', { name: 'Открыть демо-счёт' }).first().click();
+  await page.getByLabel('Почта').fill('independent-web@example.com');
+  await page.getByLabel('Пароль', { exact: true }).fill('sandbox-test-pass-2026');
+  await page.getByRole('button', { name: 'Создать аккаунт' }).last().click();
+  await page.getByRole('tab', { name: /Торговля/ }).waitFor({ timeout: 20_000 });
+
+  const requests = [];
+  const pageOnlyGets = (request) => {
+    const path = new URL(request.url()).pathname;
+    if (/^\/v1\/(demo|live|market|exchange)\//.test(path)) requests.push([request.method(), path]);
+  };
+  page.on('request', pageOnlyGets);
+  await page.getByRole('tab', { name: /Торговля/ }).click();
+  const book = page.getByTestId('independent-spot-book');
+  await book.getByText('В стакане пока нет заявок.', { exact: true }).waitFor();
+  await page.getByText('Тестовая среда', { exact: true }).waitFor();
+
+  // A real committed test order from a separate loopback-only account, seeded by the sandbox.
+  const post = (path, body, token) => fetch(base + path, { method: 'POST',
+    headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    body: JSON.stringify(body) });
+  const seller = await responseJson(await post('/v1/auth/register', {
+    email: 'independent-seller@example.com', password: 'sandbox-test-pass-2026',
+  }), 201);
+  const ticket = await responseJson(await post('/v1/exchange/spot/orders', {
+    clientRequestId: 'independent-web-book-sell', symbol: 'BTCUSDT', type: 'LIMIT', side: 'SELL',
+    limitPrice: '45000.01', quantity: '0.123', timeInForce: 'GTC',
+  }, seller.session.token), 202);
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const receipt = await responseJson(await fetch(base + '/v1/exchange/spot/commands/' + ticket.sequence, {
+      headers: { authorization: `Bearer ${seller.session.token}` },
+    }), 200);
+    if (receipt.state === 'PROCESSED') {
+      assert.ok(receipt.result.orderId);
+      break;
+    }
+    await sleep(100);
+  }
+  await page.getByRole('button', { name: 'Обновить рынок VeltriX' }).click();
+  await book.getByText('45000.01', { exact: true }).waitFor();
+  await book.getByText('0.123', { exact: true }).waitFor();
+  const fits = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+  assert.ok(fits, 'Independent spot overflowed the phone viewport');
+  mkdirSync(dirname(screenshot), { recursive: true });
+  await page.screenshot({ path: screenshot });
+
+  await page.route(base + bookPath, (route) => route.fulfill({ status: 503,
+    json: { ok: false, error: { code: 'FEATURE_DISABLED', message: 'Unavailable' } } }));
+  await page.getByRole('button', { name: 'Обновить рынок VeltriX' }).click();
+  await page.getByText('Не удалось получить стакан VeltriX.', { exact: true }).waitFor();
+  assert.equal(await book.count(), 0, 'Unavailable transport retained stale or fake book');
+  await page.unroute(base + bookPath);
+  await page.getByRole('button', { name: 'Обновить рынок VeltriX' }).click();
+  await book.getByText('45000.01', { exact: true }).waitFor();
+
+  await page.route(base + '/v1/exchange/availability', (route) => route.fulfill({ status: 200,
+    json: { ok: true, data: { version: 1, capabilities: { spot: { state: 'CLOSED', reason: 'ENGINE_NOT_ENABLED' } } } } }));
+  requests.length = 0;
+  await page.getByRole('button', { name: 'Обновить рынок VeltriX' }).click();
+  await page.getByText('Закрыто', { exact: true }).waitFor();
+  assert.equal(await book.count(), 0, 'Closed capability retained sandbox depth');
+  assert.deepEqual(requests, [['GET', '/v1/exchange/availability']]);
+  assert.deepEqual(errors, []);
+  console.log('PASS: independent Spot empty book, real committed depth, transport outage, recovery, CLOSED and no fallback.');
+} finally {
+  await browser?.close();
+  if (runner && runner.exitCode === null && runner.signalCode === null) {
+    runner.kill();
+    await once(runner, 'exit');
+  }
+  rmSync(dir, { recursive: true, force: true });
+}

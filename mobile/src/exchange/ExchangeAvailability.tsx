@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 
@@ -9,17 +9,21 @@ import { formatPercent, formatPrice, formatTime } from '../utils/format';
 import { colors, radius, spacing, typography } from '../theme';
 import { Card, ListRow, Pill, SectionLabel } from '../ui/kit';
 import { readable } from '../ui/layout';
+import { IndependentSpotAccount } from './IndependentSpotAccount';
+import { IndependentSpotMarket } from './IndependentSpotMarket';
 import { exchangeStatusLabel, useExchangeAvailability } from './useExchangeAvailability';
 
 type Icon = keyof typeof MaterialIcons.glyphMap;
 
-export function TradingAvailability({ market, onMarket, onDemo, onFuturesDemo, onOpenCoin }: {
+export function TradingAvailability({ market, initialSymbol, onMarket, onDemo, onFuturesDemo, onOpenCoin }: {
   market: 'spot' | 'futures';
+  initialSymbol?: string;
   onMarket: () => void;
   onDemo: () => void;
   onFuturesDemo?: () => void;
   onOpenCoin: (id: string) => void;
 }) {
+  const [accountVersion, setAccountVersion] = useState(0);
   const spot = market === 'spot';
   const { status, retry } = useExchangeAvailability();
   return (
@@ -33,6 +37,12 @@ export function TradingAvailability({ market, onMarket, onDemo, onFuturesDemo, o
           : 'Контракты и управление фьючерсными позициями VeltriX.'}
       />
       {status.state === 'unconfirmed' ? <StatusRetry onPress={retry} /> : null}
+      {spot && status.state === 'ready' && status.availability.spot?.state === 'AVAILABLE' ? (
+        <>
+          <IndependentSpotMarket initialSymbol={initialSymbol} onRefresh={retry} onCommitted={() => setAccountVersion((value) => value + 1)} />
+          <IndependentSpotAccount key={accountVersion} />
+        </>
+      ) : null}
       <View style={styles.actions}>
         <Button label="Обзор рынка" variant="secondary" onPress={onMarket} />
         {spot || onFuturesDemo === undefined

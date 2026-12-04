@@ -3,7 +3,7 @@ import { Animated, Keyboard, Platform, StyleSheet, Text, View } from 'react-nati
 
 import { ScreenHeader } from '../components';
 import { colors, radius, sizes, spacing, typography } from '../theme';
-import { IconButton, LimeSheet } from '../ui/kit';
+import { IconButton, FeatureCard } from '../ui/kit';
 import { useLayout } from '../ui/layout';
 import { useReduceMotion } from '../ui/motion';
 
@@ -41,14 +41,14 @@ export function StatusPill({ label, tone = 'idle', dot = false, onGraphite = fal
 export function TerminalStrip({ tone, cells, accessibilityLabel, children }: { tone: StripTone; cells: readonly string[]; accessibilityLabel?: string; children?: ReactNode }) {
   const { desktop } = useLayout();
   return (
-    <LimeSheet dark={desktop} style={desktop ? styles.plateDesk : styles.plate}>
+    <FeatureCard style={desktop ? styles.plateDesk : styles.plate}>
       <View style={styles.pills} accessibilityRole="summary" accessibilityLabel={accessibilityLabel ?? cells.join(', ')}>
         {cells.map((cell, i) => (
-          <StatusPill key={`${i}-${cell}`} label={cell} tone={i === 0 ? tone : 'idle'} dot={i === 0} onGraphite={desktop} />
+          <StatusPill key={`${i}-${cell}`} label={cell} tone={i === 0 ? tone : 'idle'} dot={i === 0} onGraphite />
         ))}
       </View>
       {children}
-    </LimeSheet>
+    </FeatureCard>
   );
 }
 

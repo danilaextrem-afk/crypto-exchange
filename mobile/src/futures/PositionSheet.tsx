@@ -5,9 +5,11 @@ import { ApiError, describeError } from '../api/client';
 import type { FuturesPosition, TradingPairView } from '../api/contracts';
 import { api } from '../api/runtime';
 import { Button, DemoBadge } from '../components';
+import { useReduceMotion } from '../ui/motion';
+import { SwipeSheet } from '../ui/SwipeSheet';
 import { colors, numeric, radius, spacing, typography } from '../theme';
 import { formatDateTime, formatDecimal, formatSigned, formatUsdt } from '../trading/format';
-import { Banner, Chip, InkPill, KeyValue, LimeSheet, Pill, SectionLabel } from '../ui/kit';
+import { Banner, Chip, MetricPill, KeyValue, FeatureCard, Pill, SectionLabel } from '../ui/kit';
 import { liquidationDistancePercent, roePercent } from './futuresMath';
 import { CLOSE_PERCENTS, SIDE_LABEL, closeSummary, levelEstimate, newRequestId, protectionIssue, quantityForPercent } from './futuresModel';
 import { LevelField, PositionFacts, RiskGauge, toneOf } from './futuresParts';
@@ -124,11 +126,12 @@ export function PositionSheet({ position, pair, onDismiss, onClosed, onChanged }
   const base = baseOf(position.symbol);
   const distance = liquidationDistancePercent(position.side, position.markPrice, position.liquidationPrice);
   const roe = roePercent(position.unrealizedPnl, position.margin);
+  const reduceMotion = useReduceMotion();
   return (
-    <Modal visible transparent animationType="slide" onRequestClose={onDismiss} statusBarTranslucent>
+    <Modal visible transparent animationType={reduceMotion ? 'none' : 'slide'} onRequestClose={onDismiss} statusBarTranslucent>
       <KeyboardAvoidingView style={styles.backdrop} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <Pressable style={styles.scrim} accessibilityLabel="Закрыть окно позиции" onPress={onDismiss} />
-        <View style={styles.sheet} testID="futures-position-sheet" accessibilityViewIsModal>
+        <SwipeSheet style={styles.sheet} testID="futures-position-sheet" onDismiss={onDismiss}>
           <View style={styles.rowBetween}>
             <View style={styles.row}>
               <Pill label={SIDE_LABEL[position.side]} tone={position.side === 'LONG' ? 'positive' : 'negative'} />
@@ -140,16 +143,16 @@ export function PositionSheet({ position, pair, onDismiss, onClosed, onChanged }
           </View>
           <DemoBadge label="ДЕМО — виртуальные средства" />
           <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
-            <LimeSheet>
-              <Text style={[typography.bodyStrong, { color: colors.onSheet }]}>Результат сейчас · USDT</Text>
+            <FeatureCard>
+              <Text style={[typography.bodyStrong, { color: colors.textPrimary }]}>Результат сейчас · USDT</Text>
               <Text testID="futures-sheet-pnl" style={[styles.hero, numeric]} numberOfLines={1} adjustsFontSizeToFit accessibilityLabel={`Нереализованный результат: ${position.unrealizedPnl ?? 'нет цены'} USDT${roe === null ? '' : `, ${roe} процентов от маржи`}`}>
                 {position.unrealizedPnl === null ? 'нет цены' : formatSigned(position.unrealizedPnl, 4)}
               </Text>
               <View style={styles.row}>
-                <InkPill label={roe === null ? 'ROE —' : `ROE ${formatSigned(roe, 2)} %`} />
-                <InkPill label={`Маржа ${formatUsdt(position.margin, 2)}`} />
+                <MetricPill label={roe === null ? 'ROE —' : `ROE ${formatSigned(roe, 2)} %`} />
+                <MetricPill label={`Маржа ${formatUsdt(position.margin, 2)}`} />
               </View>
-            </LimeSheet>
+            </FeatureCard>
             <RiskGauge ratio={position.marginRatioPercent} side={position.side} distance={distance} />
             <SectionLabel>Позиция</SectionLabel>
             <View style={styles.gapSm}>
@@ -166,7 +169,7 @@ export function PositionSheet({ position, pair, onDismiss, onClosed, onChanged }
             <Protection position={position} pair={pair} onChanged={onChanged} />
             <CloseSection position={position} pair={pair} onClosed={onClosed} />
           </ScrollView>
-        </View>
+        </SwipeSheet>
       </KeyboardAvoidingView>
     </Modal>
   );
@@ -183,6 +186,6 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, flexWrap: 'wrap' },
   rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
   muted: { color: colors.textSecondary },
-  hero: { color: colors.onSheet, fontSize: 40, lineHeight: 46, fontWeight: '700', letterSpacing: -1.4 },
+  hero: { color: colors.textPrimary, fontSize: 40, lineHeight: 46, fontWeight: '700', letterSpacing: -1.4 },
   done: { paddingVertical: spacing.xs, paddingHorizontal: spacing.sm },
 });

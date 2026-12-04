@@ -4,12 +4,12 @@ import { useState } from 'react';
 import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { useAuth } from '../../src/auth/AuthProvider';
-import { Screen, ScreenHeader } from '../../src/components';
+import { Button, Screen, ScreenHeader } from '../../src/components';
 import { useFuturesEntry } from '../../src/futures/useFuturesEntry';
 import { useMarketData } from '../../src/providers/MarketsProvider';
 import { matchesCatalog, products } from '../../src/services/catalog/catalog';
 import { colors, radius, spacing, typography } from '../../src/theme';
-import { Card, ListRow, Pill, SectionLabel } from '../../src/ui/kit';
+import { Card, IconButton, ListRow, Pill, SectionLabel } from '../../src/ui/kit';
 import { readable } from '../../src/ui/layout';
 
 export default function ServicesRoute() {
@@ -25,6 +25,7 @@ export default function ServicesRoute() {
   const coins = query ? market.coins.filter((coin) => matchesCatalog(query, coin.name, coin.symbol)).slice(0, 8) : [];
   const available = filtered.filter((entry) => entry.route !== undefined);
   const unavailable = filtered.filter((entry) => entry.route === undefined);
+  const marketUnavailable = market.status === 'error';
   return (
     <Screen>
       <ScreenHeader title="Сервисы" />
@@ -42,6 +43,7 @@ export default function ServicesRoute() {
             returnKeyType="search"
             style={styles.input}
           />
+          {input ? <IconButton icon="close" label="Очистить поиск" onPress={() => setInput('')} /> : null}
         </View>
         {coins.length > 0 ? <>
           <SectionLabel>Активы · каталог CoinGecko</SectionLabel>
@@ -64,9 +66,15 @@ export default function ServicesRoute() {
               right={<Pill label="Недоступно" tone="warning" />} />)}
           </Card>
         </> : null}
-        {query && market.status !== 'ready' ? <Text accessibilityLiveRegion="polite" style={styles.note}>
-          {market.status === 'loading' ? 'Загружаем каталог активов…' : 'Поиск активов временно недоступен.'}
+        {query && market.status === 'loading' ? <Text accessibilityLiveRegion="polite" style={styles.note}>
+          Загружаем каталог активов…
         </Text> : null}
+        {query && marketUnavailable ? <View style={styles.recovery}>
+          <Text accessibilityLiveRegion="polite" style={styles.note}>
+            Поиск активов временно недоступен. Сервисы и настройки можно искать дальше.
+          </Text>
+          <Button label="Повторить загрузку активов" onPress={market.reload} variant="secondary" />
+        </View> : null}
         {query && filtered.length === 0 && coins.length === 0 && market.status === 'ready'
           ? <Text accessibilityLiveRegion="polite" style={styles.note}>Совпадений нет.</Text> : null}
       </ScrollView>
@@ -79,5 +87,6 @@ const styles = StyleSheet.create({
   search: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 50,
     paddingHorizontal: spacing.md, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface },
   input: { ...typography.body, flex: 1, minHeight: 48, color: colors.textPrimary },
+  recovery: { gap: spacing.sm },
   note: { ...typography.body, color: colors.textSecondary },
 });

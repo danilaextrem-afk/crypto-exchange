@@ -1,0 +1,21 @@
+appId: com.veltrix.app
+---
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible: "У меня есть аккаунт"
+    timeout: 90000
+- tapOn: "У меня есть аккаунт"
+- tapOn: "Почта"
+- inputText: "notice@example.com"
+- tapOn: "Пароль"
+- inputText: "notice-test-only-2026"
+- hideKeyboard
+- tapOn: "Войти"
+- extendedWaitUntil:
+    visible: "Уведомления(, непрочитанных: [0-9]+)?"
+    timeout: 60000
+- tapOn: "Уведомления(, непрочитанных: [0-9]+)?"
+- extendedWaitUntil:
+    visible: "Прочитать все"
+    timeout: 30000

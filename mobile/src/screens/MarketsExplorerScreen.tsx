@@ -25,7 +25,7 @@ import {
 } from '../utils/explorer';
 import { formatPercent, formatTime } from '../utils/format';
 import { readable, useLayout } from '../ui/layout';
-import { InkPill, LimeSheet, sheetInk } from '../ui/kit';
+import { MetricPill, FeatureCard } from '../ui/kit';
 import { CoinTableHeader, CoinTableRow } from '../components/CoinTableRow';
 import { MarketPulse } from './MarketPulse';
 import { TradingPairsFallback } from '../components/TradingPairsFallback';
@@ -144,7 +144,7 @@ export default function MarketsExplorerScreen({ embedded, onCoinPress, onOpenTra
   if (favoritesOnly && favorites.storageError === 'load' && favorites.favoriteIds.length === 0) {
     emptyNode = <EmptyState title="Избранное недоступно" message="Не удалось загрузить список аккаунта. Приложение повторит попытку при возвращении." />;
   } else if (favoritesOnly && favoriteCoins.status === 'empty') {
-    emptyNode = <EmptyState title="В избранном пока пусто" message="Отметьте монету звездой в общем списке." actionLabel="Все монеты" onAction={() => setCategoryKey(ALL_KEY)} />;
+    emptyNode = <EmptyState title="В избранном пока пусто" message="Отметьте монету звездой в общем списке." actionLabel="Показать все монеты" onAction={() => { resetAll(); setCategoryKey(ALL_KEY); }} />;
   } else if (source.status === 'loading') {
     emptyNode = <LoadingState message={favoritesOnly ? 'Загружаем избранное…' : selectedCategory === null ? 'Загружаем рынок…' : 'Загружаем категорию…'} />;
   } else if (source.status === 'error') {
@@ -172,7 +172,6 @@ export default function MarketsExplorerScreen({ embedded, onCoinPress, onOpenTra
     const sorted = [...withChange].sort((a, b) => (b.change24hPercent ?? 0) - (a.change24hPercent ?? 0));
     return { best: sorted[0]!, worst: sorted[sorted.length - 1]! };
   }, [source.coins]);
-  const ink = sheetInk(desktop);
 
   if (!favoritesOnly && onOpenTrade !== undefined && source.status === 'error' && loadedCount === 0) {
     return (
@@ -199,17 +198,17 @@ export default function MarketsExplorerScreen({ embedded, onCoinPress, onOpenTra
     <View style={styles.header}>
       {source.status === 'ready' && !desktop ? (
         <View style={styles.padded}>
-          <LimeSheet style={styles.hero}>
-            <Text style={[typography.label, { color: ink.muted }]}>Монет в списке</Text>
-            <Text style={[styles.heroNumber, { color: ink.ink }]} accessibilityLabel={`Монет в списке: ${loadedCount}`}>{String(explored.coins.length)}</Text>
-            <Text style={[typography.caption, { color: ink.muted }]}>{`из ${loadedCount} загруженных · CoinGecko`}</Text>
+          <FeatureCard style={styles.hero}>
+            <Text style={[typography.label, { color: colors.textSecondary }]}>Монет в списке</Text>
+            <Text style={[styles.heroNumber, { color: colors.textPrimary }]} accessibilityLabel={`Монет в списке: ${loadedCount}`}>{String(explored.coins.length)}</Text>
+            <Text style={[typography.caption, { color: colors.textSecondary }]}>{`из ${loadedCount} загруженных · CoinGecko`}</Text>
             {movers !== null ? (
               <View style={styles.heroPills}>
-                <InkPill label={`▲ ${movers.best.symbol} ${formatPercent(movers.best.change24hPercent ?? null, false)}`} />
-                <InkPill label={`▼ ${movers.worst.symbol} ${formatPercent(movers.worst.change24hPercent ?? null, false)}`} />
+                <MetricPill label={`▲ ${movers.best.symbol} ${formatPercent(movers.best.change24hPercent ?? null, false)}`} />
+                <MetricPill label={`▼ ${movers.worst.symbol} ${formatPercent(movers.worst.change24hPercent ?? null, false)}`} />
               </View>
             ) : null}
-          </LimeSheet>
+          </FeatureCard>
         </View>
       ) : null}
       <View style={styles.padded}>

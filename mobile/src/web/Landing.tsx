@@ -31,8 +31,6 @@ export function Landing({ pairs, initialBalance, onRegister, onLogin, notice }: 
   ];
   return (
     <ScrollView contentContainerStyle={styles.page}>
-      {/* Light falling on the hero: a soft lime glow behind the headline (no image, no motion). */}
-      <View pointerEvents="none" style={[styles.glow, desktop && styles.glowWide]} />
       <View style={[styles.inner, wide && styles.innerWide]}>
         <View style={styles.nav}>
           <BrandMark size={34} />
@@ -87,8 +85,7 @@ export function Landing({ pairs, initialBalance, onRegister, onLogin, notice }: 
 
         <View style={[styles.features, wide && styles.featuresWide]}>
           {FEATURES.map((f) => (
-            <View key={f.n} style={[styles.feature, wide && styles.featureWide]}>
-              <Text style={[typography.mono, styles.featureNo]}>{f.n}</Text>
+            <View key={f.title} style={[styles.feature, wide && styles.featureWide]}>
               <Text style={[typography.heading, styles.text]}>{f.title}</Text>
               <Text style={[typography.caption, styles.muted]}>{f.text}</Text>
             </View>
@@ -98,7 +95,7 @@ export function Landing({ pairs, initialBalance, onRegister, onLogin, notice }: 
         <View style={[styles.duo, wide && styles.duoWide]}>
           {AI.map((a) => (
             <View key={a.title} style={[styles.aiCard, wide && styles.aiCardWide]}>
-              <View style={[styles.aiDot, { backgroundColor: a.color, boxShadow: `0 0 18px ${a.glow}` }]} />
+              <View style={[styles.aiDot, { backgroundColor: a.color }]} />
               <Text style={[typography.micro, { color: a.color }]}>{a.kicker}</Text>
               <Text style={[typography.title, styles.text]}>{a.title}</Text>
               <Text style={[typography.body, styles.mutedStrong]}>{a.text}</Text>
@@ -118,15 +115,15 @@ export function Landing({ pairs, initialBalance, onRegister, onLogin, notice }: 
 }
 
 const FEATURES = [
-  { n: '01', title: 'Терминал', text: 'Свечи от минуты до недели, объём, масштаб и история; стакан с накопленной глубиной и лента сделок.' },
-  { n: '02', title: 'Лимитные заявки', text: 'Средства резервируются, заявка ждёт цену, видна линией на графике; частичное исполнение и отмена.' },
-  { n: '03', title: 'Портфель', text: 'Стоимость, доли, прибыль и убыток, комиссии и история — из записей счёта, не из догадок.' },
-  { n: '04', title: 'Сигналы', text: 'Избранное, оповещения о цене, конвертер и сравнение монет. Один аккаунт на сайте и в приложении.' },
+  { title: 'Терминал', text: 'Свечи от минуты до недели, объём, масштаб и история; стакан с накопленной глубиной и лента сделок.' },
+  { title: 'Лимитные заявки', text: 'Средства резервируются, заявка ждёт цену, видна линией на графике; частичное исполнение и отмена.' },
+  { title: 'Портфель', text: 'Стоимость, доли, прибыль и убыток, комиссии и история — из записей счёта, не из догадок.' },
+  { title: 'Сигналы', text: 'Избранное, оповещения о цене, конвертер и сравнение монет. Один аккаунт на сайте и в приложении.' },
 ] as const;
 
 const AI = [
-  { kicker: 'Интеллект рынка', title: 'AI Assistant', text: 'Объясняет график, стакан, спред и ваш демо-портфель по живым цифрам VeltriX. Не торгует за вас и не даёт инвестиционных советов.', color: colors.accent, glow: 'rgba(198, 255, 0, 0.6)' },
-  { kicker: 'Помощь 24/7', title: 'AI Support', text: 'Вход, аккаунт, заявки и ошибки — по справке VeltriX, с историей диалогов. Сложный вопрос передаёт оператору обращением со статусом.', color: colors.positive, glow: 'rgba(59, 224, 161, 0.6)' },
+  { kicker: 'Интеллект рынка', title: 'AI Assistant', text: 'Объясняет график, стакан, спред и ваш демо-портфель по живым цифрам VeltriX. Не торгует за вас и не даёт инвестиционных советов.', color: colors.accent },
+  { kicker: 'Помощь 24/7', title: 'AI Support', text: 'Вход, аккаунт, заявки и ошибки — по справке VeltriX, с историей диалогов. Сложный вопрос передаёт оператору обращением со статусом.', color: colors.positive },
 ] as const;
 
 function MarketBoard({ pairs, wide }: { pairs: readonly TradingPairView[]; wide: boolean }) {
@@ -166,8 +163,6 @@ function MarketBoard({ pairs, wide }: { pairs: readonly TradingPairView[]; wide:
 
 const styles = StyleSheet.create({
   page: { flexGrow: 1, backgroundColor: colors.background, overflow: 'hidden' },
-  glow: { position: 'absolute', top: -160, left: -120, width: 420, height: 420, borderRadius: 420, backgroundColor: 'rgba(198, 255, 0, 0.05)', boxShadow: '0 0 180px 90px rgba(198, 255, 0, 0.08)' },
-  glowWide: { top: -220, left: 80, width: 640, height: 520, borderRadius: 640 },
   preview: { gap: spacing.md },
   previewWide: { flex: 1, minWidth: 0 },
   facts: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.md, paddingVertical: spacing.lg, borderTopWidth: StyleSheet.hairlineWidth, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.hairlineStrong },
@@ -210,7 +205,6 @@ const styles = StyleSheet.create({
   featuresWide: { flexDirection: 'row', flexWrap: 'wrap' },
   feature: { gap: spacing.sm, padding: spacing.lg, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.hairlineStrong, backgroundColor: colors.surfaceSunken },
   featureWide: { flexBasis: 240, flexGrow: 1 },
-  featureNo: { color: colors.accent },
   footer: { gap: spacing.xs, paddingTop: spacing.lg, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
   text: { color: colors.textPrimary },
   muted: { color: colors.textTertiary },

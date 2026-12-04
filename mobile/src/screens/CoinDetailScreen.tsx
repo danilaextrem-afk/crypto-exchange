@@ -24,8 +24,7 @@ import type { ChartPeriod, Coin } from '../types/market';
 import { DEFAULT_CHART_PERIOD, getPriceRange, PERIOD_LABELS, periodChangePercent } from '../utils/chart';
 import { formatChartDate, formatCompactUsd, formatPrice, NO_DATA_LABEL, withNoDataLabel } from '../utils/format';
 import { readable } from '../ui/layout';
-import { LimeSheet, sheetInk } from '../ui/kit';
-import { useLayout } from '../ui/layout';
+import { FeatureCard } from '../ui/kit';
 
 interface CoinDetailScreenProps {
   /** Идентификатор монеты из адреса экрана. */
@@ -112,8 +111,6 @@ export default function CoinDetailScreen({ coinId, onBack, renderActions }: Coin
   const market = useMarketData();
   const { isFavorite, toggleFavorite, storageError } = useFavorites();
   const [period, setPeriod] = useState<ChartPeriod>(DEFAULT_CHART_PERIOD);
-  const { desktop } = useLayout();
-  const ink = sheetInk(desktop);
 
   // Данные монеты берём из уже загруженного списка рынка: повторного запроса не нужно.
   const coin = useMemo(() => market.coins.find((item) => item.id === coinId) ?? null, [market.coins, coinId]);
@@ -168,21 +165,21 @@ export default function CoinDetailScreen({ coinId, onBack, renderActions }: Coin
       ) : null}
       <ScrollView contentContainerStyle={[styles.content, readable]}>
         <View style={styles.heroWrap}>
-          <LimeSheet dark={desktop}>
+          <FeatureCard>
             <View style={styles.heroTop}>
               <CoinIcon imageUrl={coin.imageUrl} symbol={coin.symbol} size={44} />
-              <Text style={[typography.label, { color: ink.muted }]}>{coin.symbol} · цена, USD</Text>
+              <Text style={[typography.label, { color: colors.textSecondary }]}>{coin.symbol} · цена, USD</Text>
             </View>
-            <PriceText value={coin.priceUsd} variant="display" color={ink.ink} style={styles.heroPrice} />
+            <PriceText value={coin.priceUsd} variant="display" color={colors.textPrimary} style={styles.heroPrice} />
             <View style={styles.heroRow}>
               {coin.change24hPercent === null ? (
-                <Text style={[typography.bodyStrong, { color: ink.muted }]}>{NO_DATA_LABEL}</Text>
+                <Text style={[typography.bodyStrong, { color: colors.textSecondary }]}>{NO_DATA_LABEL}</Text>
               ) : (
-                <ChangeBadge percent={coin.change24hPercent} onSheet={!desktop} />
+                <ChangeBadge percent={coin.change24hPercent} />
               )}
-              <Text style={[typography.caption, styles.heroCaption, { color: ink.muted }]}>за 24 часа</Text>
+              <Text style={[typography.caption, styles.heroCaption, { color: colors.textSecondary }]}>за 24 часа</Text>
             </View>
-          </LimeSheet>
+          </FeatureCard>
         </View>
 
         {renderActions ? renderActions(coin) : null}
