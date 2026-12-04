@@ -16,7 +16,6 @@ try {
   const signup = await fetch(new URL('/v1/auth/register', origin), { method: 'POST',
     headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, password }) });
   assert.equal(signup.status, 201);
-  const token = (await signup.json()).data.session.token;
   await page.goto(origin.href);
   await page.getByRole('button', { name: 'У меня есть аккаунт' }).click();
   await page.getByLabel('Почта').fill(email);
@@ -27,26 +26,34 @@ try {
   const input = page.getByLabel(/^Сумма в /);
   await input.fill('1,2e-3');
   await input.blur();
-  const actual = await input.inputValue();
+  assert.equal(await input.inputValue(), '0.0012');
+
+  await input.fill('+1\u202f234,56e-3');
+  await input.blur();
+  assert.equal(await input.inputValue(), '1.23456');
   const shots = resolve(process.env.VELTRIX_TEST_SHOTS ?? 'artifacts/converter');
   await mkdir(shots, { recursive: true });
   await page.screenshot({ path: resolve(shots, 'amount.png') });
-  assert.equal(actual, '0.0012');
-  const result = page.locator('[aria-label^="Результат:"]');
-  await result.waitFor({ state: 'visible', timeout: 15000 });
-  const previous = await result.getAttribute('aria-label');
-  assert.ok(previous?.includes('USD'));
-  await input.fill('1e-19');
-  await input.blur();
-  assert.equal(await input.inputValue(), '');
-  await page.locator('[aria-label="Введите сумму для расчёта"]').waitFor({ state: 'visible' });
-  assert.equal(await result.count(), 0, 'a previous conversion must not remain after rejecting input');
-  await page.screenshot({ path: resolve(shots, 'invalid-amount.png') });
+
+  const alert = page.getByRole('alert').filter({ hasText: 'Сумма не изменена' });
   await input.fill('42');
-  await input.blur();
-  await result.waitFor({ state: 'visible' });
+  await input.fill('1e-19');
+  await alert.filter({ hasText: 'До 15 цифр' }).waitFor();
   assert.equal(await input.inputValue(), '42');
-  console.log('PASS: valid exponent, rejected exponent clears the old conversion, and normal entry works again');
+  await input.fill('1,234e-3');
+  await alert.filter({ hasText: 'Проверьте формат' }).waitFor();
+  assert.equal(await input.inputValue(), '42');
+  await page.screenshot({ path: resolve(shots, 'invalid.png') });
+
+  await input.fill('');
+  await alert.waitFor({ state: 'hidden' });
+  await input.pressSequentially('12,5');
+  assert.equal(await input.inputValue(), '12,5');
+  await input.press('Backspace');
+  assert.equal(await input.inputValue(), '12,');
+  await input.fill('');
+  assert.equal(await input.inputValue(), '');
+  console.log('PASS: exact scientific and grouped amounts, invalid input preserves the amount, and typing and deletion work.');
 } finally {
   await browser.close();
 }
