@@ -159,7 +159,7 @@ describe('LIVE with every gate open (test configuration, mock venue)', () => {
   let bob: TestUser;
   const logs: string[] = [];
   const bodies: string[] = [];
-  const compliance = { allowed: true };
+  const compliance = { allowed: true, derivativesAllowed: true };
   const gatesState: { text: string | null } = { text: gatesDoc() };
   let admin: TestUser;
   let bobSeed = '';
@@ -175,7 +175,7 @@ describe('LIVE with every gate open (test configuration, mock venue)', () => {
       await bybit.start(),
       { ADMIN_EMAILS: 'gate.admin@example.com', SERVER_SECRET: 'test-server-secret-'.padEnd(48, 'z'), LIVE_GATES_PUBLIC_KEY: GATES_PUBLIC_KEY, LIVE_TRADING_ENABLED: 'true', LIVE_BYBIT_REST_URL: mock.url, LIVE_BYBIT_WS_URL: mock.wsUrl, LIVE_GATES_FILE: GATES_PATH, LIVE_ALLOWED_SYMBOLS: 'BTCUSDT' },
       createLogger({ level: 'debug', sink: (line) => logs.push(line) }),
-      { live: { readFile: gatesReader(gatesState), compliance: { evaluate: (_u: string, action: 'live.link_account' | 'live.trade_spot' | 'live.trade_derivatives') => (compliance.allowed ? { allowed: true as const, action, evaluatedAt: Date.now() } : { allowed: false as const, action, evaluatedAt: Date.now(), reasons: ['KYC_NOT_STARTED' as const, 'SANCTIONS_MATCH' as const] }) }, venueTimeoutMs: 1_000, streamTiming: { reconnect: { baseMs: 50, maxMs: 200 } } } },
+      { live: { readFile: gatesReader(gatesState), compliance: { evaluate: (_u: string, action: 'live.link_account' | 'live.trade_spot' | 'live.trade_derivatives') => ((compliance.allowed && (action !== 'live.trade_derivatives' || compliance.derivativesAllowed)) ? { allowed: true as const, action, evaluatedAt: Date.now() } : { allowed: false as const, action, evaluatedAt: Date.now(), reasons: ['KYC_NOT_STARTED' as const, 'SANCTIONS_MATCH' as const] }) }, venueTimeoutMs: 1_000, streamTiming: { reconnect: { baseMs: 50, maxMs: 200 } } } },
     );
     await waitLive(stack);
     admin = await withMfa(stack, await register(stack, { email: 'gate.admin@example.com' }));
@@ -292,6 +292,75 @@ describe('LIVE with every gate open (test configuration, mock venue)', () => {
       assert.deepEqual(denied.compliance, ['KYC_NOT_STARTED', 'ACCOUNT_UNDER_REVIEW']);
     } finally {
       compliance.allowed = true;
+    }
+  });
+
+  it('rechecks compliance and expired session after instrument validation before LIVE writes', { timeout: 5000 }, async () => {
+    const venue = stack.app.live.venue;
+    const normal = venue.getInstrument.bind(venue);
+    const pause = () => {
+      let entered!: () => void;
+      let release!: () => void;
+      const started = new Promise<void>(resolve => { entered = resolve; });
+      const resume = new Promise<void>(resolve => { release = resolve; });
+      venue.getInstrument = async (...args) => { entered(); await resume; return normal(...args); };
+      return { started, release };
+    };
+    const placements = mock.requests.filter(r => r.path === '/v5/order/create').length;
+    const first = pause();
+    try {
+      const order = { idempotencyKey: 'idem-after-gate', symbol: 'BTCUSDT', side: 'BUY', type: 'LIMIT', qty: '0.001', price: '50000' };
+      const pending = call('POST', '/v1/live/orders', alice, order);
+      await first.started;
+      compliance.allowed = false;
+      first.release();
+      const denied = await pending;
+      assert.equal(denied.status, 403, JSON.stringify(denied.body));
+      assert.equal(denied.body.error.code, 'LIVE_TRADING_CLOSED');
+      assert.equal(stack.app.live.store.orderByIdempotency(alice.userId, order.idempotencyKey), undefined);
+      assert.equal(mock.requests.filter(r => r.path === '/v5/order/create').length, placements);
+    } finally {
+      first.release();
+      compliance.allowed = true;
+      venue.getInstrument = normal;
+    }
+
+    // Create an owned order for Bob, then expire his strong session during amend.
+    const opened = await call('POST', '/v1/live/orders', bob, { idempotencyKey: 'idem-bob-amend', symbol: 'BTCUSDT', side: 'BUY', type: 'LIMIT', qty: '0.001', price: '50000' });
+    assert.equal(opened.status, 201, JSON.stringify(opened.body));
+    const id = opened.body.data.order.orderId as string;
+    const old = stack.app.live.store.order(bob.userId, id)!;
+    const amendments = mock.requests.filter(r => r.path === '/v5/order/amend').length;
+    const second = pause();
+    try {
+      const pending = call('PATCH', '/v1/live/orders/' + id, bob, { qty: '0.0012' });
+      await second.started;
+      stack.app.db.run('UPDATE sessions SET expires_at = 0 WHERE user_id = ?', bob.userId);
+      second.release();
+      const refused = await pending;
+      assert.equal(refused.status, 403, JSON.stringify(refused.body));
+      assert.ok(refused.body.error.details.reasons.some((r: {code: string}) => r.code === 'STRONG_AUTH_REQUIRED'));
+      assert.equal(mock.requests.filter(r => r.path === '/v5/order/amend').length, amendments);
+      assert.equal(stack.app.live.store.order(bob.userId, id)?.notional_estimate, old.notional_estimate);
+    } finally {
+      second.release();
+      venue.getInstrument = normal;
+    }
+  });
+
+  it('derivatives amendments use derivatives compliance, not spot compliance', async () => {
+    const link = stack.app.live.store.activeLink(alice.userId)!;
+    const row = stack.app.live.store.insertOrder({ userId: alice.userId, linkId: link.id, idempotencyKey: 'idem-linear-only', requestHash: 'fixture', orderLinkId: 'vx-linear-fixture', category: 'linear', symbol: 'BTCUSDT', side: 'BUY', orderType: 'LIMIT', qty: '0.001', price: '50000', timeInForce: 'GTC', notional: '60' });
+    const sent = stack.app.live.store.transition(row, 'SENT', 'sending', 'api');
+    const acked = stack.app.live.store.transition(sent, 'ACKED', 'ack', 'venue_rest');
+    compliance.derivativesAllowed = false;
+    try {
+      const denied = await call('PATCH', '/v1/live/orders/' + row.id, alice, { price: '49000' });
+      assert.equal(denied.status, 403, JSON.stringify(denied.body));
+      assert.ok(denied.body.error.details.reasons.some((r: { code: string }) => r.code === 'COMPLIANCE_DENIED'));
+    } finally {
+      compliance.derivativesAllowed = true;
+      stack.app.live.store.transition(acked, 'CANCELLED', 'fixture_cleanup', 'api');
     }
   });
 
