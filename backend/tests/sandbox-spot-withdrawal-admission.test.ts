@@ -195,7 +195,19 @@ test('separate order and withdrawal reserves survive verified reopen and restore
   assert.equal(reconcile(backup.file).ok, true);
   const copy = join(dir, 'restored.sqlite');
   copyFileSync(backup.file, copy);
+  const oldLayout = openDatabase(copy);
+  try {
+    oldLayout.exec(`DROP INDEX exchange_spot_orders_open_account;
+      DELETE FROM schema_migrations WHERE version = 38;
+      UPDATE schema_migrations SET version = 38 WHERE version = 43;
+      PRAGMA journal_mode = DELETE`);
+  } finally { oldLayout.close(); }
+  assert.equal(verifyBackup(copy, { requireSpot: true }).integrity, 'ok');
   const restored = openDatabase(copy);
+  assert.deepEqual(restored.all('SELECT version, name FROM schema_migrations WHERE version IN (38, 43) ORDER BY version').map(row => ({ ...row })), [
+    { version: 38, name: 'independent sandbox spot open orders per account index' },
+    { version: 43, name: 'offline synthetic spot withdrawal reserves' },
+  ]);
   try {
     assert.equal(new SandboxSpotWithdrawals(restored, chain, () => 4000).admit(wallet, permit, rules)?.status, 'HELD');
     const ledger = new SpotLedger(restored);

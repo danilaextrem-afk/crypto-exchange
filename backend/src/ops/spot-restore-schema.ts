@@ -62,14 +62,14 @@ export function verifySpotBackupSchema(archive: DatabaseSync): void {
   const hasTimestamp = columns(archive, 'exchange_spot_commands').some(c => c.name === 'enqueued_at');
   const objects = schemaObjects(archive);
   const requiredMigrations = [...spotMigrations];
-  const oldWithdrawalMarker = applied.get(38)?.name === withdrawals.name && !applied.has(43);
-  const hasWithdrawals = oldWithdrawalMarker || applied.has(43) ||
+  const oldWithdrawalMarker = applied.get(38)?.name === withdrawals.name && !applied.get(43);
+  const hasWithdrawals = oldWithdrawalMarker || applied.get(43) ||
     objects.some(({ name }) => name.startsWith('exchange_spot_withdrawal'));
-  const hasOpenIndex = (!oldWithdrawalMarker && applied.has(38)) || applied.has(43) ||
+  const hasOpenIndex = (!oldWithdrawalMarker && applied.get(38)) || applied.get(43) ||
     objects.some(({ name }) => name === 'exchange_spot_orders_open_account');
-  const hasDeposits = hasOpenIndex || hasWithdrawals || applied.has(37) ||
+  const hasDeposits = hasOpenIndex || hasWithdrawals || applied.get(37) ||
     objects.some(({ name }) => name === 'exchange_spot_deposits' || name === 'exchange_spot_deposit_addresses');
-  if (applied.has(36) || hasTimestamp || hasDeposits) requiredMigrations.push(enqueueTime);
+  if (applied.get(36) || hasTimestamp || hasDeposits) requiredMigrations.push(enqueueTime);
   if (hasDeposits) requiredMigrations.push(deposits);
   if (hasOpenIndex) requiredMigrations.push(openAccountIndex);
   if (hasWithdrawals) requiredMigrations.push(oldWithdrawalMarker ? { ...withdrawals, version: 38 } : withdrawals);

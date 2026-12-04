@@ -228,9 +228,12 @@ describe('Guard 3: no deposit, withdrawal, transfer or custody endpoint', () => 
       'exchange/spot-integrity.ts', 'ops/spot-restore-schema.ts', 'live-trading/access.ts',
     ];
     // The public capability response names a closed flag. An expression or call is still forbidden.
-    const withoutClosedFlag = (s: (typeof sources)[number]) =>
-      s.path === 'api/http-api.ts' ? s.code.replace(/\bwithdrawals: closed(?=,)/g, '') : s.code;
-    assert.deepEqual(sources.filter((s) => /withdraw|transfer\s*\(/i.test(withoutClosedFlag(s)) && !allowed.includes(s.path)).map((s) => s.path), []);
+    const withoutMetadata = (s: (typeof sources)[number]) => {
+      if (s.path === 'api/http-api.ts') return s.code.replace(/\bwithdrawals: closed(?=,)/g, '');
+      if (s.path === 'db/database.ts') return s.code.replace("name: 'offline synthetic spot withdrawal reserves'", '');
+      return s.code;
+    };
+    assert.deepEqual(sources.filter((s) => /withdraw|transfer\s*\(/i.test(withoutMetadata(s)) && !allowed.includes(s.path)).map((s) => s.path), []);
     assert.deepEqual(sources.filter((s) => /wallet-balance/.test(s.code) && !s.path.startsWith('live-trading/bybit/')).map((s) => s.path), []);
     assert.deepEqual(sources.filter((s) => /['"][^'"]*\/sandbox-spot-withdrawals\.ts['"]/.test(s.code)).map((s) => s.path), []);
   });
