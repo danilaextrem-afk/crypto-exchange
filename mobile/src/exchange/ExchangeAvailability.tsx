@@ -24,6 +24,7 @@ export function TradingAvailability({ market, initialSymbol, onMarket, onDemo, o
   onOpenCoin: (id: string) => void;
 }) {
   const [accountVersion, setAccountVersion] = useState(0);
+  const [selectedSymbol, setSelectedSymbol] = useState(initialSymbol);
   const spot = market === 'spot';
   const { status, retry } = useExchangeAvailability();
   return (
@@ -39,7 +40,7 @@ export function TradingAvailability({ market, initialSymbol, onMarket, onDemo, o
       {status.state === 'unconfirmed' ? <StatusRetry onPress={retry} /> : null}
       {spot && status.state === 'ready' && status.availability.spot?.state === 'AVAILABLE' ? (
         <>
-          <IndependentSpotMarket initialSymbol={initialSymbol} onRefresh={retry} onCommitted={() => setAccountVersion((value) => value + 1)} />
+          <IndependentSpotMarket selectedSymbol={selectedSymbol} onSelectMarket={setSelectedSymbol} onRefresh={retry} onCommitted={() => setAccountVersion((value) => value + 1)} />
           <IndependentSpotAccount key={accountVersion} />
         </>
       ) : null}
