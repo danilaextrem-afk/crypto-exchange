@@ -43,6 +43,10 @@ test('restore preflight reports backlog, rejects schema and accounting faults, a
     const writer = new DatabaseSync(path);
     try { writer.exec(sql); } finally { writer.close(); }
   };
+  change('DELETE FROM schema_migrations WHERE version = 46');
+  assert.equal(run(1).stages.schema, 'fail', 'destination history without a marker is refused');
+  change('DROP TABLE exchange_spot_withdrawal_destinations');
+  assert.equal(run(0).stages.schema, 'pass', 'a pre-allowlist backup remains readable');
   change('DELETE FROM schema_migrations WHERE version = 43');
   assert.equal(run(1).stages.schema, 'fail', 'withdrawal tables without a marker are refused');
   change(`DROP INDEX exchange_spot_orders_open_account;
