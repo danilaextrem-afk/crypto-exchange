@@ -68,3 +68,37 @@ test('focused private account refresh follows a fill on another market without a
     } finally { refresh.stop(); }
   } finally { await stack.app.stop(); }
 });
+
+test('mobile chart intervals and exclusive trade cursor work against committed local markets', { skip: !existsSync(clientUrl) }, async () => {
+  const { VeltrixApi, createMemoryTokenStore } = await import(new URL('../../mobile/src/api/client.ts', import.meta.url).href) as typeof import('../../mobile/src/api/client.ts');
+  const { SPOT_CANDLE_INTERVALS } = await import(new URL('../../mobile/src/api/spotCandles.ts', import.meta.url).href) as typeof import('../../mobile/src/api/spotCandles.ts');
+  const stack = await startStack('ws://127.0.0.1:1', { MARKET_DATA_MODE: 'simulated' }, undefined, { sandboxSpot: [btc, eth] });
+  try {
+    const alice = await register(stack);
+    const bob = await register(stack);
+    const api = new VeltrixApi({ baseUrl: stack.base, tokens: createMemoryTokenStore(alice.token) });
+    for (let i = 0; i < 2; i++) {
+      for (const [side, user] of [['SELL', alice], ['BUY', bob]] as const) {
+        const response = await http(stack, '/v1/exchange/spot/orders', jsonPost({
+          clientRequestId: side + i, symbol: eth.symbol, type: 'LIMIT', side,
+          limitPrice: '2000', quantity: '0.1', timeInForce: 'GTC',
+        }, user.auth));
+        assert.equal(response.status, 202);
+        await waitFor(async () => (await http(stack, '/v1/exchange/spot/commands/' + response.body.data.sequence,
+          { headers: user.auth })).body.data.state === 'PROCESSED', 3000, 'settlement');
+      }
+    }
+    const latest = await api.independentSpotTrades(eth.symbol, 1, null);
+    assert.ok(latest.nextCursor);
+    const older = await api.independentSpotTrades(eth.symbol, 1, latest.nextCursor);
+    assert.equal(older.nextCursor, null);
+    assert.notEqual(latest.items[0]?.id, older.items[0]?.id);
+    assert.deepEqual(await api.independentSpotTrades(btc.symbol, 1, null), { items: [], nextCursor: null });
+    for (const interval of SPOT_CANDLE_INTERVALS) {
+      const window = await api.independentSpotCandles(eth.symbol, interval);
+      assert.ok(window.candles.length >= 1);
+      assert.ok(window.candles.every(c => c.open === '2000'));
+      assert.equal((await api.independentSpotCandles(btc.symbol, interval)).candles.length, 0);
+    }
+  } finally { await stack.app.stop(); }
+});

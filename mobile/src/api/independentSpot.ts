@@ -1,3 +1,5 @@
+import { independentSpotSequence } from './independentSpotAccount.ts';
+
 export interface IndependentSpotMarket {
   readonly symbol: string;
   readonly tickSize: string;
@@ -104,9 +106,9 @@ export interface SpotExecution {
   executedAt: number;
 }
 
-export function parseSpotExecutions(value: unknown, symbol: string): SpotExecution[] | null {
+export function parseSpotExecutions(value: unknown, symbol: string, limit = 5): SpotExecution[] | null {
   const rows = object(value)?.items;
-  if (!Array.isArray(rows) || rows.length > 5) return null;
+  if (!Array.isArray(rows) || rows.length > limit) return null;
   const result: SpotExecution[] = [];
   const ids = new Set<string>();
   for (const entry of rows) {
@@ -119,4 +121,27 @@ export function parseSpotExecutions(value: unknown, symbol: string): SpotExecuti
     result.push({ id: row.id, price: row.price, quantity: row.quantity, takerSide: row.takerSide, executedAt: row.executedAt });
   }
   return result;
+}
+
+export interface SpotTradePage {
+  items: SpotExecution[];
+  nextCursor: string | null;
+}
+
+/** The cursor is an outbox sequence, not the trade ID or a timestamp. */
+export function parseSpotTradePage(value: unknown, symbol: string, limit: number, before: string | null): SpotTradePage | null {
+  const body = object(value);
+  if (!body || !Array.isArray(body.items) || !Number.isInteger(limit) || limit < 1 || limit > 200 ||
+      (before !== null && !independentSpotSequence(before)) ||
+      (body.nextCursor !== null && !independentSpotSequence(body.nextCursor))) return null;
+  const items = parseSpotExecutions(value, symbol, limit);
+  if (!items) return null;
+  let previous = before;
+  for (const raw of body.items) {
+    const seq = object(raw)?.sequence;
+    if (!independentSpotSequence(seq) || (previous !== null && BigInt(seq) >= BigInt(previous))) return null;
+    previous = seq;
+  }
+  if (body.nextCursor !== null && (items.length !== limit || body.nextCursor !== previous)) return null;
+  return { items, nextCursor: body.nextCursor };
 }

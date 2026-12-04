@@ -5,7 +5,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { selectIndependentSpotMarket } from '../api/independentSpot';
-import type { SpotExecution, IndependentSpotBook, IndependentSpotLevel, IndependentSpotMarket as Market } from '../api/independentSpot';
+import type { SpotTradePage, IndependentSpotBook, IndependentSpotLevel, IndependentSpotMarket as Market } from '../api/independentSpot';
 import { api } from '../api/runtime';
 import { backend } from '../api/config';
 import { subscribeSpotMarket } from '../api/spotMarketStream';
@@ -76,11 +76,11 @@ export function IndependentSpotMarket({ selectedSymbol, onSelectMarket, onRefres
         </View>
       ) : null}
       {selected ? <OrderBook key={`book:${selected.symbol}:${dataVersion}`} market={selected} onHistoryChanged={refreshHistory} /> : null}
-      {selected ? <RecentTrades key={`trades:${selected.symbol}:${dataVersion}:${historyVersion}`} market={selected} /> : null}
+      {selected ? <RecentTrades key={`trades:${selected.symbol}`} market={selected} refreshVersion={dataVersion + historyVersion} /> : null}
       {selected && state.status === 'signedIn' && api.sandboxOrderEntryEnabled ? (
         <SpotLimitForm key={JSON.stringify([state.user.id, selected.symbol])} owner={state.user.id} market={selected} onCommitted={() => { setDataVersion((value) => value + 1); onCommitted(); }} />
       ) : null}
-      {selected ? <SpotCandleChart key={`candles:${selected.symbol}:${dataVersion}:${historyVersion}`} market={selected} /> : null}
+      {selected ? <SpotCandleChart key={`candles:${selected.symbol}`} market={selected} refreshVersion={dataVersion + historyVersion} /> : null}
       <Button label="Обновить рынок VeltriX" variant="secondary" onPress={onRefresh} />
     </Card>
   );
@@ -150,21 +150,35 @@ function OrderBook({ market, onHistoryChanged }: { market: Market; onHistoryChan
   );
 }
 
-function RecentTrades({ market }: { market: Market }) {
-  const [trades, setTrades] = useState<Load<SpotExecution[]>>({ kind: 'loading' });
+const TRADE_PAGE_SIZE = 10;
+
+function RecentTrades({ market, refreshVersion }: { market: Market; refreshVersion: number }) {
+  const [cursor, setCursor] = useState<string | null>(null);
+  return <View style={styles.side} testID="spot-recent-trades">
+    <Text accessibilityRole="header" style={styles.title}>{cursor ? 'История сделок' : 'Последние сделки'} · {pairName(market)}</Text>
+    {cursor !== null && <Button label="К последним сделкам" variant="secondary" onPress={() => setCursor(null)} />}
+    <TradePage key={cursor ?? 'latest'} market={market} cursor={cursor}
+      refreshVersion={cursor === null ? refreshVersion : 0} onOlder={setCursor} />
+  </View>;
+}
+
+function TradePage({ market, cursor, refreshVersion, onOlder }: {
+  market: Market; cursor: string | null; refreshVersion: number; onOlder: (cursor: string) => void;
+}) {
+  const [trades, setTrades] = useState<Load<SpotTradePage>>({ kind: 'loading' });
   const [attempt, setAttempt] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
-    void api.independentSpotTrades(market.symbol, controller.signal).then(
-      (value) => { if (!controller.signal.aborted) setTrades({ kind: 'ready', value }); },
-      () => { if (!controller.signal.aborted) setTrades({ kind: 'error' }); },
+    setRefreshing(true);
+    void api.independentSpotTrades(market.symbol, TRADE_PAGE_SIZE, cursor, controller.signal).then(
+      (value) => { if (!controller.signal.aborted) { setTrades({ kind: 'ready', value }); setRefreshing(false); } },
+      () => { if (!controller.signal.aborted) { setTrades({ kind: 'error' }); setRefreshing(false); } },
     );
     return () => controller.abort();
-  }, [market.symbol, attempt]);
+  }, [market.symbol, cursor, attempt, refreshVersion]);
 
-  return (
-    <View style={styles.side} testID="spot-recent-trades">
-      <Text accessibilityRole="header" style={styles.title}>Последние сделки · {pairName(market)}</Text>
+  return <>
       {trades.kind === 'loading' && <LoadingState message="Загружаем сделки…" />}
       {trades.kind === 'error' && <>
         <Text accessibilityRole="alert" style={styles.body}>Не удалось загрузить сделки.</Text>
@@ -173,15 +187,16 @@ function RecentTrades({ market }: { market: Market }) {
           setAttempt(n => n + 1);
         }} />
       </>}
-      {trades.kind === 'ready' && trades.value.length === 0 &&
-        <Text accessibilityLiveRegion="polite" style={styles.body}>По этой паре пока нет сделок.</Text>}
-      {trades.kind === 'ready' && trades.value.map(trade => {
+      {trades.kind === 'ready' && refreshing && <Text style={styles.body}>Обновляем сделки…</Text>}
+      {trades.kind === 'ready' && trades.value.items.length === 0 &&
+        <Text accessibilityLiveRegion="polite" style={styles.body}>{cursor ? 'Более ранних сделок нет.' : 'По этой паре пока нет сделок.'}</Text>}
+      {trades.kind === 'ready' && trades.value.items.map(trade => {
         const side = trade.takerSide === 'BUY' ? 'Покупка' : 'Продажа';
-        const time = formatTime(new Date(trade.executedAt));
+        const time = new Date(trade.executedAt).toISOString().slice(0, 19).replace('T', ' ') + ' UTC';
         return (
           <View key={trade.id} accessible accessibilityLabel={`${time}, ${side}, цена ${trade.price} ${market.quote}, объём ${trade.quantity} ${market.base}`} style={styles.head}>
             <View>
-              <Text style={styles.title}>{side}</Text>
+              <Text style={[styles.title, { color: trade.takerSide === 'BUY' ? colors.positive : colors.negative }]}>{side}</Text>
               <Text style={styles.body}>{time}</Text>
             </View>
             <View style={{ flexShrink: 1 }}>
@@ -191,8 +206,12 @@ function RecentTrades({ market }: { market: Market }) {
           </View>
         );
       })}
-    </View>
-  );
+      {trades.kind === 'ready' && trades.value.nextCursor !== null && (
+        <Button label="Более ранние сделки" variant="secondary" onPress={() => {
+          if (trades.value.nextCursor !== null) onOlder(trades.value.nextCursor);
+        }} />
+      )}
+  </>;
 }
 
 function Side({ label, asset, quote, levels }: {

@@ -130,7 +130,7 @@ try {
     clientRequestId: 'independent-web-trades-buy', symbol: 'BTCUSDT', type: 'LIMIT', side: 'BUY',
     limitPrice: '45000.01', quantity: '0.001', timeInForce: 'GTC',
   }, buyer.session.token), 202);
-  const tradesUrl = base + '/v1/exchange/markets/BTCUSDT/trades?limit=5';
+  const tradesUrl = base + '/v1/exchange/markets/BTCUSDT/trades?limit=10';
   let fill;
   for (let attempt = 0; attempt < 50 && !fill; attempt++) {
     [fill] = (await responseJson(await fetch(tradesUrl), 200)).items;
@@ -189,6 +189,13 @@ try {
   await chart.getByText(details, { exact: false }).waitFor();
   await chart.screenshot({ path: screenshot.replace(/\.png$/, '-candles.png') });
   console.log('Verified sandbox candles:', JSON.stringify(hours));
+  await chart.getByTestId('spot-candle-interval-5m').click();
+  await chart.getByText('Последние 2 часа · UTC').waitFor();
+  await chart.getByText('Открытие', { exact: false }).waitFor();
+  assert.equal(await chart.getByTestId('spot-candle-interval-5m').getAttribute('aria-selected'), 'true');
+  await chart.getByTestId('spot-candle-interval-1h').click();
+  await chart.getByText(details, { exact: false }).waitFor();
+
 
   // A real second independent market, not a fabricated catalog entry.
   const catalog = await responseJson(await fetch(base + '/v1/exchange/markets'), 200);

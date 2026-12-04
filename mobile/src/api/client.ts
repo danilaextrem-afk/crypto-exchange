@@ -1,4 +1,5 @@
-import { parseSpotHours } from './spotCandles.ts';
+import { parseSpotCandles, SPOT_CANDLE_INTERVALS, SPOT_CANDLE_LIMIT } from './spotCandles.ts';
+import type { SpotCandleInterval } from './spotCandles.ts';
 import type { SpotLimit } from './spotLimit.ts';
 /**
  * Typed client for the VeltriX 1.0 API. One implementation for the whole app; every screen goes
@@ -12,7 +13,7 @@ import type { SpotLimit } from './spotLimit.ts';
  */
 import { independentSpotSequence, parseIndependentSpotBalances, parseIndependentSpotOrders, parseIndependentSpotAccountView } from './independentSpotAccount.ts';
 import type { IndependentSpotBalance, IndependentSpotOrderPage, IndependentSpotAccountView } from './independentSpotAccount.ts';
-import { parseSpotExecutions, parseIndependentSpotBook, parseIndependentSpotMarkets } from './independentSpot.ts';
+import { parseSpotTradePage, parseIndependentSpotBook, parseIndependentSpotMarkets } from './independentSpot.ts';
 import type { IndependentSpotBook, IndependentSpotMarket } from './independentSpot.ts';
 import type {
   AdminMeView,
@@ -420,16 +421,20 @@ export class VeltrixApi {
     return markets;
   }
 
-  async independentSpotCandles(symbol: string, signal?: AbortSignal) {
-    const data = await this.call<unknown>('GET', `/v1/exchange/markets/${encodeURIComponent(symbol)}/candles?interval=1h&limit=24`, { auth: false, signal });
-    const hours = parseSpotHours(data, symbol);
-    if (!hours) throw new ApiError('BAD_RESPONSE', 'Неверный формат свечей VeltriX.', 200);
-    return hours;
+  async independentSpotCandles(symbol: string, interval: SpotCandleInterval, signal?: AbortSignal) {
+    if (!SPOT_CANDLE_INTERVALS.includes(interval)) throw new ApiError('BAD_RESPONSE', 'Неверный интервал свечей.', 0);
+    const data = await this.call<unknown>('GET', `/v1/exchange/markets/${encodeURIComponent(symbol)}/candles${query({ interval, limit: SPOT_CANDLE_LIMIT })}`, { auth: false, signal });
+    const candles = parseSpotCandles(data, symbol, interval);
+    if (!candles) throw new ApiError('BAD_RESPONSE', 'Неверный формат свечей VeltriX.', 200);
+    return candles;
   }
 
-  async independentSpotTrades(symbol: string, signal?: AbortSignal) {
-    const data = await this.call<unknown>('GET', `/v1/exchange/markets/${encodeURIComponent(symbol)}/trades?limit=5`, { auth: false, signal });
-    const rows = parseSpotExecutions(data, symbol);
+  async independentSpotTrades(symbol: string, limit: number, before: string | null, signal?: AbortSignal) {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 200 || (before !== null && !independentSpotSequence(before))) {
+      throw new ApiError('BAD_RESPONSE', 'Неверная страница сделок.', 0);
+    }
+    const data = await this.call<unknown>('GET', `/v1/exchange/markets/${encodeURIComponent(symbol)}/trades${query({ limit, before })}`, { auth: false, signal });
+    const rows = parseSpotTradePage(data, symbol, limit, before);
     if (!rows) throw new ApiError('BAD_RESPONSE', 'Неверный формат сделок VeltriX.', 200);
     return rows;
   }
