@@ -7,7 +7,11 @@ import type { SandboxWithdrawalApproval, WithdrawalRules } from './processing.ts
 
 type AddressRules = Pick<ChainAdapter, 'sandbox' | 'network' | 'isValidAddress'>;
 type Intent = Pick<SandboxWithdrawalApproval, 'operationId' | 'asset' | 'address' | 'gross'>;
-type Rules = Omit<WithdrawalRules, 'dailyRemaining'> & { dailyLimit: Decimal };
+type Rules = Omit<WithdrawalRules, 'dailyRemaining'> & {
+  dailyLimit: Decimal;
+  /** Shared UTC-day limit for this asset, across all wallets in the sandbox. */
+  globalDailyLimit: Decimal;
+};
 type Recorded = SandboxWithdrawalApproval & { admittedAt: number | null; fee: string | null };
 type Held = Intent & { wallet: string; fee: string; status: 'HELD' };
 const UTC_DAY_MS = 86_400_000;
@@ -71,15 +75,20 @@ export class SandboxSpotWithdrawals {
       });
       if (approval.fee !== null) return held(approval.fee);
       if (!rules.minAmount.isPositive() || rules.maxAmount.lt(rules.minAmount) ||
+          !(rules.globalDailyLimit instanceof Decimal) || rules.globalDailyLimit.isNegative() ||
           rules.dailyLimit.isNegative() || rules.fee.isNegative() || Decimal.tryParse(rules.fee.toString()) === null) return null;
       const dayStart = admittedAt - admittedAt % UTC_DAY_MS;
-      let dailyRemaining = rules.dailyLimit;
-      for (const { gross } of this.db.iterate<{ gross: string }>(
-        `SELECT a.gross FROM exchange_spot_withdrawals w JOIN exchange_spot_withdrawal_approvals a USING (operation_id)
-         WHERE a.wallet = ? AND a.asset = ? AND w.admitted_at >= ?`, wallet, intent.asset, dayStart,
+      let walletRemaining = rules.dailyLimit;
+      let globalRemaining = rules.globalDailyLimit;
+      for (const row of this.db.iterate<{ wallet: string; gross: string }>(
+        `SELECT a.wallet, a.gross FROM exchange_spot_withdrawals w JOIN exchange_spot_withdrawal_approvals a USING (operation_id)
+         WHERE a.asset = ? AND w.admitted_at >= ?`, intent.asset, dayStart,
       )) {
-        dailyRemaining = dailyRemaining.sub(Decimal.parse(gross));
+        const used = Decimal.parse(row.gross);
+        globalRemaining = globalRemaining.sub(used);
+        if (row.wallet === wallet) walletRemaining = walletRemaining.sub(used);
       }
+      const dailyRemaining = walletRemaining.lt(globalRemaining) ? walletRemaining : globalRemaining;
       const freeBalance = Decimal.parse(this.ledger.balance({ accountId: wallet, bucket: 'AVAILABLE' }, intent.asset));
       const { operation } = requestWithdrawal({ ...request, freeBalance }, { ...rules, dailyRemaining }, this.chain);
       if (operation.status !== 'HELD') return null;
