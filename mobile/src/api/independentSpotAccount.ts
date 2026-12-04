@@ -94,3 +94,16 @@ export function parseIndependentSpotOrders(value: unknown, before: string | null
   if (body.nextCursor !== null && (items.length !== limit || body.nextCursor !== items.at(-1)?.id)) return null;
   return { items, nextCursor: body.nextCursor };
 }
+
+export interface IndependentSpotAccountView {
+  readonly balances: IndependentSpotBalance[];
+  readonly orders: IndependentSpotOrderPage;
+}
+
+export function parseIndependentSpotAccountView(value: unknown, limit: number): IndependentSpotAccountView | null {
+  const body = record(value);
+  if (!body) return null;
+  const balances = parseIndependentSpotBalances(body);
+  const orders = parseIndependentSpotOrders(body.orders, null, limit);
+  return balances === null || orders === null ? null : { balances, orders };
+}

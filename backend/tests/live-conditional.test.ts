@@ -129,6 +129,27 @@ describe('LIVE conditional orders', () => {
     }
   });
 
+  it('a derivatives flag turned off during validation prevents amend but permits cancellation', async () => {
+    h.flags.live_derivatives = true;
+    const { order } = await h.live.orders.place(user, { ...base, category: 'linear', idempotencyKey: 'idem-lin-flag-race' });
+    const venue = h.live.venue;
+    const normal = venue.getInstrument.bind(venue);
+    venue.getInstrument = async (...args) => {
+      const rules = await normal(...args);
+      h.flags.live_derivatives = false;
+      return rules;
+    };
+    const before = h.mock.requests.filter(r => r.path === '/v5/order/amend').length;
+    try {
+      await assert.rejects(h.live.orders.amend(user, order.orderId, { qty: null, price: '60900' }), (e: Error & { details?: { limit?: string } }) => e.details?.limit === 'CATEGORY');
+      assert.equal(h.mock.requests.filter(r => r.path === '/v5/order/amend').length, before);
+      assert.equal((await h.live.orders.cancel(user, order.orderId)).state, 'CANCELLED');
+    } finally {
+      venue.getInstrument = normal;
+      h.flags.live_derivatives = false;
+    }
+  });
+
   it('restart: an UNTRIGGERED order is kept and resolved; an order SENT before the crash becomes UNTRIGGERED', async () => {
     const link = h.live.store.activeLink(user);
     assert.ok(link);

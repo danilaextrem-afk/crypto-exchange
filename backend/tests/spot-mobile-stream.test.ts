@@ -1,0 +1,104 @@
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { test } from 'node:test';
+import { startStack, waitFor, register, http, jsonPost } from './e2e-support.ts';
+import type { SpotStreamState } from '../../mobile/src/api/spotMarketStream.ts';
+
+const clientUrl = new URL('../../mobile/src/api/spotMarketStream.ts', import.meta.url);
+const btc = { symbol: 'BTCUSDT', base: 'BTC', quote: 'USDT', tickSize: '0.01', quantityStep: '0.001', minNotional: '1' };
+const eth = { ...btc, symbol: 'ETHUSDT', base: 'ETH' };
+
+test('mobile independent Spot stream receives real two-market books and reconnects with a new snapshot', { skip: !existsSync(clientUrl) }, async () => {
+  const { subscribeSpotMarket } = await import(clientUrl.href) as typeof import('../../mobile/src/api/spotMarketStream.ts');
+  const stack = await startStack('ws://127.0.0.1:1', { MARKET_DATA_MODE: 'simulated' }, undefined, { sandboxSpot: [btc, eth] });
+  const states: SpotStreamState[] = [];
+  let refreshes = 0;
+  let stop = subscribeSpotMarket({ url: stack.wsUrl, symbol: eth.symbol, reconnectBaseMs: 20,
+    onState: state => states.push(state), onHistoryChanged: () => { refreshes++; } });
+  try {
+    await waitFor(() => states.at(-1)?.book?.symbol === eth.symbol, 3000, 'ETH snapshot');
+    const seller = await register(stack);
+    const buyer = await register(stack);
+    const order = (symbol: string, side: string, price: string, key: string, auth: Record<string, string>) =>
+      http(stack, '/v1/exchange/spot/orders', jsonPost({ clientRequestId: key, symbol, type: 'LIMIT',
+        side, limitPrice: price, quantity: '0.1', timeInForce: 'GTC' }, auth));
+    assert.equal((await order(btc.symbol, 'SELL', '50000', 'btc', seller.auth)).status, 202);
+    assert.equal((await order(eth.symbol, 'SELL', '2000', 'eth', seller.auth)).status, 202);
+    await waitFor(() => states.at(-1)?.book?.asks[0]?.price === '2000', 3000, 'ETH depth');
+    assert.equal((await order(eth.symbol, 'BUY', '2000', 'eth-buy', buyer.auth)).status, 202);
+    await waitFor(() => refreshes >= 2 && states.at(-1)?.book?.asks.length === 0, 3000, 'ETH fill');
+    stack.app.wsApi.stop();
+    await waitFor(() => states.at(-1)?.status === 'reconnecting', 3000, 'disconnect');
+    assert.equal(states.at(-1)?.book, null);
+    stack.app.wsApi.start();
+    await waitFor(() => states.at(-1)?.status === 'live' && refreshes >= 3, 3000, 'new anchor');
+    assert.ok(states.every(s => !s.book || s.book.symbol === eth.symbol));
+    stop();
+    states.length = 0;
+    stop = subscribeSpotMarket({ url: stack.wsUrl, symbol: btc.symbol, onState: s => states.push(s), onHistoryChanged: () => {} });
+    await waitFor(() => states.at(-1)?.book?.asks[0]?.price === '50000', 3000, 'BTC snapshot');
+    assert.ok(states.every(s => !s.book || s.book.symbol === btc.symbol));
+  } finally { stop(); await stack.app.stop(); }
+});
+
+test('focused private account refresh follows a fill on another market without a public socket', { skip: !existsSync(clientUrl) }, async () => {
+  const { VeltrixApi, createMemoryTokenStore } = await import(new URL('../../mobile/src/api/client.ts', import.meta.url).href) as typeof import('../../mobile/src/api/client.ts');
+  const { startSpotAccountRefresh } = await import(new URL('../../mobile/src/api/spotAccountRefresh.ts', import.meta.url).href) as typeof import('../../mobile/src/api/spotAccountRefresh.ts');
+  const stack = await startStack('ws://127.0.0.1:1', { MARKET_DATA_MODE: 'simulated' }, undefined, { sandboxSpot: [btc, eth] });
+  try {
+    const alice = await register(stack);
+    const bob = await register(stack);
+    const api = new VeltrixApi({ baseUrl: stack.base, tokens: createMemoryTokenStore(alice.token) });
+    const result: { latest: Awaited<ReturnType<typeof api.independentSpotAccountView>> | null } = { latest: null };
+    const refresh = startSpotAccountRefresh({ intervalMs: 50, minIntervalMs: 20,
+      refresh: async signal => { const view = await api.independentSpotAccountView(5, signal); if (!signal.aborted) result.latest = view; },
+    });
+    try {
+      await waitFor(() => result.latest !== null, 3000, 'initial private snapshot');
+      const order = (side: string, key: string, auth: Record<string, string>) => http(stack, '/v1/exchange/spot/orders',
+        jsonPost({ clientRequestId: key, symbol: eth.symbol, type: 'LIMIT', side, limitPrice: '2000', quantity: '0.1', timeInForce: 'GTC' }, auth));
+      const buy = await order('BUY', 'alice-eth', alice.auth);
+      assert.equal(buy.status, 202);
+      await waitFor(() => result.latest?.orders.items[0]?.status === 'OPEN' && result.latest.balances.some(b => b.asset === 'USDT' && b.locked === '200'), 3000, 'reserved');
+      const sell = await order('SELL', 'bob-eth', bob.auth);
+      assert.equal(sell.status, 202);
+      await waitFor(() => result.latest?.orders.items[0]?.status === 'FILLED' && result.latest.balances.some(b => b.asset === 'ETH' && b.available === '1.0999'), 3000, 'filled and credited');
+      assert.deepEqual(result.latest!.orders.items.map(row => row.id), [buy.body.data.sequence]);
+      assert.equal(result.latest!.balances.find(row => row.asset === 'USDT')?.locked, '0');
+    } finally { refresh.stop(); }
+  } finally { await stack.app.stop(); }
+});
+
+test('mobile chart intervals and exclusive trade cursor work against committed local markets', { skip: !existsSync(clientUrl) }, async () => {
+  const { VeltrixApi, createMemoryTokenStore } = await import(new URL('../../mobile/src/api/client.ts', import.meta.url).href) as typeof import('../../mobile/src/api/client.ts');
+  const { SPOT_CANDLE_INTERVALS } = await import(new URL('../../mobile/src/api/spotCandles.ts', import.meta.url).href) as typeof import('../../mobile/src/api/spotCandles.ts');
+  const stack = await startStack('ws://127.0.0.1:1', { MARKET_DATA_MODE: 'simulated' }, undefined, { sandboxSpot: [btc, eth] });
+  try {
+    const alice = await register(stack);
+    const bob = await register(stack);
+    const api = new VeltrixApi({ baseUrl: stack.base, tokens: createMemoryTokenStore(alice.token) });
+    for (let i = 0; i < 2; i++) {
+      for (const [side, user] of [['SELL', alice], ['BUY', bob]] as const) {
+        const response = await http(stack, '/v1/exchange/spot/orders', jsonPost({
+          clientRequestId: side + i, symbol: eth.symbol, type: 'LIMIT', side,
+          limitPrice: '2000', quantity: '0.1', timeInForce: 'GTC',
+        }, user.auth));
+        assert.equal(response.status, 202);
+        await waitFor(async () => (await http(stack, '/v1/exchange/spot/commands/' + response.body.data.sequence,
+          { headers: user.auth })).body.data.state === 'PROCESSED', 3000, 'settlement');
+      }
+    }
+    const latest = await api.independentSpotTrades(eth.symbol, 1, null);
+    assert.ok(latest.nextCursor);
+    const older = await api.independentSpotTrades(eth.symbol, 1, latest.nextCursor);
+    assert.equal(older.nextCursor, null);
+    assert.notEqual(latest.items[0]?.id, older.items[0]?.id);
+    assert.deepEqual(await api.independentSpotTrades(btc.symbol, 1, null), { items: [], nextCursor: null });
+    for (const interval of SPOT_CANDLE_INTERVALS) {
+      const window = await api.independentSpotCandles(eth.symbol, interval);
+      assert.ok(window.candles.length >= 1);
+      assert.ok(window.candles.every(c => c.open === '2000'));
+      assert.equal((await api.independentSpotCandles(btc.symbol, interval)).candles.length, 0);
+    }
+  } finally { await stack.app.stop(); }
+});
