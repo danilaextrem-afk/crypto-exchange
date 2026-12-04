@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { reconcile } from '../scripts/spot-reconcile-report.ts';
 import { Decimal } from '../src/common/decimal.ts';
 import { openDatabase } from '../src/db/database.ts';
@@ -120,6 +123,40 @@ test('the per-wallet daily limit uses committed gross amounts and exact decimals
   now = 86_400_000;
   assert.equal(parallel.admit(wallet, secondPermit, limited)?.status, 'HELD');
   assert.equal(new SpotLedger(db).balance(reserve, 'BTC'), '0.400000000000000001');
+});
+
+test('concurrent processes contend for one approval and return the same single committed hold', { timeout: 20_000 }, async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'spot-withdrawal-contention-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'spot.sqlite');
+  const chain = new SandboxChain();
+  const permit = approval(chain);
+  const db = openDatabase(file);
+  try {
+    new SpotLedger(db).issueSandbox('seed', wallet, 'BTC', '1');
+    new SandboxSpotWithdrawals(db, chain, () => 1).recordApproval(permit);
+  } finally { db.close(); }
+  const child = fileURLToPath(new URL('./fixtures/spot-withdrawal-admission-child.ts', import.meta.url));
+  const run = promisify(execFile);
+  const runChild = (role: 'holder' | 'contender') =>
+    run(process.execPath, ['--experimental-strip-types', '--no-warnings', child, dir, role,
+      JSON.stringify(permit), wallet, JSON.stringify(rules)], { timeout: 15_000 });
+  const [holder, contender] = await Promise.allSettled([runChild('holder'), runChild('contender')]);
+  if (holder.status === 'rejected') throw holder.reason;
+  if (contender.status === 'rejected') throw contender.reason;
+  const reply = JSON.parse(holder.value.stdout);
+  assert.equal(reply.status, 'HELD');
+  assert.deepEqual(JSON.parse(contender.value.stdout), reply);
+  const reopened = openDatabase(file);
+  try {
+    const ledger = new SpotLedger(reopened);
+    assert.equal(ledger.balance(available, 'BTC'), '0.749999999999999999');
+    assert.equal(ledger.balance(reserve, 'BTC'), permit.gross);
+    assert.equal(reopened.get('SELECT COUNT(*) AS n FROM exchange_spot_withdrawals')?.n, 1);
+    assert.equal(reopened.get('SELECT COUNT(*) AS n FROM exchange_spot_journal WHERE reference = ?',
+      SPOT_WITHDRAWAL_HOLD_PREFIX + permit.operationId)?.n, 1);
+    assert.deepEqual(ledger.reconcile(), []);
+  } finally { reopened.close(); }
 });
 
 test('separate order and withdrawal reserves survive verified reopen and restore', async t => {
