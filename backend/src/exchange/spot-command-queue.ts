@@ -20,6 +20,21 @@ export function isSpotSequence(value: string): boolean {
   return /^[1-9][0-9]{0,18}$/.test(value) && BigInt(value) <= 9223372036854775807n;
 }
 
+// Sandbox client admission limits. Cancellation has reserved capacity but is
+// also bounded, because bogus cancellations can otherwise flood the same queue.
+export const SPOT_PENDING_LIMITS = Object.freeze({
+  account: 64, accountWithCancelReserve: 80, market: 1024, marketWithCancelReserve: 1152,
+});
+
+export class SpotQueueFull extends Error {
+  readonly scope: 'account' | 'market';
+  constructor(scope: 'account' | 'market') {
+    super('Spot command queue is busy; retry the same request later');
+    this.name = 'SpotQueueFull';
+    this.scope = scope;
+  }
+}
+
 export class SpotCommandConflict extends Error {
   constructor() {
     super('Idempotency key already used with a different spot command');
@@ -66,25 +81,46 @@ export class SpotCommandQueue {
     this.db = db;
   }
 
-  enqueue(accountId: string, key: string, command: SpotCommand): { sequence: string; state: 'PENDING' | 'PROCESSED'; result: Json; replayed: boolean } {
+  // Internal fixture/offline producers may use unbounded enqueue. Every HTTP
+  // submission must request bounded admission.
+  enqueue(accountId: string, key: string, command: SpotCommand, bounded = false): { sequence: string; state: 'PENDING' | 'PROCESSED'; result: Json; replayed: boolean } {
     validateIntake(accountId, key, command);
     // Project known fields in a fixed order so semantically identical requests replay.
     const payload = JSON.stringify(command.kind === 'place'
       ? { kind: command.kind, symbol: command.symbol, side: command.side, limitPrice: command.limitPrice, quantity: command.quantity, tif: command.tif }
       : { kind: command.kind, symbol: command.symbol, orderId: command.orderId });
     return this.db.transaction(() => {
-      const timestamp = this.now();
-      const enqueuedAt = Number.isSafeInteger(timestamp) && timestamp >= 0 ? timestamp : null;
-      const inserted = this.db.run(
-        'INSERT INTO exchange_spot_commands(account_id, idempotency_key, symbol, payload, enqueued_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(account_id, idempotency_key) DO NOTHING',
-        accountId, key, command.symbol, payload, enqueuedAt,
-      ).changes === 1;
-      const row = this.db.get<CommandRow>(
+      const find = () => this.db.get<CommandRow>(
         'SELECT CAST(seq AS TEXT) AS sequence, payload, result FROM exchange_spot_commands WHERE account_id = ? AND idempotency_key = ?',
         accountId, key,
-      )!;
-      if (row.payload !== payload) throw new SpotCommandConflict();
-      return { ...receipt(row), replayed: !inserted };
+      );
+      const prior = find();
+      if (prior !== undefined) {
+        if (prior.payload !== payload) throw new SpotCommandConflict();
+        return { ...receipt(prior), replayed: true };
+      }
+      if (bounded) {
+        const cancel = command.kind === 'cancel';
+        const marketLimit = cancel ? SPOT_PENDING_LIMITS.marketWithCancelReserve : SPOT_PENDING_LIMITS.market;
+        const accountLimit = cancel ? SPOT_PENDING_LIMITS.accountWithCancelReserve : SPOT_PENDING_LIMITS.account;
+        // The existing partial index contains pending rows only. First bound
+        // the market scan, including on databases with an old oversized backlog.
+        if (this.db.get(
+          'SELECT 1 FROM exchange_spot_commands INDEXED BY exchange_spot_commands_pending WHERE symbol = ? AND result IS NULL LIMIT 1 OFFSET ?',
+          command.symbol, marketLimit - 1,
+        ) !== undefined) throw new SpotQueueFull('market');
+        if (this.db.get(
+          'SELECT 1 FROM exchange_spot_commands INDEXED BY exchange_spot_commands_pending WHERE symbol = ? AND result IS NULL AND account_id = ? LIMIT 1 OFFSET ?',
+          command.symbol, accountId, accountLimit - 1,
+        ) !== undefined) throw new SpotQueueFull('account');
+      }
+      const timestamp = this.now();
+      const enqueuedAt = Number.isSafeInteger(timestamp) && timestamp >= 0 ? timestamp : null;
+      this.db.run(
+        'INSERT INTO exchange_spot_commands(account_id, idempotency_key, symbol, payload, enqueued_at) VALUES (?, ?, ?, ?, ?)',
+        accountId, key, command.symbol, payload, enqueuedAt,
+      );
+      return { ...receipt(find()!), replayed: false };
     });
   }
 
