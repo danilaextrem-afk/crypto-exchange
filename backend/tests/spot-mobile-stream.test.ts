@@ -120,6 +120,31 @@ test('mobile chart intervals and exclusive trade cursor work against committed l
       assert.equal(analytics?.points.at(-1)?.rsi14, null);
       assert.equal(spotMarketAnalytics(await api.independentSpotCandles(btc.symbol, interval)), null);
     }
+    // A newer fill on a different market, with the opposite side and role.
+    for (const [side, user] of [['SELL', bob], ['BUY', alice]] as const) {
+      const response = await http(stack, '/v1/exchange/spot/orders', jsonPost({
+        clientRequestId: 'btc-' + side, symbol: btc.symbol, type: 'LIMIT', side,
+        limitPrice: '50000', quantity: '0.001', timeInForce: 'GTC',
+      }, user.auth));
+      assert.equal(response.status, 202);
+      await waitFor(async () => (await http(stack, '/v1/exchange/spot/commands/' + response.body.data.sequence,
+        { headers: user.auth })).body.data.state === 'PROCESSED', 3000, 'BTC settlement');
+    }
+    assert.equal((await api.independentSpotExecutions(1)).items[0]?.symbol, btc.symbol);
+    const filter = { symbol: eth.symbol, side: 'SELL', role: 'maker' } as const;
+    const filtered = await api.independentSpotExecutions(1, null, undefined, filter);
+    assert.deepEqual(filtered, executions);
+    const filteredOlder = await api.independentSpotExecutions(1, filtered.nextCursor, undefined, filter);
+    assert.deepEqual(filteredOlder, earlier);
+    assert.equal((await api.independentSpotExecutions(1, null, undefined, { side: 'BUY', role: 'taker' })).items[0]?.symbol, btc.symbol);
+    assert.deepEqual(await api.independentSpotExecutions(10, null, undefined, { symbol: btc.symbol, role: 'maker' }), { items: [], nextCursor: null });
+    assert.deepEqual(await strangerApi.independentSpotExecutions(10, null, undefined, filter), { items: [], nextCursor: null });
+    assert.equal((await buyer.independentSpotExecutions(10, null, undefined, { symbol: btc.symbol, role: 'maker' })).items[0]?.side, 'SELL');
+    for (const query of ['symbol=btc', 'side=buy', 'role=both', 'symbol=']) {
+      assert.equal((await http(stack, '/v1/exchange/spot/executions?' + query, { headers: alice.auth })).status, 400);
+    }
+    assert.equal((await http(stack, '/v1/exchange/spot/executions?symbol=UNKNOWN', { headers: alice.auth })).status, 404);
+    assert.equal((await http(stack, '/v1/exchange/spot/executions?symbol=BTCUSDT')).status, 401);
   } finally { await stack.app.stop(); }
 });
 

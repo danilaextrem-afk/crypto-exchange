@@ -2,6 +2,7 @@ import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { spotAssetAllocation, spotExecutionFees, spotExecutionNotional } from '../spotPortfolio';
 import { parseIndependentSpotExecutions } from '../independentSpotAccount';
+import { spotExecutionsCsv } from '../spotExecutionReport';
 import { ApiError, VeltrixApi, createMemoryTokenStore, WEB_COOKIE_SESSION } from '../client';
 
 const row = { id: '9007199254740993', orderId: '9007199254740999', symbol: 'BTCUSDT',
@@ -61,4 +62,37 @@ test('late execution response cannot cross cookie sessions', async () => {
   await api.login('next@example.test', 'test-session');
   finish(success({ items: [row], nextCursor: null }));
   await assert.rejects(old, (e) => e instanceof ApiError && e.code === 'NETWORK');
+});
+
+test('client transmits filters and rejects a response outside any requested filter', async () => {
+  let calls = 0;
+  const api = new VeltrixApi({ baseUrl: 'https://veltrix.example', tokens: createMemoryTokenStore('private'),
+    fetchImpl: async input => {
+      calls++;
+      const params = new URL(String(input)).searchParams;
+      assert.equal(params.get('symbol'), 'BTCUSDT');
+      assert.equal(params.get('side'), 'BUY');
+      assert.equal(params.get('role'), 'taker');
+      return success({ items: [calls === 1 ? row : { ...row, role: 'maker' }], nextCursor: null });
+    } });
+  const filter = { symbol: 'BTCUSDT', side: 'BUY', role: 'taker' } as const;
+  assert.equal((await api.independentSpotExecutions(10, null, undefined, filter)).items[0]?.id, row.id);
+  await assert.rejects(api.independentSpotExecutions(10, null, undefined, filter), (e) => e instanceof ApiError && e.code === 'BAD_RESPONSE');
+  await assert.rejects(api.independentSpotExecutions(10, null, undefined, { symbol: '' }), (e) => e instanceof ApiError && e.code === 'BAD_RESPONSE');
+  assert.equal(calls, 2);
+  for (const mismatch of [{ side: 'SELL' }, { role: 'maker' }, { symbol: 'ETHUSDT' }] as const) {
+    assert.equal(parseIndependentSpotExecutions({ items: [row], nextCursor: null }, null, 10, mismatch), null);
+  }
+});
+
+test('execution CSV identifies sandbox, preserves exact strings, UTC and fee currency', () => {
+  const csv = spotExecutionsCsv([{ ...row, price: '9007199254740993.01', quantity: '0.00000001' }]);
+  const [header, line, end] = csv.split('\r\n');
+  assert.equal(header, '"environment","trade_id","order_id","symbol","side","role","price","quantity","gross_quote_notional","fee","fee_asset","executed_at_utc"');
+  assert.equal(line, '"sandbox","9007199254740993","9007199254740999","BTCUSDT","BUY","taker","9007199254740993.01","0.00000001","90071992.5474099301","0.0004","BTC","' + new Date(row.executedAt).toISOString() + '"');
+  assert.equal(end, '');
+  // Defensive escaping even if a future caller supplies a free-form symbol.
+  const escaped = spotExecutionsCsv([{ ...row, symbol: '=A1,"B"' }]);
+  assert.ok(escaped.includes(`"'=A1,""B"""`));
+  assert.equal(spotExecutionsCsv([]), header + '\r\n');
 });

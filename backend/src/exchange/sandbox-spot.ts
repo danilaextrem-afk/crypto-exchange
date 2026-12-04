@@ -14,6 +14,12 @@ export function isSpotOrderStatus(value: string): value is SpotOrderStatus {
   return value === 'OPEN' || value === 'PARTIALLY_FILLED' || value === 'FILLED' || value === 'CANCELLED';
 }
 
+export interface SpotExecutionFilter {
+  symbol?: string;
+  side?: SpotSide;
+  role?: 'maker' | 'taker';
+}
+
 interface SpotOrder {
   id: string;
   symbol: string;
@@ -219,7 +225,13 @@ export class SandboxSpot {
     return order;
   }
 
-  executions(userId: string, before: string | null, limit: number) {
+  executions(userId: string, before: string | null, limit: number, filter: SpotExecutionFilter = {}) {
+    const clauses: string[] = [];
+    const values: string[] = [];
+    if (filter.symbol !== undefined) { this.getSettlement(filter.symbol); clauses.push('t.symbol = ?'); values.push(filter.symbol); }
+    if (filter.side !== undefined) { clauses.push('o.side = ?'); values.push(filter.side); }
+    if (filter.role !== undefined) { clauses.push(filter.role === 'maker' ? 't.maker_seq = o.seq' : 't.taker_seq = o.seq'); }
+    const conditions = clauses.length ? ' AND ' + clauses.join(' AND ') : '';
     const newest = before === null ? 9223372036854775807n : BigInt(before) - 1n;
     const rows = this.db.all<{
       id: string; orderId: string; symbol: string; side: 'BUY' | 'SELL'; role: 'maker' | 'taker';
@@ -232,9 +244,9 @@ export class SandboxSpot {
        FROM exchange_spot_orders o
        JOIN exchange_spot_trades t ON t.maker_seq = o.seq OR t.taker_seq = o.seq
        JOIN exchange_spot_instruments i ON i.symbol = t.symbol
-       WHERE o.account_id = ? AND t.symbol IN (${this.slots}) AND t.id <= ?
+       WHERE o.account_id = ? AND t.symbol IN (${this.slots}) AND t.id <= ?${conditions}
        ORDER BY t.id DESC LIMIT ?`,
-      userId, ...this.symbols, newest, limit + 1,
+      userId, ...this.symbols, newest, ...values, limit + 1,
     );
     const items = rows.slice(0, limit);
     return { items, nextCursor: rows.length > limit ? items.at(-1)!.id : null };

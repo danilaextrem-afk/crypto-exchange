@@ -126,10 +126,22 @@ export interface IndependentSpotExecutionPage {
   readonly nextCursor: string | null;
 }
 
+export interface IndependentSpotExecutionFilter {
+  readonly symbol?: string;
+  readonly side?: IndependentSpotExecution['side'];
+  readonly role?: IndependentSpotExecution['role'];
+}
+
+export function validSpotExecutionFilter(filter: IndependentSpotExecutionFilter): boolean {
+  return (filter.symbol === undefined || (typeof filter.symbol === 'string' && asset.test(filter.symbol))) &&
+    (filter.side === undefined || filter.side === 'BUY' || filter.side === 'SELL') &&
+    (filter.role === undefined || filter.role === 'maker' || filter.role === 'taker');
+}
+
 /** Private executions carry trade IDs (not public outbox cursors). */
-export function parseIndependentSpotExecutions(value: unknown, before: string | null, limit: number): IndependentSpotExecutionPage | null {
+export function parseIndependentSpotExecutions(value: unknown, before: string | null, limit: number, filter: IndependentSpotExecutionFilter = {}): IndependentSpotExecutionPage | null {
   const body = record(value);
-  if (!body || !Number.isInteger(limit) || limit < 1 || limit > 200 ||
+  if (!body || !validSpotExecutionFilter(filter) || !Number.isInteger(limit) || limit < 1 || limit > 200 ||
       (before !== null && !independentSpotSequence(before)) || !Array.isArray(body.items) ||
       body.items.length > limit || (body.nextCursor !== null && !independentSpotSequence(body.nextCursor))) return null;
   let previous = before;
@@ -142,7 +154,10 @@ export function parseIndependentSpotExecutions(value: unknown, before: string | 
         !amount(row.price) || !/[1-9]/.test(row.price) || !amount(row.quantity) || !/[1-9]/.test(row.quantity) ||
         !amount(row.fee) || row.price.length > 100 || row.quantity.length > 100 || row.fee.length > 100 ||
         typeof row.feeAsset !== 'string' || !/^[A-Z0-9]{1,16}$/.test(row.feeAsset) ||
-        !timestamp(row.executedAt)) return null;
+        !timestamp(row.executedAt) ||
+        (filter.symbol !== undefined && row.symbol !== filter.symbol) ||
+        (filter.side !== undefined && row.side !== filter.side) ||
+        (filter.role !== undefined && row.role !== filter.role)) return null;
     previous = row.id;
     items.push({ id: row.id, orderId: row.orderId, symbol: row.symbol, side: row.side, role: row.role,
       price: row.price, quantity: row.quantity, fee: row.fee, feeAsset: row.feeAsset, executedAt: row.executedAt });

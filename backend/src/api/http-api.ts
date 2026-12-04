@@ -544,7 +544,15 @@ function symbolFilter(url: URL): string | null {
         handler: ({ auth, url }) => {
           const before = url.searchParams.get('before');
           if (before !== null && !isSpotSequence(before)) throw badRequest('before must be an execution cursor returned by the previous page');
-          return ok(requireSandboxSpot().executions(auth.userId, before, intParam(url, 'limit', 50, 1, 200)));
+          const symbol = url.searchParams.get('symbol');
+          const side = url.searchParams.get('side');
+          const role = url.searchParams.get('role');
+          if (symbol !== null && !/^[A-Z0-9]{2,24}$/.test(symbol)) throw badRequest('Invalid execution symbol');
+          if (side !== null && side !== 'BUY' && side !== 'SELL') throw badRequest('Invalid execution side');
+          if (role !== null && role !== 'maker' && role !== 'taker') throw badRequest('Invalid execution role');
+          return ok(requireSandboxSpot().executions(auth.userId, before, intParam(url, 'limit', 50, 1, 200), {
+            ...(symbol !== null ? { symbol } : {}), ...(side !== null ? { side } : {}), ...(role !== null ? { role } : {}),
+          }));
         },
       },
       {
