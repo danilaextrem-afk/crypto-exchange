@@ -26,9 +26,11 @@ The private key stays with the release owner, never on the server. **Today no ga
 File format:
 
 ```json
-{ "version": 1, "venue": "bybit", "venueEnv": "testnet",
+{ "version": 1, "sequence": 1, "venue": "bybit", "venueEnv": "testnet",
   "gates": { "technical": { "status": "PASSED", "evidence": ["link or document"], "signedBy": "Name, role", "signedAt": "2027-01-01T00:00:00Z", "expiresAt": "2027-07-01T00:00:00Z" }, "security": {…}, "financial": {…}, "integration": {…}, "legal": {…}, "operations": {…} } }
 ```
+
+Issue a strictly higher positive integer `sequence` for every changed policy, including withdrawals of approval. The service records the latest authenticated sequence and content digest per venue environment in SQLite. An exact document may be read repeatedly. Older sequences and different documents with the same sequence are rejected. The database and signed policy must be recovered together. Recovery to an older database still requires an independently maintained sequence floor.
 
 Each criterion below must be checkable: a document, a test run, a signed agreement, a dashboard.
 

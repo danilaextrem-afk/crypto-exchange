@@ -23,6 +23,7 @@ import type { VenueTransport } from './bybit/transport.ts';
 import { DenyAllGate } from './compliance.ts';
 import type { ComplianceGate } from './compliance.ts';
 import type { ExecutionVenue, PrivateStream } from './execution-venue.ts';
+import { acceptLiveReleaseSequence } from './release-sequence.ts';
 import { gatedVenue, LiveClosedError } from './gated-venue.ts';
 import { LiveGates } from './gates.ts';
 import { LiveOrderService } from './orders.ts';
@@ -115,6 +116,7 @@ export class LiveTradingModule {
       strongAuth: deps.strongAuth,
       compliance,
       now: () => deps.clock.now(),
+      acceptSequence: (environment, sequence, digest) => acceptLiveReleaseSequence(deps.db, environment, sequence, digest),
       ...(deps.readFile ? { readFile: deps.readFile } : {}),
     });
     const logger = deps.logger.child({ component: 'live-trading' });
