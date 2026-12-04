@@ -423,13 +423,27 @@ export class LiveOrderService {
       if (trigger === null || !trigger.isPositive() || !trigger.isMultipleOf(Decimal.parse(rules.tickSize))) throw new AppError(ErrorCodes.INVALID_PRICE, `triggerPrice must be a positive multiple of ${rules.tickSize}`, 400);
       if ((dir === 'RISE' && !trigger.gt(ref)) || (dir === 'FALL' && !trigger.lt(ref))) throw new AppError(ErrorCodes.INVALID_PRICE, `triggerPrice is on the wrong side of the market for direction ${dir ?? '?'}`, 400);
     }
-    const notional = this.notionalOf(row.symbol, row.order_type, qty, price, trigger);
+    // Both venue snapshots and individual trades may arrive first. Evaluate
+    // each independently so a partial fill at a higher price is never repriced
+    // as if it had executed at the proposed amendment price.
+    const tradeTotals = this.store.tradeTotals(row.id);
+    const reported = { qty: Decimal.parse(latest.cum_exec_qty), value: Decimal.parse(latest.cum_exec_value) };
+    const unit = this.notionalOf(row.symbol, row.order_type, Decimal.ONE, price, trigger);
+    let notional = qty.mul(unit);
+    for (const filled of [reported, tradeTotals]) {
+      if (qty.lt(filled.qty)) throw new AppError(ErrorCodes.INVALID_QUANTITY, 'Amended quantity cannot be below filled quantity', 400);
+      const exposure = filled.value.add(qty.sub(filled.qty).mul(unit));
+      if (exposure.gt(notional)) notional = exposure;
+    }
     if (notional.gt(this.o.risk.maxOrderNotional)) throw riskError('ORDER_NOTIONAL', 'Order value exceeds the LIVE limit per order');
     if (this.o.venue.sendWait(creds, 'amend') > 0) throw new AppError(ErrorCodes.RATE_LIMITED, 'Venue rate limit window for this account; not sent, retry later', 429, { retryAfterMs: Math.max(1_000, this.o.venue.sendWait(creds, 'amend')) });
     const before = Decimal.parse(row.notional_estimate);
-    // Check and reserve atomically: the LARGER notional stays reserved until the venue's answer is known.
+    const realized = reported.value.gt(tradeTotals.value) ? reported.value : tradeTotals.value;
+    const effectiveBefore = realized.gt(before) ? realized : before;
+    // Check and reserve atomically: keep the order's daily high-water notional.
+    // A smaller amendment cannot undo exposure that may already have traded.
     this.store.db.transaction(() => {
-      const increase = notional.gt(before) ? notional.sub(before) : Decimal.ZERO;
+      const increase = notional.gt(effectiveBefore) ? notional.sub(effectiveBefore) : Decimal.ZERO;
       if (increase.isPositive()) this.checkLimits(userId, increase);
       this.store.setNotional(row.id, (notional.gt(before) ? notional : before).toString());
       this.store.event(row.id, userId, row.state, row.state, 'amend_requested', 'api', { qty: change.qty, price: change.price, reserved: (notional.gt(before) ? notional : before).toString() });
@@ -448,7 +462,8 @@ export class LiveOrderService {
     }
     const current = this.store.order(userId, orderId) ?? row;
     this.store.event(row.id, userId, current.state, current.state, 'amend_acked', 'venue_rest');
-    this.store.setNotional(row.id, notional.toString());
+    // An amend ACK is not execution confirmation. Even a confirmed reduction does
+    // not undo previously submitted exposure, so keep the daily high-water mark.
     return this.view(await this.resolve(this.store.order(userId, orderId) ?? current, creds, 'venue_rest'));
   }
 
@@ -500,7 +515,7 @@ export class LiveOrderService {
       return 'conflict';
     }
     if (local.venue_updated_at !== null && vo.updatedTime < local.venue_updated_at) return 'stale';
-    const changed = local.cum_exec_qty !== vo.cumExecQty || local.venue_status !== vo.venueStatus || local.qty !== vo.qty || (local.order_type === 'LIMIT' && local.price !== vo.price) || local.venue_order_id === null || (vo.triggerPrice !== null && local.trigger_price !== vo.triggerPrice);
+    const changed = local.cum_exec_qty !== vo.cumExecQty || local.cum_exec_value !== vo.cumExecValue || local.venue_status !== vo.venueStatus || local.qty !== vo.qty || (local.order_type === 'LIMIT' && local.price !== vo.price) || local.venue_order_id === null || (vo.triggerPrice !== null && local.trigger_price !== vo.triggerPrice);
     if (vo.state === local.state && !changed) return 'unchanged';
     if (TERMINAL_STATES.has(local.state)) {
       if (vo.state === local.state && local.cum_exec_qty === vo.cumExecQty) return 'unchanged';

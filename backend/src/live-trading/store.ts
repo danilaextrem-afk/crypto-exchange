@@ -166,7 +166,7 @@ export class LiveStore {
       : this.db.all<OrderRow>("SELECT * FROM live_orders WHERE link_id = ? AND state IN ('CREATED', 'SENT', 'UNKNOWN', 'ACKED', 'UNTRIGGERED', 'PARTIALLY_FILLED') ORDER BY created_at LIMIT 5000", linkId);
   }
 
-  /** Reservation of an order (amend: the larger value while the outcome is unknown). */
+  /** Daily exposure high-water reservation (only a definitive amend refusal rolls it back). */
   setNotional(orderId: string, notional: string): void {
     this.db.run('UPDATE live_orders SET notional_estimate = ? WHERE id = ?', notional, orderId);
   }
@@ -189,10 +189,12 @@ export class LiveStore {
   dailyNotional(userId: string | null, dayStart: number): Decimal {
     const scope = userId === null ? '' : 'o.user_id = ? AND ';
     const args = userId === null ? [] : [userId];
-    const rows = this.db.all<{ notional_estimate: string }>(`
-      SELECT o.notional_estimate FROM live_orders o
+    const rows = this.db.all<{ id: string; notional_estimate: string; cum_exec_value: string; state: LiveOrderState; reject_code: string | null; exec_value: string | null }>(`
+      SELECT o.id, o.notional_estimate, o.cum_exec_value, o.state, o.reject_code, t.exec_value
+      FROM live_orders o
+      LEFT JOIN live_executions t ON t.order_id = o.id AND t.exec_type = 'Trade'
       WHERE ${scope}(
-        ((o.state <> 'REJECTED' OR o.reject_code = 'VENUE_NO_RECORD')
+        ((o.state <> 'REJECTED' OR o.reject_code = 'VENUE_NO_RECORD' OR o.cum_exec_value <> '0')
           AND (o.created_at >= ? OR o.updated_at >= ?
             OR o.state IN ('CREATED', 'SENT', 'UNKNOWN', 'ACKED', 'UNTRIGGERED', 'PARTIALLY_FILLED')))
         OR EXISTS (
@@ -200,7 +202,25 @@ export class LiveStore {
             AND (e.exec_time >= ? OR e.recorded_at >= ?)
         )
       )`, ...args, dayStart, dayStart, dayStart, dayStart);
-    return rows.reduce((sum, r) => sum.add(Decimal.parse(r.notional_estimate)), Decimal.ZERO);
+    // Order status is cumulative, while the execution ledger is deduplicated.
+    // Take the greater, never add two reports of the same trades. Keep exact
+    // decimal arithmetic rather than SQLite's floating-point SUM.
+    const totals = new Map<string, { reservation: Decimal; reported: Decimal; trades: Decimal; rejected: boolean }>();
+    for (const row of rows) {
+      let total = totals.get(row.id);
+      if (total === undefined) {
+        total = { reservation: Decimal.parse(row.notional_estimate), reported: Decimal.parse(row.cum_exec_value), trades: Decimal.ZERO, rejected: row.state === 'REJECTED' && row.reject_code !== 'VENUE_NO_RECORD' };
+        totals.set(row.id, total);
+      }
+      if (row.exec_value !== null) total.trades = total.trades.add(Decimal.parse(row.exec_value));
+    }
+    let sum = Decimal.ZERO;
+    for (const { reservation, reported, trades, rejected } of totals.values()) {
+      const realized = reported.gt(trades) ? reported : trades;
+      if (rejected && realized.isZero()) continue;
+      sum = sum.add(realized.gt(reservation) ? realized : reservation);
+    }
+    return sum;
   }
 
   /** Inserts the order in state CREATED with its first audit event. Throws on a duplicate idempotency key. */
@@ -266,8 +286,13 @@ export class LiveStore {
     return [...sums].map(([currency, amount]) => ({ currency, amount: amount.toString() }));
   }
 
+  tradeTotals(orderId: string): { qty: Decimal; value: Decimal } {
+    return this.db.all<{ exec_qty: string; exec_value: string }>("SELECT exec_qty, exec_value FROM live_executions WHERE order_id = ? AND exec_type = 'Trade'", orderId)
+      .reduce((s, r) => ({ qty: s.qty.add(Decimal.parse(r.exec_qty)), value: s.value.add(Decimal.parse(r.exec_value)) }), { qty: Decimal.ZERO, value: Decimal.ZERO });
+  }
+
   filledQty(orderId: string): Decimal {
-    return this.db.all<{ exec_qty: string }>("SELECT exec_qty FROM live_executions WHERE order_id = ? AND exec_type = 'Trade'", orderId).reduce((s, r) => s.add(Decimal.parse(r.exec_qty)), Decimal.ZERO);
+    return this.tradeTotals(orderId).qty;
   }
 
   // ---------------------------------------------------------------- venue-reported copies
