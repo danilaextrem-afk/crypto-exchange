@@ -66,13 +66,14 @@ describe('snapshot rollback', () => {
     }
   });
 
-  it('sealing with a name: a wrong name fails to open; without a name the legacy format still opens', () => {
+  it('sealing with a name: a wrong name fails to open; legacy opens only in explicit nameless recovery', () => {
     const plain = Buffer.from('payload '.repeat(40));
     const named = sealSnapshot(plain, KEY, 'veltrix-20261201-100000.vxs');
     assert.deepEqual(openSnapshot(named, KEY, 'veltrix-20261201-100000.vxs'), plain);
     assert.throws(() => openSnapshot(named, KEY, 'veltrix-20261201-230000.vxs'), /damaged|wrong/);
     assert.throws(() => openSnapshot(named, KEY), /damaged|wrong/, 'a named snapshot cannot be opened as a nameless one');
     const legacy = sealSnapshot(plain, KEY);
-    assert.deepEqual(openSnapshot(legacy, KEY, 'veltrix-20261201-100000.vxs'), plain, 'snapshots made before this change stay restorable');
+    assert.deepEqual(openSnapshot(legacy, KEY), plain, 'legacy remains readable offline');
+    assert.throws(() => openSnapshot(legacy, KEY, 'veltrix-20261201-100000.vxs'), /legacy VXS1/);
   });
 });

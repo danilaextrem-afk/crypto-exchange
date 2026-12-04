@@ -225,9 +225,12 @@
                   "qtyStep": { "$ref": "#/$defs/MarketRuleAmount" },
                   "minQty": { "$ref": "#/$defs/MarketRuleAmount" },
                   "minNotional": { "$ref": "#/$defs/MarketRuleAmount" },
+                  "makerFeePercent": { "$ref": "#/$defs/FeePercent" },
+                  "takerFeePercent": { "$ref": "#/$defs/FeePercent" },
                   "state": { "const": "AVAILABLE" }
                 },
                 "required": ["symbol", "base", "quote", "tickSize", "qtyStep", "minQty", "minNotional", "state"],
+                "dependentRequired": { "makerFeePercent": ["takerFeePercent"], "takerFeePercent": ["makerFeePercent"] },
                 "additionalProperties": false
               }
             }
@@ -238,6 +241,10 @@
       },
       "required": ["ok", "data"],
       "additionalProperties": false
+    },
+    "FeePercent": {
+      "type": "string",
+      "pattern": "^(100(\\.0{1,24})?|(0|[1-9][0-9]?)(\\.[0-9]{1,24})?)$"
     },
     "MarketRuleAmount": {
       "type": "string",
@@ -648,6 +655,68 @@
           "required": [
             "items",
             "nextCursor"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "ok",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    "AccountView": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "balances": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Balance"
+              }
+            },
+            "serverTime": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "orders": {
+              "type": "object",
+              "properties": {
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/Order"
+                  }
+                },
+                "nextCursor": {
+                  "oneOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "items",
+                "nextCursor"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "balances",
+            "serverTime",
+            "orders"
           ],
           "additionalProperties": false
         }

@@ -53,6 +53,24 @@ describe('independent spot matching', () => {
     assert.equal(r.reason, 'SELF_TRADE_PREVENTED');
     assert.deepEqual(planSpotMatch(taker({ tif: 'FOK' }), book).fills, []);
   });
+  it('keeps price-time priority across repeated, equivalent and distinct decimal spellings', () => {
+    // The cache stays bounded even with hundreds of distinct levels and late repeated values.
+    const book: RestingSpotOrder[] = Array.from({ length: 300 }, (_, i) =>
+      ask(`level-${i}`, BigInt(i + 1), String(1000 + i), '1'));
+    book.push(ask('later', 302n, '9.900', '1.0'), ask('first', 301n, '9.9', '1'),
+      ask('best', 303n, '9.899999999999999999999999', '1'));
+    assert.deepEqual(planSpotMatch(taker(), book).fills.map(f => [f.makerId, f.price]),
+      [['best', '9.899999999999999999999999'], ['first', '9.9'], ['later', '9.9']]);
+    assert.equal(book.at(-1)?.remaining, '1');
+  });
+  it('validates unmatched trailing rows and never reuses parsed values between calls', () => {
+    const book = [ask('first', 1n, '9', '3'), ask('late', 2n, '99', '0')];
+    assert.throws(() => planSpotMatch(taker(), book), RangeError);
+    const valid = [book[0]!, { ...book[1]!, remaining: '1' }];
+    assert.equal(planSpotMatch(taker(), valid).filled, '3');
+    assert.throws(() => planSpotMatch(taker(), [...valid, ask('late', 3n, '99', '1')]), RangeError);
+    assert.throws(() => planSpotMatch(taker(), [...valid, { ...ask('crossed', 3n, '9', '1'), side: 'BUY' }]), RangeError);
+  });
   it('rejects malformed or inconsistent orders before planning any fills', () => {
     for (const quantity of ['0', '-1', 'NaN', '1e3']) assert.throws(() => planSpotMatch(taker({ quantity }), []), RangeError);
     assert.throws(() => planSpotMatch(taker(), [ask('a', 1n, '10', '1'), ask('a', 2n, '10', '1')]), RangeError);

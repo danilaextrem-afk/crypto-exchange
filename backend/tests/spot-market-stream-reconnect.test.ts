@@ -86,10 +86,10 @@ function expectEvents(client: ReturnType<typeof connect>, fromExclusive: number,
   return books[0]?.data;
 }
 
-function setup(t: TestContext, maxBufferedBytes = 1 << 20, maxDepth = 10) {
+function setup(t: TestContext, maxBufferedBytes = 1 << 20, maxDepth = 10, multi = false) {
   const db = openDatabase(':memory:');
   const clock = new ManualClock();
-  const spot = new SandboxSpot(db, instrument, () => clock.now());
+  const spot = new SandboxSpot(db, multi ? [instrument, { ...instrument, symbol: "ETHUSDT", base: "ETH" }] : instrument, () => clock.now());
   const queue = new SpotCommandQueue(db);
   spot.fund('maker');
   const server = new WsApiServer({
@@ -103,7 +103,7 @@ function setup(t: TestContext, maxBufferedBytes = 1 << 20, maxDepth = 10) {
       onUpdate: new Signal<string>(), onStatus: new Signal<{ symbol: string; status: MarketStatus }>(),
       pairs: [], get: () => undefined,
     },
-    spotMarket: { settlement: spot.settlement, marketEvents: (after, limit) => spot.marketEvents(after, limit) },
+    spotMarket: spot,
   });
   t.after(() => { server.stop(); db.close(); });
   server.start();
@@ -118,7 +118,7 @@ function setup(t: TestContext, maxBufferedBytes = 1 << 20, maxDepth = 10) {
     assert.equal(spot.settlement.snapshot().sequence, String(placed));
   }
 
-  return { server, spot, clock, place };
+  return { server, spot, clock, place, queue };
 }
 
 test('independent Spot stream reanchors after reconnect and drains each new sequence once across batches', async (t) => {
@@ -204,4 +204,40 @@ test('a writable Spot peer may receive one depth-limited snapshot larger than it
   assert.equal(data.data.asks.length, 40);
   assert.ok(Buffer.byteLength(JSON.stringify(data)) > cap);
   assert.equal(server.clientCount, 1);
+});
+
+test('two markets with identical cursors never share events or snapshots; switching reanchors', (t) => {
+  const { server, spot, clock, queue } = setup(t, 1 << 20, 10, true);
+  const btc = connect(server);
+  const eth = connect(server);
+  const ethSub = { ...subscribe, symbol: 'ETHUSDT' };
+  expectSnapshot(btc, spot.settlement.snapshot());
+  eth.send(ethSub);
+  assert.equal(eth.messages[1]?.type, 'spot_market_snapshot');
+  eth.messages.length = 0;
+  for (const [symbol, price] of [['BTCUSDT', '1000'], ['ETHUSDT', '2000']] as const) {
+    queue.enqueue('maker', symbol, { kind: 'place', symbol, side: 'SELL', limitPrice: price, quantity: '0.001', tif: 'GTC' });
+  }
+  spot.processBatch();
+  clock.advance(25);
+  for (const [client, symbol, price] of [[btc, 'BTCUSDT', '1000'], [eth, 'ETHUSDT', '2000']] as const) {
+    const event = client.messages.find((m) => m.type === 'spot_market_event');
+    const book = client.messages.find((m) => m.type === 'spot_market_book');
+    assert.equal(event?.data.symbol, symbol);
+    assert.equal(event?.previousSequence, '0');
+    assert.equal(event?.data.sequence, '1');
+    assert.equal(book?.data.symbol, symbol);
+    assert.deepEqual(book?.data.asks, [{ price, quantity: '0.001' }]);
+    client.messages.length = 0;
+  }
+  btc.send(ethSub);
+  assert.deepEqual(btc.messages.at(-1), { type: 'spot_market_snapshot', data: spot.getSettlement('ETHUSDT').snapshot() });
+  btc.messages.length = 0;
+  btc.send({ ...subscribe, op: 'unsubscribe' });
+  btc.messages.length = 0;
+  queue.enqueue('maker', 'next-eth', { kind: 'place', symbol: 'ETHUSDT', side: 'SELL', limitPrice: '2000', quantity: '0.001', tif: 'GTC' });
+  spot.processBatch();
+  clock.advance(25);
+  assert.deepEqual(btc.messages, eth.messages);
+  assert.equal(btc.messages.find((m) => m.type === 'spot_market_event')?.previousSequence, '1');
 });
