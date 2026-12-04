@@ -1,3 +1,4 @@
+import { SpotCandleChart } from './SpotCandleChart';
 import { useAuth } from '../auth/AuthProvider';
 import { SpotLimitForm } from './SpotLimitForm';
 import { useEffect, useState } from 'react';
@@ -49,6 +50,7 @@ export function IndependentSpotMarket({ initialSymbol, onRefresh, onCommitted }:
         <ListRow key={row.symbol} title={pairName(row)} subtitle={selected?.symbol === row.symbol ? 'Выбрана' : undefined}
           onPress={() => setSelectedSymbol(row.symbol)} />
       )) : null}
+      {selected ? <SpotCandleChart key={selected.symbol} market={selected} /> : null}
       {selected ? <OrderBook key={selected.symbol} market={selected} /> : null}
       {selected ? <RecentTrades key={selected.symbol} market={selected} /> : null}
       {selected && state.status === 'signedIn' && api.sandboxOrderEntryEnabled ? (
