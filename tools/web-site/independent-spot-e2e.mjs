@@ -208,7 +208,25 @@ try {
   assert.equal(await chart.getByText(details, { exact: false }).count(), 0);
   await page.unroute(candleCatalogUrl);
 
-  await page.route(base + '/v1/exchange/availability', (route) => route.fulfill({ status: 200,
+
+  // Override only the public status. Catalog, book and authenticated account reads still use the sandbox.
+  const availabilityUrl = base + '/v1/exchange/availability';
+  await page.route(availabilityUrl, (route) => route.fulfill({ status: 200,
+    json: { ok: true, data: { version: 1, capabilities: { spot: { state: 'CLOSED', reason: 'MAINTENANCE' } } } } }));
+  await page.getByRole('button', { name: 'Обновить рынок VeltriX' }).click();
+  await page.getByText('Технические работы', { exact: true }).waitFor();
+  await book.waitFor();
+  await page.getByTestId('independent-spot-orders').waitFor();
+  assert.equal(await page.getByTestId('sandbox-limit-form').count(), 0, 'Maintenance exposed placement');
+
+  await page.getByRole('tab', { name: 'Активы' }).click();
+  await page.getByRole('button', { name: 'Открыть тестовый спотовый счёт' }).click();
+  await book.waitFor();
+  await page.getByTestId('independent-spot-balances').waitFor();
+  assert.equal(await page.getByTestId('sandbox-limit-form').count(), 0, 'Assets entry bypassed maintenance');
+  await page.unroute(availabilityUrl);
+
+  await page.route(availabilityUrl, (route) => route.fulfill({ status: 200,
     json: { ok: true, data: { version: 1, capabilities: { spot: { state: 'CLOSED', reason: 'ENGINE_NOT_ENABLED' } } } } }));
   requests.length = 0;
   await page.getByRole('button', { name: 'Обновить рынок VeltriX' }).click();
@@ -216,7 +234,7 @@ try {
   assert.equal(await book.count(), 0, 'Closed capability retained sandbox depth');
   assert.deepEqual(requests, [['GET', '/v1/exchange/availability']]);
   assert.deepEqual(errors, []);
-  console.log('PASS: independent Spot empty book, real committed depth, transport outage, recovery, CLOSED and no fallback.');
+  console.log('PASS: independent Spot empty book, real committed depth, transport outage, recovery, maintenance, closed engine and no fallback.');
 } finally {
   await browser?.close();
   if (runner && runner.exitCode === null && runner.signalCode === null) {

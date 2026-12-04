@@ -180,12 +180,14 @@ declare module '@expo/vector-icons/MaterialIcons' {
   export default Icon;
 }
 declare module 'expo-router' {
+  export type Href = string | { pathname: string; params?: Record<string, string> };
+  export function Link(props: { href: Href; asChild?: boolean; children?: unknown }): any;
   export const Tabs: ((props: any) => any) & { Screen: (props: any) => any };
   export const Stack: ((props: any) => any) & { Screen: (props: any) => any };
   export interface Router {
-    push(href: string | { pathname: string; params?: Record<string, string> }): void;
-    replace(href: string | { pathname: string; params?: Record<string, string> }): void;
-    navigate(href: string | { pathname: string; params?: Record<string, string> }): void;
+    push(href: Href): void;
+    replace(href: Href): void;
+    navigate(href: Href): void;
     back(): void;
     canGoBack(): boolean;
   }
