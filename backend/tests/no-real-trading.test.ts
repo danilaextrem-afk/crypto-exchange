@@ -221,13 +221,18 @@ describe('Guard 3: no deposit, withdrawal, transfer or custody endpoint', () => 
     assert.deepEqual(patterns.filter((p) => /withdraw|deposit|transfer|payout|custody/i.test(p)), []);
   });
 
-  it('"withdraw" / "transfer(" appear only in the DEMO sandbox funding rules and in the LIVE key-permission check', () => {
-    const allowed = ['funding/chain-adapter.ts', 'funding/processing.ts', 'funding/sandbox-chain.ts', 'live-trading/access.ts'];
+  it('"withdraw" / "transfer(" appear only in offline sandbox funding and in the LIVE key-permission check', () => {
+    const allowed = [
+      'funding/chain-adapter.ts', 'funding/processing.ts', 'funding/sandbox-chain.ts',
+      'funding/sandbox-spot-withdrawals.ts', 'db/migrations.ts', 'exchange/spot-ledger.ts',
+      'exchange/spot-integrity.ts', 'ops/spot-restore-schema.ts', 'live-trading/access.ts',
+    ];
     // The public capability response names a closed flag. An expression or call is still forbidden.
     const withoutClosedFlag = (s: (typeof sources)[number]) =>
       s.path === 'api/http-api.ts' ? s.code.replace(/\bwithdrawals: closed(?=,)/g, '') : s.code;
     assert.deepEqual(sources.filter((s) => /withdraw|transfer\s*\(/i.test(withoutClosedFlag(s)) && !allowed.includes(s.path)).map((s) => s.path), []);
     assert.deepEqual(sources.filter((s) => /wallet-balance/.test(s.code) && !s.path.startsWith('live-trading/bybit/')).map((s) => s.path), []);
+    assert.deepEqual(sources.filter((s) => /['"][^'"]*\/sandbox-spot-withdrawals\.ts['"]/.test(s.code)).map((s) => s.path), []);
   });
 
   it('every DEMO money object is still labelled DEMO by type; LIVE types are separate', () => {

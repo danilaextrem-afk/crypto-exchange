@@ -43,6 +43,10 @@ test('restore preflight reports backlog, rejects schema and accounting faults, a
     const writer = new DatabaseSync(path);
     try { writer.exec(sql); } finally { writer.close(); }
   };
+  change('DELETE FROM schema_migrations WHERE version = 38');
+  assert.equal(run(1).stages.schema, 'fail');
+  change('DROP TABLE exchange_spot_withdrawals; DROP TABLE exchange_spot_withdrawal_approvals');
+  assert.equal(run(0).stages.schema, 'pass');
   change('DELETE FROM schema_migrations WHERE version = 37');
   assert.equal(run(1).stages.schema, 'fail');
   change('DROP TABLE exchange_spot_deposits; DROP TABLE exchange_spot_deposit_addresses');

@@ -2,6 +2,9 @@ import { Decimal } from '../common/decimal.ts';
 import type { Database } from '../db/database.ts';
 import { SPOT_FEE_ACCOUNT } from './spot-fees.ts';
 
+export const SPOT_WITHDRAWAL_RESERVE = '@sandbox-withdrawal-reserve';
+export const SPOT_WITHDRAWAL_HOLD_PREFIX = 'sandbox-withdrawal-hold:';
+
 export type SpotBalance = {
   accountId: string;
   bucket: 'AVAILABLE' | 'LOCKED';
@@ -40,6 +43,9 @@ export class SpotLedger {
   /** Fixture funding used by tests and the local sandbox registration hook. */
   issueSandbox(reference: string, accountId: string, asset: string, amount: string): void {
     if (accountId === SPOT_FEE_ACCOUNT) throw new RangeError('Spot fees must come from settlement');
+    if (accountId === SPOT_WITHDRAWAL_RESERVE || reference.startsWith(SPOT_WITHDRAWAL_HOLD_PREFIX)) {
+      throw new RangeError('Spot withdrawal reserves require a held operation');
+    }
     this.post(reference, [{
       asset, amount,
       from: { accountId: '@sandbox', bucket: 'ISSUANCE' },
@@ -49,13 +55,36 @@ export class SpotLedger {
 
   /** Repeat the same reference and canonical postings to replay a committed batch. */
   postBatch(reference: string, transfers: readonly { asset: string; from: SpotBalance; to: SpotBalance; amount: string }[]): void {
+    if (reference.startsWith(SPOT_WITHDRAWAL_HOLD_PREFIX)) throw new RangeError('Spot withdrawal reserves require a held operation');
     for (const { from, to } of transfers) {
       if (!isUserBucket(from.bucket) || !isUserBucket(to.bucket)) {
         throw new RangeError('Issuance requires sandbox funding');
       }
       if (from.accountId === SPOT_FEE_ACCOUNT) throw new RangeError('Spot fee account cannot be debited');
+      if (from.accountId === SPOT_WITHDRAWAL_RESERVE || to.accountId === SPOT_WITHDRAWAL_RESERVE) {
+        throw new RangeError('Spot withdrawal reserves require a held operation');
+      }
     }
     this.post(reference, transfers);
+  }
+
+  /** Called with an admitted operation inside the same transaction that records the hold. */
+  reserveSandboxWithdrawal(operationId: string): void {
+    this.db.transaction(() => {
+      const approval = this.db.get<{ wallet: string; asset: string; gross: string }>(
+        `SELECT a.wallet, a.asset, a.gross
+         FROM exchange_spot_withdrawals w JOIN exchange_spot_withdrawal_approvals a USING (operation_id)
+         WHERE w.operation_id = ? AND a.decision = 'ALLOW' AND w.admitted_at < a.expires_at`, operationId,
+      );
+      if (approval === undefined || !isSpotUserAccountId(approval.wallet)) {
+        throw new RangeError('Spot withdrawal reserve requires an admitted wallet operation');
+      }
+      this.post(SPOT_WITHDRAWAL_HOLD_PREFIX + operationId, [{
+        asset: approval.asset, amount: approval.gross,
+        from: { accountId: approval.wallet, bucket: 'AVAILABLE' },
+        to: { accountId: SPOT_WITHDRAWAL_RESERVE, bucket: 'AVAILABLE' },
+      }]);
+    });
   }
 
   /** Replay the journal and report every discrepancy against the stored balances. */
@@ -146,10 +175,15 @@ export class SpotLedger {
 
 function validAccount(account: LedgerAccount): boolean {
   if (account.bucket === 'ISSUANCE') return account.accountId === '@sandbox';
-  if (account.accountId === SPOT_FEE_ACCOUNT) return account.bucket === 'AVAILABLE';
-  return isUserBucket(account.bucket) &&
-    typeof account.accountId === 'string' && account.accountId.length > 0 && account.accountId.length <= 128 &&
-    !account.accountId.startsWith('@') && account.accountId.trim() === account.accountId;
+  if (account.accountId === SPOT_FEE_ACCOUNT || account.accountId === SPOT_WITHDRAWAL_RESERVE) {
+    return account.bucket === 'AVAILABLE';
+  }
+  return isUserBucket(account.bucket) && isSpotUserAccountId(account.accountId);
+}
+
+export function isSpotUserAccountId(accountId: string): boolean {
+  return typeof accountId === 'string' && accountId.length > 0 && accountId.length <= 128 &&
+    !accountId.startsWith('@') && accountId.trim() === accountId;
 }
 
 function isUserBucket(bucket: string): bucket is SpotBalance['bucket'] {
