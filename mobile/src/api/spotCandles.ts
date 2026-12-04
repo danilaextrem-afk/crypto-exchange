@@ -1,4 +1,4 @@
-import { compare, parseDecimal } from '../features/converter/utils/decimal';
+import { compare, parseDecimal } from '../features/converter/utils/decimal.ts';
 
 export interface HourCandle {
   openTime: number;

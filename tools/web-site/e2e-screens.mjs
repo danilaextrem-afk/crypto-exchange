@@ -822,7 +822,7 @@ export async function runNewScreens(c) {
       await page.getByRole('button', { name: /Выйти/ }).first().click();
       const dialog = page.getByRole('alertdialog');
       if (await dialog.isVisible().catch(() => false)) await dialog.getByRole('button', { name: /Выйти/ }).last().click();
-      await text(page, 'Торгуйте как профи').waitFor({ timeout: 15_000 });
+      await text(page, 'Рынок и торговля.').waitFor({ timeout: 15_000 });
       await page.getByRole('button', { name: 'У меня есть аккаунт' }).click();
       await page.getByRole('button', { name: 'Войти с ключом доступа' }).click();
       await text(page, 'Демо-счёт').waitFor({ timeout: 20_000 });
@@ -840,13 +840,21 @@ export async function runNewScreens(c) {
       await page.goto(`${base}/profile`);
       await page.getByRole('button', { name: /Выйти/ }).first().click();
       if (await dialog.isVisible().catch(() => false)) await dialog.getByRole('button', { name: /Выйти/ }).last().click();
-      await text(page, 'Торгуйте как профи').waitFor({ timeout: 15_000 });
+      await text(page, 'Рынок и торговля.').waitFor({ timeout: 15_000 });
       await page.getByRole('button', { name: 'У меня есть аккаунт' }).click();
       page.__allow.push(/status of 4\d\d/);
+      const rejected = page.waitForResponse(response => new URL(response.url()).pathname === '/v1/auth/passkey' && response.request().method() === 'POST');
       await page.getByRole('button', { name: 'Войти с ключом доступа' }).click();
-      await page.getByText(/не удалось|не найден|не подош|отклон|Ключ|ключ/i).filter({ hasNotText: 'Войти с ключом доступа' }).first().waitFor({ timeout: 15_000 });
+      const denied = await rejected;
+      if (denied.status() !== 401 || (await denied.json()).error?.code !== 'INVALID_CREDENTIALS') throw new Error(`deleted credential denial: ${denied.status()}`);
+      await page.getByText('Не удалось войти с ключом доступа', { exact: true }).waitFor({ timeout: 15_000 });
+      if ((await ctx.cookies(base)).some(x => x.name === 'vx_session')) throw new Error('a deleted passkey issued a session cookie');
       if (await page.getByText('Демо-счёт (USDT)').count()) throw new Error('a deleted passkey still signed in');
       await shot(page, '44-passkey-deleted-signin-refused');
+    } catch (error) {
+      console.error(page.url(), (await page.locator('body').innerText()).slice(0, 1000));
+      await shot(page, 'passkey-test-failure');
+      throw error;
     } finally {
       await ctx.close();
     }
