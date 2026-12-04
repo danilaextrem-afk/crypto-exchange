@@ -1,14 +1,18 @@
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { prepareDatabase } from '../src/app.ts';
+import { loadConfig } from '../src/config/config.ts';
+import { sealSnapshot } from '../src/ops/remote-backup.ts';
+import type { SnapshotStore } from '../src/ops/remote-backup.ts';
 import { ManualClock } from '../src/common/clock.ts';
 import { SPOT_FEE_ACCOUNT } from '../src/exchange/spot-fees.ts';
 import { SpotLedger } from '../src/exchange/spot-ledger.ts';
-import { backupDatabase } from '../src/ops/backup.ts';
+import { backupDatabase, verifyBackup } from '../src/ops/backup.ts';
 import { checkIntegrity } from '../src/ops/integrity.ts';
-import { http, jsonPost, register, startStack } from './e2e-support.ts';
+import { TEST_ENV, http, jsonPost, register, startStack } from './e2e-support.ts';
 import type { TestUser } from './e2e-support.ts';
 
 const instrument = { symbol: 'BTCUSDT', base: 'BTC', quote: 'USDT', tickSize: '0.01', quantityStep: '0.001', minNotional: '1' };
@@ -18,7 +22,7 @@ const executions = '/v1/exchange/spot/executions';
 const command = (seq: string) => '/v1/exchange/spot/commands/' + seq;
 const balance = (asset: string, available: string, locked = '0') => ({ account: 'spot', asset, available, locked });
 
-test('online sandbox backup restores a partial fill, fees and a pending cancel without double settlement', async (t) => {
+for (const method of ['local', 'encrypted remote'] as const) test(`${method} sandbox backup restores a partial fill, fees and a pending cancel without double settlement`, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'veltrix-spot-restore-'));
   const original = join(dir, 'source.sqlite');
   const restored = join(dir, 'restored.sqlite');
@@ -67,7 +71,24 @@ test('online sandbox backup restores a partial fill, fees and a pending cancel w
   assert.equal(sourceFee.balance(feeAccount, 'USDT'), '0.002');
   const snapshot = await backupDatabase(original, join(dir, 'backups'));
   assert.equal(snapshot.integrity, 'ok');
-  copyFileSync(snapshot.file, restored);
+  if (method === 'local') {
+    copyFileSync(snapshot.file, restored);
+  } else {
+    const name = 'veltrix-20261204-100000.vxs';
+    const key = 'test-remote-backup-key-spot-0123456789abcdef';
+    const ciphertext = sealSnapshot(readFileSync(snapshot.file), key, name);
+    const store: SnapshotStore = {
+      list: async () => [{ id: 1, name, size: ciphertext.length }],
+      download: async () => ciphertext,
+      upload: async () => { throw new Error('unexpected upload during recovery'); },
+      remove: async () => { throw new Error('unexpected removal during recovery'); },
+    };
+    await prepareDatabase(loadConfig({ ...TEST_ENV, DATABASE_PATH: restored,
+      REMOTE_BACKUP: 'github', REMOTE_BACKUP_REPO: 'test/backup',
+      REMOTE_BACKUP_TOKEN: 'test-token-0123456789abcdef', REMOTE_BACKUP_KEY: key,
+      REMOTE_BACKUP_MIN_SNAPSHOT: name }), { snapshotStore: store });
+    assert.equal(verifyBackup(restored, { requireSpot: true }).schemaVersion, snapshot.schemaVersion);
+  }
   await primary.app.stop();
   stopPrimary = undefined;
 
