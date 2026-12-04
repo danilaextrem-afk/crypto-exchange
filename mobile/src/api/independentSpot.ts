@@ -4,6 +4,8 @@ export interface IndependentSpotMarket {
   readonly qtyStep: string;
   readonly minQty: string;
   readonly minNotional: string;
+  readonly makerFeePercent?: string;
+  readonly takerFeePercent?: string;
   readonly base: string;
   readonly quote: string;
 }
@@ -39,6 +41,11 @@ function asset(value: unknown): value is string {
   return typeof value === 'string' && assetCode.test(value);
 }
 
+function feePercent(value: unknown): value is string {
+  // Bounded non-negative decimal percentages, at most 100.
+  return typeof value === 'string' && /^(?:100(?:\.0{1,24})?|(?:0|[1-9][0-9]?)(?:\.[0-9]{1,24})?)$/.test(value);
+}
+
 function amount(value: unknown): value is string {
   return typeof value === 'string' && decimal.test(value) && /[1-9]/.test(value);
 }
@@ -55,9 +62,13 @@ export function parseIndependentSpotMarkets(value: unknown): IndependentSpotMark
         !amount(row.tickSize) || !amount(row.qtyStep) || !amount(row.minQty) ||
         typeof row.minNotional !== 'string' || !decimal.test(row.minNotional) ||
         seen.has(row.symbol)) return null;
+    const feesPresent = row.makerFeePercent !== undefined || row.takerFeePercent !== undefined;
+    if (feesPresent && (!feePercent(row.makerFeePercent) || !feePercent(row.takerFeePercent))) return null;
     seen.add(row.symbol);
     result.push({ symbol: row.symbol, base: row.base, quote: row.quote, tickSize: row.tickSize,
-      qtyStep: row.qtyStep, minQty: row.minQty, minNotional: row.minNotional });
+      qtyStep: row.qtyStep, minQty: row.minQty, minNotional: row.minNotional,
+      ...(feePercent(row.makerFeePercent) && feePercent(row.takerFeePercent)
+        ? { makerFeePercent: row.makerFeePercent, takerFeePercent: row.takerFeePercent } : {}) });
   }
   return result;
 }

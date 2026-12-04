@@ -461,7 +461,7 @@ export class VeltrixApi {
   }
 
   submitSandboxLimit(order: SpotLimit, signal: AbortSignal) {
-    return this.spotReceipt('/v1/exchange/spot/orders', signal, { ...order, type: 'LIMIT', timeInForce: 'GTC' });
+    return this.spotReceipt('/v1/exchange/spot/orders', signal, { ...order, type: 'LIMIT' });
   }
 
   async cancelSandboxOrder(orderId: string, clientRequestId: string, signal: AbortSignal) {

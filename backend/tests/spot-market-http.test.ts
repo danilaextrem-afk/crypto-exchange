@@ -31,7 +31,7 @@ test('sandbox registers, matches and cancels via HTTP, with persistent commands 
   const catalog = await http(stack, marketsPath);
   assert.equal(catalog.status, 200);
   assert.deepEqual(catalog.body, { ok: true, data: { items: [
-    { symbol: 'BTCUSDT', base: 'BTC', quote: 'USDT', tickSize: '0.01', qtyStep: '0.001', minQty: '0.001', minNotional: '1', state: 'AVAILABLE' },
+    { symbol: 'BTCUSDT', base: 'BTC', quote: 'USDT', tickSize: '0.01', qtyStep: '0.001', minQty: '0.001', minNotional: '1', makerFeePercent: '0.1', takerFeePercent: '0.2', state: 'AVAILABLE' },
   ] } });
   const empty = await http(stack, bookPath);
   assert.equal(empty.status, 200);

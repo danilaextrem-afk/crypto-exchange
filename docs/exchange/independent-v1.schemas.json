@@ -225,9 +225,12 @@
                   "qtyStep": { "$ref": "#/$defs/MarketRuleAmount" },
                   "minQty": { "$ref": "#/$defs/MarketRuleAmount" },
                   "minNotional": { "$ref": "#/$defs/MarketRuleAmount" },
+                  "makerFeePercent": { "$ref": "#/$defs/FeePercent" },
+                  "takerFeePercent": { "$ref": "#/$defs/FeePercent" },
                   "state": { "const": "AVAILABLE" }
                 },
                 "required": ["symbol", "base", "quote", "tickSize", "qtyStep", "minQty", "minNotional", "state"],
+                "dependentRequired": { "makerFeePercent": ["takerFeePercent"], "takerFeePercent": ["makerFeePercent"] },
                 "additionalProperties": false
               }
             }
@@ -238,6 +241,10 @@
       },
       "required": ["ok", "data"],
       "additionalProperties": false
+    },
+    "FeePercent": {
+      "type": "string",
+      "pattern": "^(100(\\.0{1,24})?|(0|[1-9][0-9]?)(\\.[0-9]{1,24})?)$"
     },
     "MarketRuleAmount": {
       "type": "string",

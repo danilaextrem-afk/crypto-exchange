@@ -119,3 +119,12 @@ test('parallel reads for BTC/ETH reject crossed responses and never hand another
   assert.equal(parseSpotHours({ symbol: 'BTCUSDT', interval: '1h', from: 0, until: 86400000, candles: [] }, 'ETHUSDT'), null);
   assert.deepEqual(calls, ['/v1/exchange/markets/BTCUSDT/book', '/v1/exchange/markets/ETHUSDT/book', '/v1/exchange/markets/ETHUSDT/book']);
 });
+
+test('market fee schedule is optional for older servers but validated as a complete pair', () => {
+  const fees = { makerFeePercent: '0.1', takerFeePercent: '0.2' };
+  assert.equal(parseIndependentSpotMarkets({ items: [{ ...market, ...fees }] })?.[0].makerFeePercent, '0.1');
+  for (const bad of [{ makerFeePercent: '0.1' }, { ...fees, makerFeePercent: '-1' },
+    { ...fees, takerFeePercent: '101' }, { ...fees, takerFeePercent: 0.2 }, { ...fees, takerFeePercent: null }]) {
+    assert.equal(parseIndependentSpotMarkets({ items: [{ ...market, ...bad }] }), null);
+  }
+});
