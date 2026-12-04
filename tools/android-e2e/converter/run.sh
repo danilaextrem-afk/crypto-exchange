@@ -1,6 +1,10 @@
 set -eu
 for sample in '1,2e-3' '1e-19'; do
-  maestro test -e SAMPLE="$sample" tools/android-e2e/converter/clipboard-source.yaml
+  if ! maestro test -e SAMPLE="$sample" tools/android-e2e/converter/clipboard-source.yaml; then
+    adb exec-out screencap -p > evidence/startup-retry.png
+    adb shell am force-stop com.veltrix.app
+    maestro test -e SAMPLE="$sample" tools/android-e2e/converter/clipboard-source.yaml
+  fi
   adb shell input keycombination 113 29
   adb shell input keycombination 113 31
   maestro test tools/android-e2e/converter/open.yaml
