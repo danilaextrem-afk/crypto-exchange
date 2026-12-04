@@ -95,17 +95,56 @@ export function parseIndependentSpotOrders(value: unknown, before: string | null
   return { items, nextCursor: body.nextCursor };
 }
 
+export interface IndependentSpotMark {
+  readonly symbol: string;
+  readonly base: string;
+  readonly price: string | null;
+  readonly executedAt: number | null;
+}
+
+export interface IndependentSpotValuation {
+  readonly quoteAsset: string;
+  readonly marks: readonly IndependentSpotMark[];
+}
+
+function parseIndependentSpotValuation(value: unknown, balances: readonly IndependentSpotBalance[]): IndependentSpotValuation | null {
+  const body = record(value);
+  if (!body || typeof body.quoteAsset !== 'string' || !asset.test(body.quoteAsset) ||
+      !Array.isArray(body.marks) || body.marks.length < 1 || body.marks.length > 8) return null;
+  const quoteAsset = body.quoteAsset;
+  const seen = new Set([quoteAsset]);
+  const marks: IndependentSpotMark[] = [];
+  for (const entry of body.marks) {
+    const mark = record(entry);
+    if (!mark || typeof mark.base !== 'string' || !asset.test(mark.base) || seen.has(mark.base) ||
+        mark.symbol !== mark.base + quoteAsset ||
+        !((mark.price === null && mark.executedAt === null) ||
+          (amount(mark.price) && mark.price.length <= 100 && /[1-9]/.test(mark.price) && timestamp(mark.executedAt)))) return null;
+    seen.add(mark.base);
+    marks.push({ symbol: mark.symbol, base: mark.base, price: mark.price as string | null, executedAt: mark.executedAt as number | null });
+  }
+  // The marks and balances are a single snapshot of exactly the configured sandbox assets.
+  if (balances.length !== seen.size || balances.some(balance => !seen.has(balance.asset))) return null;
+  return { quoteAsset, marks };
+}
+
 export interface IndependentSpotAccountView {
   readonly balances: IndependentSpotBalance[];
   readonly orders: IndependentSpotOrderPage;
+  readonly serverTime: number;
+  readonly valuation: IndependentSpotValuation | null;
 }
 
 export function parseIndependentSpotAccountView(value: unknown, limit: number): IndependentSpotAccountView | null {
   const body = record(value);
-  if (!body) return null;
+  if (!body || !timestamp(body.serverTime)) return null;
   const balances = parseIndependentSpotBalances(body);
   const orders = parseIndependentSpotOrders(body.orders, null, limit);
-  return balances === null || orders === null ? null : { balances, orders };
+  if (balances === null || orders === null) return null;
+  // Older RC3 servers may omit the additive field. Never synthesize a quote.
+  const valuation = body.valuation === undefined ? null : parseIndependentSpotValuation(body.valuation, balances);
+  if (body.valuation !== undefined && valuation === null) return null;
+  return { balances, orders, serverTime: body.serverTime, valuation };
 }
 
 export interface IndependentSpotExecution {

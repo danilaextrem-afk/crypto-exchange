@@ -129,6 +129,17 @@ export class SandboxSpot {
     return this.db.transaction(() => ({
       ...this.balances(userId),
       orders: this.orders(userId, null, limit, null),
+      valuation: {
+        quoteAsset: this.settlement.market().quote,
+        marks: this.markets().map(market => {
+          // Latest committed fill, using the (symbol, id) index. Resting orders are not prices.
+          const trade = this.db.get<{ price: string; executedAt: number }>(
+            'SELECT price, executed_at AS executedAt FROM exchange_spot_trades WHERE symbol = ? ORDER BY id DESC LIMIT 1',
+            market.symbol,
+          );
+          return { symbol: market.symbol, base: market.base, price: trade?.price ?? null, executedAt: trade?.executedAt ?? null };
+        }),
+      },
     }));
   }
 

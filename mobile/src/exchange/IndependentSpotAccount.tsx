@@ -3,11 +3,13 @@ import { useFocusEffect } from 'expo-router';
 import { useEffect, useCallback, useRef, useState } from 'react';
 import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 
-import type { IndependentSpotBalance, IndependentSpotOrder, IndependentSpotOrderPage } from '../api/independentSpotAccount';
+import type { IndependentSpotOrder, IndependentSpotOrderPage } from '../api/independentSpotAccount';
 import { newClientOrderId, ApiError } from '../api/client';
 import { api } from '../api/runtime';
 import { startSpotAccountRefresh } from '../api/spotAccountRefresh';
 import { spotAssetAllocation } from '../api/spotPortfolio';
+import type { SpotValuationSnapshot } from '../api/spotPortfolioValuation';
+import { IndependentSpotValuation } from './IndependentSpotValuation';
 import { IndependentSpotExecutions } from './IndependentSpotExecutions';
 import { useAuth } from '../auth/AuthProvider';
 import { Button, LoadingState } from '../components';
@@ -37,7 +39,7 @@ export function IndependentSpotAccount({ refreshVersion }: { refreshVersion: num
 
 function AccountContent({ hideBalances, owner, refreshVersion }: { hideBalances: boolean; owner: string; refreshVersion: number }) {
   const [notice, setNotice] = useState('');
-  const [balances, setBalances] = useState<Load<IndependentSpotBalance[]>>({ kind: 'loading' });
+  const [balances, setBalances] = useState<Load<SpotValuationSnapshot>>({ kind: 'loading' });
   const [expandedOrder, setExpandedOrder] = useState<string | null>(null);
   const [orders, setOrders] = useState<Orders>({ kind: 'loading' });
   const [refreshing, setRefreshing] = useState(false);
@@ -83,7 +85,7 @@ function AccountContent({ hideBalances, owner, refreshVersion }: { hideBalances:
     try {
       const view = await api.independentSpotAccountView(limit, signal);
       if (signal.aborted) return;
-      setBalances({ kind: 'ready', value: view.balances });
+      setBalances({ kind: 'ready', value: { balances: view.balances, serverTime: view.serverTime, valuation: view.valuation } });
       if (reset || loadedLimit.current <= 200) {
         if (reset) {
           loadedLimit.current = PAGE_SIZE;
@@ -147,9 +149,10 @@ function AccountContent({ hideBalances, owner, refreshVersion }: { hideBalances:
         {balances.kind === 'error' ? (
           <Text style={styles.muted} accessibilityLiveRegion="polite">Не удалось загрузить тестовые балансы.</Text>
         ) : null}
-        {balances.kind === 'ready' && balances.value.length === 0 ? <Text style={styles.muted}>Нет тестовых балансов.</Text> : null}
-        {balances.kind === 'ready' && balances.value.length > 0 ? (
-          <View style={styles.assetGrid}>{balances.value.map((row) => {
+        {balances.kind === 'ready' && !hideBalances && <IndependentSpotValuation snapshot={balances.value} />}
+        {balances.kind === 'ready' && balances.value.balances.length === 0 ? <Text style={styles.muted}>Нет тестовых балансов.</Text> : null}
+        {balances.kind === 'ready' && balances.value.balances.length > 0 ? (
+          <View style={styles.assetGrid}>{balances.value.balances.map((row) => {
             const allocation = spotAssetAllocation(row);
             return (
             <View style={styles.assetTile} key={row.asset}>

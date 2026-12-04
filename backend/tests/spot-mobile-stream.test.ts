@@ -165,6 +165,16 @@ test('mobile chart intervals and exclusive trade cursor work against committed l
     assert.equal(spotTurnoverChart(filteredActivity, btc.symbol, 7), null);
     assert.equal(spotTurnoverChart(filteredActivity, eth.symbol, 7)?.buy, '0');
     assert.equal(spotTurnoverChart(spotExecutionActivity(await strangerApi.independentSpotExecutions(SPOT_ANALYTICS_LIMIT)), eth.symbol, 7), null);
+    const { spotPortfolioValuation } = await import(new URL('../../mobile/src/api/spotPortfolioValuation.ts', import.meta.url).href) as typeof import('../../mobile/src/api/spotPortfolioValuation.ts');
+    const valuation = spotPortfolioValuation(await api.independentSpotAccountView(5));
+    assert.equal(valuation?.complete, true);
+    assert.equal(valuation?.rows.find(row => row.asset === 'ETH')?.value, '1600');
+    assert.equal(valuation?.rows.find(row => row.asset === 'BTC')?.value, '50049.9');
+    assert.equal(valuation?.rows.find(row => row.asset === 'USDT')?.value, '10349.6');
+    assert.equal(valuation?.subtotal, '61999.5');
+    const strangerValuation = spotPortfolioValuation(await strangerApi.independentSpotAccountView(5));
+    assert.equal(strangerValuation?.subtotal, '62000');
+
 
 
     for (const query of ['symbol=btc', 'side=buy', 'role=both', 'symbol=']) {
