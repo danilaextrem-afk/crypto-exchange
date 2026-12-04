@@ -1211,4 +1211,11 @@ CREATE TABLE exchange_spot_deposits (
 ) STRICT;
 `,
   },
+  {
+    version: 38,
+    name: 'independent sandbox spot open orders per account index',
+    sql: `
+CREATE INDEX exchange_spot_orders_open_account ON exchange_spot_orders(account_id) WHERE resting <> '0';
+`,
+  },
 ];

@@ -8,6 +8,9 @@ import { planSpotMatch } from './spot-match.ts';
 import type { SpotSide } from './spot-match.ts';
 import { spotFee, SPOT_FEE_ACCOUNT } from './spot-fees.ts';
 
+/** Sandbox abuse guard, account-wide across instruments. Existing orders are never cancelled by this rule. */
+export const SPOT_MAX_OPEN_ORDERS_PER_ACCOUNT = 200;
+
 export interface SpotInstrument {
   symbol: string;
   base: string;
@@ -140,6 +143,16 @@ export class SpotSettlement {
     }
     const notional = price.mul(quantity);
     if (notional.lt(this.minNotional) || Decimal.tryParse(notional.toString()) === null) return rejected('INVALID_ORDER');
+
+    // Admission and the eventual order write run inside the SAME settlement transaction.
+    // Check before loading/planning the book to bound work from accounts already at the cap.
+    // GTC/POST_ONLY can add a resting row; IOC/FOK never do, so they remain available.
+    if ((tif === 'GTC' || tif === 'POST_ONLY') && this.db.get(
+      "SELECT 1 FROM exchange_spot_orders WHERE account_id = ? AND resting <> '0' LIMIT 1 OFFSET ?",
+      accountId, SPOT_MAX_OPEN_ORDERS_PER_ACCOUNT - 1,
+    ) !== undefined) {
+      return rejected('OPEN_ORDER_LIMIT_REACHED');
+    }
 
     const book = this.matchingOrders(side, quantity, id);
     const byId = new Map(book.map((order) => [order.id, order]));
