@@ -255,7 +255,8 @@ export class LiveOrderService {
   private checkLimits(userId: string, notional: Decimal): void {
     const risk = this.o.risk;
     if (notional.gt(risk.maxOrderNotional)) throw riskError('ORDER_NOTIONAL', `Order value exceeds the LIVE limit per order (${risk.maxOrderNotional.toString()})`);
-    const dayStart = this.o.clock.now() - (this.o.clock.now() % DAY);
+    const now = this.o.clock.now();
+    const dayStart = now - (now % DAY);
     if (this.store.dailyNotional(userId, dayStart).add(notional).gt(risk.maxDailyNotionalPerUser)) throw riskError('DAILY_USER_NOTIONAL', 'Daily LIVE limit of this account reached');
     if (this.store.dailyNotional(null, dayStart).add(notional).gt(risk.maxDailyNotionalGlobal)) throw riskError('DAILY_GLOBAL_NOTIONAL', 'Daily LIVE limit of the platform reached');
   }
