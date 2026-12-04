@@ -82,3 +82,28 @@ test('account admission at HTTP boundary refuses fresh commands, but preserves r
   assert.equal(accepted.status, 202);
   assert.equal(accepted.body.data.replayed, false);
 });
+
+test('multiple configured markets share account admission and cancellation reserve', async (t) => {
+  const clock = new ManualClock();
+  const eth = { ...market, symbol: 'ETHUSDT', base: 'ETH' };
+  const stack = await startStack('ws://127.0.0.1:1', { MARKET_DATA_MODE: 'simulated' }, undefined, { clock, sandboxSpot: [market, eth] });
+  t.after(() => stack.app.stop());
+  const user = await register(stack);
+  const queue = new SpotCommandQueue(stack.app.db, () => clock.now());
+  const orders = '/v1/exchange/spot/orders';
+  for (let i = 0; i < limits.account; i++) {
+    queue.enqueue(user.userId, 'multi-' + i, { ...order, symbol: i % 2 ? eth.symbol : market.symbol }, true);
+  }
+  const place = (key: string) => http(stack, orders, jsonPost({
+    clientRequestId: key, type: 'LIMIT', symbol: eth.symbol, side: order.side, quantity: order.quantity,
+    limitPrice: order.limitPrice, timeInForce: order.tif,
+  }, user.auth));
+  assert.equal((await place('fresh')).body.error.details.scope, 'account');
+  assert.equal((await place('multi-1')).body.data.replayed, true);
+  const cancelResult = await http(stack, orders + '/2/cancel', jsonPost({ clientRequestId: 'cancel-eth' }, user.auth));
+  assert.equal(cancelResult.status, 202);
+  for (let i = limits.account + 1; i < limits.accountWithCancelReserve; i++) {
+    queue.enqueue(user.userId, 'reserve-' + i, { ...cancel, symbol: i % 2 ? eth.symbol : market.symbol }, true);
+  }
+  assert.equal((await http(stack, orders + '/2/cancel', jsonPost({ clientRequestId: 'cancel-full' }, user.auth))).status, 429);
+});

@@ -90,7 +90,7 @@ export interface AppDeps {
    */
   readonly complianceProviders?: Partial<ComplianceProviders>;
   /** One local sandbox instrument, supplied only by the development runner or tests. */
-  readonly sandboxSpot?: SpotInstrument;
+  readonly sandboxSpot?: SpotInstrument | readonly SpotInstrument[];
 }
 
 export interface App {
