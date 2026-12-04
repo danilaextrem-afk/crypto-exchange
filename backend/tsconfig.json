@@ -31,6 +31,7 @@
     "mobile-types/**/*.ts"
   ],
   "exclude": [
-    "tests/mobile-client.test.ts"
+    "tests/mobile-client.test.ts",
+    "tests/spot-mobile-stream.test.ts"
   ]
 }

@@ -82,6 +82,7 @@ try {
   await chart.getByText('За 24 часа сделок не было.').waitFor();
   const book = page.getByTestId('independent-spot-book');
   await book.getByText('В стакане пока нет заявок.', { exact: true }).waitFor();
+  await book.getByText('Поток подключён', { exact: true }).waitFor();
   await page.getByText('Тестовая среда', { exact: true }).waitFor();
 
   // A real committed test order from a separate loopback-only account, seeded by the sandbox.
@@ -105,7 +106,7 @@ try {
     }
     await sleep(100);
   }
-  await page.getByRole('button', { name: 'Обновить рынок VeltriX' }).click();
+  // No refresh click: depth must arrive from the independent WebSocket stream.
   await book.getByText('45000.01', { exact: true }).waitFor();
   await book.getByText('0.123', { exact: true }).waitFor();
   const fits = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
