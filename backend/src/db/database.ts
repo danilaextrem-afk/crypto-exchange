@@ -119,7 +119,10 @@ export interface MigrationResult {
 }
 
 /** Migrations whose number changed after they were first published (see migrations.ts, version 11). */
-const RENUMBERED: ReadonlyArray<{ from: number; to: number; name: string }> = [{ from: 10, to: 11, name: 'Phase 11: trading journal; percent price alerts' }];
+const RENUMBERED: ReadonlyArray<{ from: number; to: number; name: string }> = [
+  { from: 10, to: 11, name: 'Phase 11: trading journal; percent price alerts' },
+  { from: 38, to: 43, name: 'offline synthetic spot withdrawal reserves' },
+];
 
 /** Applies every migration that has not run yet, each in its own transaction. */
 export function migrate(db: Database, now: () => number = Date.now): MigrationResult {
