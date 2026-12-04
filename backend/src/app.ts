@@ -168,7 +168,7 @@ export function createRemoteBackup(config: AppConfig, logger: Logger, http: Outb
   if (rb.provider === 'off' || rb.key === undefined) return null;
   const snapshots = store ?? (rb.repo !== undefined && rb.token !== undefined ? new GithubReleaseStore({ http, repo: rb.repo, token: rb.token, tag: rb.tag }) : null);
   if (snapshots === null) return null;
-  return new RemoteBackup({ store: snapshots, key: rb.key, databasePath: config.databasePath, keep: rb.keep, logger });
+  return new RemoteBackup({ store: snapshots, key: rb.key, databasePath: config.databasePath, keep: rb.keep, logger, minSnapshot: rb.minSnapshot });
 }
 
 /**
@@ -531,7 +531,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
     flags,
     // The SESSION must have been authenticated with a second factor (TOTP step or passkey), still enrolled.
     strongAuth: (userId, sessionId) => {
-      const factor = accounts.sessionSecondFactor(sessionId);
+      const factor = accounts.sessionSecondFactor(sessionId, userId);
       return factor === 'totp' ? (accounts.mfaService?.enabledFor(userId) ?? false) : factor === 'passkey' ? passkeys.hasUsable(userId) : false;
     },
     priceReference: (symbol) => {
