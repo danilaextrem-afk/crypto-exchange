@@ -31,7 +31,7 @@ test('sandbox registers, matches and cancels via HTTP, with persistent commands 
   const catalog = await http(stack, marketsPath);
   assert.equal(catalog.status, 200);
   assert.deepEqual(catalog.body, { ok: true, data: { items: [
-    { symbol: 'BTCUSDT', base: 'BTC', quote: 'USDT', tickSize: '0.01', qtyStep: '0.001', minQty: '0.001', minNotional: '1', state: 'AVAILABLE' },
+    { symbol: 'BTCUSDT', base: 'BTC', quote: 'USDT', tickSize: '0.01', qtyStep: '0.001', minQty: '0.001', minNotional: '1', makerFeePercent: '0.1', takerFeePercent: '0.2', state: 'AVAILABLE' },
   ] } });
   const empty = await http(stack, bookPath);
   assert.equal(empty.status, 200);
@@ -216,4 +216,100 @@ test('spot sandbox rejects a nonlocal server, live data mode, and LIVE trading',
     const config = loadConfig({ ...TEST_ENV, MARKET_DATA_MODE: 'simulated', ...env });
     assert.throws(() => createApp(config, { sandboxSpot: instrument }), /requires a local simulated backend with LIVE disabled/);
   }
+});
+
+test('two sandbox markets share quote funds and expose isolated books, trades and private histories', async (t) => {
+  const eth = { ...instrument, symbol: 'ETHUSDT', base: 'ETH' };
+  const clock = new ManualClock();
+  const stack = await startStack('ws://127.0.0.1:1', { MARKET_DATA_MODE: 'simulated' }, undefined,
+    { clock, sandboxSpot: [instrument, eth] });
+  t.after(() => stack.app.stop());
+  const seller = await register(stack);
+  const buyer = await register(stack);
+  const get = (path: string, user?: TestUser) => http(stack, path, user ? { headers: user.auth } : undefined);
+  const submit = async (user: TestUser, symbol: string, side: 'BUY' | 'SELL', key: string, price: string, quantity = '0.5') => {
+    const res = await http(stack, ordersPath, jsonPost({
+      type: 'LIMIT', symbol, side, limitPrice: price, quantity, timeInForce: 'GTC', clientRequestId: key,
+    }, user.auth));
+    assert.equal(res.status, 202);
+    return res.body.data.sequence as string;
+  };
+  const cancel = (user: TestUser, id: string, key: string) =>
+    http(stack, ordersPath + '/' + id + '/cancel', jsonPost({ clientRequestId: key }, user.auth));
+  const balance = async (user: TestUser) => (await get(accountsPath, user)).body.data.balances.map(
+    (b: { asset: string; available: string; locked: string }) => [b.asset, b.available, b.locked]);
+  assert.deepEqual((await get(marketsPath)).body.data.items.map((m: { symbol: string }) => m.symbol), ['BTCUSDT', 'ETHUSDT']);
+  assert.deepEqual(await balance(buyer), [['BTC', '1', '0'], ['ETH', '1', '0'], ['USDT', '10000', '0']]);
+  const btcSell = await submit(seller, 'BTCUSDT', 'SELL', 'btc-sell', '100');
+  const ethSell = await submit(seller, 'ETHUSDT', 'SELL', 'eth-sell', '20');
+  const pending = await submit(seller, 'ETHUSDT', 'SELL', 'eth-pending', '30', '0.1');
+  const cancellation = await cancel(seller, pending, 'eth-cancel');
+  assert.equal(cancellation.status, 202);
+  clock.advance(100);
+  assert.equal((await get(commandPath(cancellation.body.data.sequence), seller)).body.data.result.reason, 'CANCELLED');
+  assert.equal((await cancel(seller, pending, 'eth-cancel')).status, 200);
+  assert.equal((await get(ordersPath + '/' + ethSell, buyer)).status, 404);
+  assert.deepEqual((await get(bookPath)).body.data.asks, [{ price: '100', quantity: '0.5' }]);
+  assert.deepEqual((await get(marketsPath + '/ETHUSDT/book')).body.data.asks, [{ price: '20', quantity: '0.5' }]);
+  await submit(buyer, 'BTCUSDT', 'BUY', 'btc-buy', '100');
+  await submit(buyer, 'ETHUSDT', 'BUY', 'eth-buy', '20');
+  clock.advance(100);
+  assert.deepEqual(await balance(buyer), [['BTC', '1.499', '0'], ['ETH', '1.499', '0'], ['USDT', '9940', '0']]);
+  assert.deepEqual((await get(ordersPath, seller)).body.data.items.map((o: {id: string}) => o.id), [pending, ethSell, btcSell]);
+  const executions = (await get('/v1/exchange/spot/executions', buyer)).body.data.items;
+  assert.deepEqual(executions.map((e: {symbol:string; feeAsset:string}) => [e.symbol, e.feeAsset]).sort(),
+    [['BTCUSDT', 'BTC'], ['ETHUSDT', 'ETH']]);
+  for (const symbol of ['BTCUSDT', 'ETHUSDT']) {
+    const trades = (await get(marketsPath + '/' + symbol + '/trades')).body.data.items;
+    assert.equal(trades.length, 1);
+    assert.equal(trades[0].symbol, symbol);
+  }
+  await submit(buyer, 'BTCUSDT', 'BUY', 'reserve-btc', '9900', '1');
+  clock.advance(100);
+  const tooMuch = await submit(buyer, 'ETHUSDT', 'BUY', 'overspend-eth', '100', '1');
+  clock.advance(100);
+  assert.equal((await get(commandPath(tooMuch), buyer)).body.data.result.reason, 'INSUFFICIENT_FUNDS');
+  assert.deepEqual((await balance(buyer)).at(-1), ['USDT', '40', '9900']);
+  assert.deepEqual(new SpotLedger(stack.app.db).reconcile(), []);
+});
+
+test('private account view atomically reflects balances and recent orders across markets, never another owner', async (t) => {
+  const eth = { ...instrument, symbol: 'ETHUSDT', base: 'ETH' };
+  const clock = new ManualClock();
+  const stack = await startStack('ws://127.0.0.1:1', { MARKET_DATA_MODE: 'simulated' }, undefined,
+    { clock, sandboxSpot: [instrument, eth] });
+  t.after(() => stack.app.stop());
+  const alice = await register(stack);
+  const bob = await register(stack);
+  const viewPath = '/v1/exchange/spot/account-view';
+  assert.equal((await http(stack, viewPath)).status, 401);
+  const snapshot = async (user: TestUser, limit = 5) => {
+    const response = await http(stack, viewPath + '?limit=' + limit, { headers: user.auth });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    return response.body.data;
+  };
+  const place = async (user: TestUser, symbol: string, side: string, price: string, key: string) => {
+    const response = await http(stack, ordersPath, jsonPost({ type: 'LIMIT', symbol, side,
+      limitPrice: price, quantity: '0.5', timeInForce: 'GTC', clientRequestId: key }, user.auth));
+    assert.equal(response.status, 202);
+    return response.body.data.sequence as string;
+  };
+  const btcOrder = await place(alice, 'BTCUSDT', 'BUY', '100', 'btc');
+  const ethOrder = await place(alice, 'ETHUSDT', 'BUY', '20', 'eth');
+  clock.advance(100);
+  let view = await snapshot(alice, 1);
+  assert.deepEqual(view.orders.items.map((r: {id:string}) => r.id), [ethOrder]);
+  assert.equal(view.orders.nextCursor, ethOrder);
+  assert.deepEqual(view.balances.find((b: {asset:string}) => b.asset === 'USDT'),
+    { account: 'spot', asset: 'USDT', available: '9940', locked: '60' });
+  assert.deepEqual((await snapshot(bob)).orders.items, []);
+  const sell = await place(bob, 'ETHUSDT', 'SELL', '20', 'sell');
+  clock.advance(100);
+  view = await snapshot(alice);
+  assert.deepEqual(view.orders.items.map((r: {id:string;status:string}) => [r.id,r.status]), [[ethOrder,'FILLED'],[btcOrder,'OPEN']]);
+  assert.equal(view.balances.find((b: {asset:string}) => b.asset === 'ETH').available, '1.4995');
+  assert.equal(view.balances.find((b: {asset:string}) => b.asset === 'USDT').locked, '50');
+  assert.deepEqual((await snapshot(bob)).orders.items.map((r: {id:string}) => r.id), [sell]);
+  assert.equal((await http(stack, viewPath + '?limit=201', { headers: alice.auth })).status, 400);
 });

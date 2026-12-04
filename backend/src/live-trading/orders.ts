@@ -176,7 +176,7 @@ export class LiveOrderService {
   }
 
   // ------------------------------------------------------------------ validation and risk
-  private checkStatic(input: PlaceInput): void {
+  private checkStatic(input: Pick<PlaceInput, 'category' | 'symbol'>): void {
     if (input.category !== 'spot' && !this.o.risk.derivativesAllowed()) throw riskError('CATEGORY', 'Only spot is enabled for LIVE trading', { category: input.category });
     if (!this.o.risk.allowedSymbols.includes(input.symbol)) throw riskError('SYMBOL', 'This symbol is not enabled for LIVE trading', { symbol: input.symbol });
   }
@@ -255,13 +255,14 @@ export class LiveOrderService {
   private checkLimits(userId: string, notional: Decimal): void {
     const risk = this.o.risk;
     if (notional.gt(risk.maxOrderNotional)) throw riskError('ORDER_NOTIONAL', `Order value exceeds the LIVE limit per order (${risk.maxOrderNotional.toString()})`);
-    const dayStart = this.o.clock.now() - (this.o.clock.now() % DAY);
+    const now = this.o.clock.now();
+    const dayStart = now - (now % DAY);
     if (this.store.dailyNotional(userId, dayStart).add(notional).gt(risk.maxDailyNotionalPerUser)) throw riskError('DAILY_USER_NOTIONAL', 'Daily LIVE limit of this account reached');
     if (this.store.dailyNotional(null, dayStart).add(notional).gt(risk.maxDailyNotionalGlobal)) throw riskError('DAILY_GLOBAL_NOTIONAL', 'Daily LIVE limit of the platform reached');
   }
 
   // ------------------------------------------------------------------ commands
-  async place(userId: string, input: PlaceInput): Promise<{ order: LiveOrderView; replayed: boolean }> {
+  async place(userId: string, input: PlaceInput, authorize?: (category: LiveCategory) => void): Promise<{ order: LiveOrderView; replayed: boolean }> {
     const { link, creds } = this.creds(userId);
     if (link.can_trade !== 1) throw new AppError(ErrorCodes.FORBIDDEN, 'The linked key is read-only (no SpotTrade permission)', 403);
     const hash = requestHash({ c: input.category, s: input.symbol, side: input.side, t: input.type, q: input.qty, p: input.price, tif: input.timeInForce, x: input.conditions ?? {} });
@@ -282,7 +283,10 @@ export class LiveOrderService {
     // The instrument lookup yielded: a concurrent identical request may already have reserved the full daily limit.
     // Replay before price/risk checks, otherwise an identical retry can incorrectly fail instead of returning its order.
     const concurrentReplay = this.replay(userId, input.idempotencyKey, hash);
-    if (concurrentReplay !== null) return concurrentReplay;
+    if (concurrentReplay !== null) {
+      authorize?.(input.category);
+      return concurrentReplay;
+    }
     this.validateAgainstRules(rules, qty, price, input.type);
     this.validateConditions(input, rules, price);
     const triggerPrice = input.conditions?.trigger === undefined ? null : Decimal.parse(input.conditions.trigger.price);
@@ -295,6 +299,10 @@ export class LiveOrderService {
     try {
       // Synchronous transaction: limits are checked and the order is persisted atomically (no interleaving).
       row = this.store.db.transaction(() => {
+        // Recheck the HTTP caller's current session and category-specific compliance
+        // inside the final synchronous transaction, after the instrument await.
+        authorize?.(input.category);
+        this.checkStatic(input);
         // The instrument lookup yields. A concurrent unlink or deletion must invalidate captured credentials.
         if (this.store.activeLink(userId)?.id !== link.id) {
           throw new AppError(ErrorCodes.LIVE_TRADING_CLOSED, 'The venue link changed before the order was sent', 403, { reasons: [{ code: 'ACCOUNT_NOT_LINKED' }] });
@@ -385,18 +393,18 @@ export class LiveOrderService {
 
   private readonly amendInFlight = new Set<string>();
 
-  async amend(userId: string, orderId: string, change: { qty: string | null; price: string | null; triggerPrice?: string | null }): Promise<LiveOrderView> {
+  async amend(userId: string, orderId: string, change: { qty: string | null; price: string | null; triggerPrice?: string | null }, authorize?: (category: LiveCategory) => void): Promise<LiveOrderView> {
     const key = JSON.stringify([userId, orderId]);
     if (this.amendInFlight.has(key)) throw new AppError(ErrorCodes.ORDER_OUTCOME_PENDING, 'An amendment is already in progress', 409);
     this.amendInFlight.add(key);
     try {
-      return await this.amendOnce(userId, orderId, change);
+      return await this.amendOnce(userId, orderId, change, authorize);
     } finally {
       this.amendInFlight.delete(key);
     }
   }
 
-  private async amendOnce(userId: string, orderId: string, change: { qty: string | null; price: string | null; triggerPrice?: string | null }): Promise<LiveOrderView> {
+  private async amendOnce(userId: string, orderId: string, change: { qty: string | null; price: string | null; triggerPrice?: string | null }, authorize?: (category: LiveCategory) => void): Promise<LiveOrderView> {
     const row = this.store.order(userId, orderId);
     if (row === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
     if (row.state !== 'ACKED' && row.state !== 'PARTIALLY_FILLED' && row.state !== 'UNTRIGGERED') throw new AppError(ErrorCodes.ORDER_NOT_OPEN, 'Only open orders can be amended', 409);
@@ -404,6 +412,7 @@ export class LiveOrderService {
     // A trigger can be moved only while the order still waits for it; a MARKET order can be amended only then.
     if (newTrigger !== null && row.state !== 'UNTRIGGERED') throw new AppError(ErrorCodes.INVALID_REQUEST, 'triggerPrice can be changed only before the trigger', 409);
     if (row.order_type !== 'LIMIT' && (row.state !== 'UNTRIGGERED' || change.price !== null)) throw new AppError(ErrorCodes.INVALID_REQUEST, 'Only LIMIT orders (or the qty / trigger of an untriggered order) can be amended', 400);
+    this.checkStatic(row);
     const creds = this.credsForOrder(row);
     const rules = await this.o.venue.getInstrument(row.category, row.symbol).catch((error: unknown) => {
       throw error instanceof LiveClosedError ? error : toAppError(error);
@@ -422,13 +431,29 @@ export class LiveOrderService {
       if (trigger === null || !trigger.isPositive() || !trigger.isMultipleOf(Decimal.parse(rules.tickSize))) throw new AppError(ErrorCodes.INVALID_PRICE, `triggerPrice must be a positive multiple of ${rules.tickSize}`, 400);
       if ((dir === 'RISE' && !trigger.gt(ref)) || (dir === 'FALL' && !trigger.lt(ref))) throw new AppError(ErrorCodes.INVALID_PRICE, `triggerPrice is on the wrong side of the market for direction ${dir ?? '?'}`, 400);
     }
-    const notional = this.notionalOf(row.symbol, row.order_type, qty, price, trigger);
+    // Both venue snapshots and individual trades may arrive first. Evaluate
+    // each independently so a partial fill at a higher price is never repriced
+    // as if it had executed at the proposed amendment price.
+    const tradeTotals = this.store.tradeTotals(row.id);
+    const reported = { qty: Decimal.parse(latest.cum_exec_qty), value: Decimal.parse(latest.cum_exec_value) };
+    const unit = this.notionalOf(row.symbol, row.order_type, Decimal.ONE, price, trigger);
+    let notional = qty.mul(unit);
+    for (const filled of [reported, tradeTotals]) {
+      if (qty.lt(filled.qty)) throw new AppError(ErrorCodes.INVALID_QUANTITY, 'Amended quantity cannot be below filled quantity', 400);
+      const exposure = filled.value.add(qty.sub(filled.qty).mul(unit));
+      if (exposure.gt(notional)) notional = exposure;
+    }
     if (notional.gt(this.o.risk.maxOrderNotional)) throw riskError('ORDER_NOTIONAL', 'Order value exceeds the LIVE limit per order');
     if (this.o.venue.sendWait(creds, 'amend') > 0) throw new AppError(ErrorCodes.RATE_LIMITED, 'Venue rate limit window for this account; not sent, retry later', 429, { retryAfterMs: Math.max(1_000, this.o.venue.sendWait(creds, 'amend')) });
     const before = Decimal.parse(row.notional_estimate);
-    // Check and reserve atomically: the LARGER notional stays reserved until the venue's answer is known.
+    const realized = reported.value.gt(tradeTotals.value) ? reported.value : tradeTotals.value;
+    const effectiveBefore = realized.gt(before) ? realized : before;
+    // Check and reserve atomically: keep the order's daily high-water notional.
+    // A smaller amendment cannot undo exposure that may already have traded.
     this.store.db.transaction(() => {
-      const increase = notional.gt(before) ? notional.sub(before) : Decimal.ZERO;
+      authorize?.(row.category);
+      this.checkStatic(row);
+      const increase = notional.gt(effectiveBefore) ? notional.sub(effectiveBefore) : Decimal.ZERO;
       if (increase.isPositive()) this.checkLimits(userId, increase);
       this.store.setNotional(row.id, (notional.gt(before) ? notional : before).toString());
       this.store.event(row.id, userId, row.state, row.state, 'amend_requested', 'api', { qty: change.qty, price: change.price, reserved: (notional.gt(before) ? notional : before).toString() });
@@ -447,7 +472,8 @@ export class LiveOrderService {
     }
     const current = this.store.order(userId, orderId) ?? row;
     this.store.event(row.id, userId, current.state, current.state, 'amend_acked', 'venue_rest');
-    this.store.setNotional(row.id, notional.toString());
+    // An amend ACK is not execution confirmation. Even a confirmed reduction does
+    // not undo previously submitted exposure, so keep the daily high-water mark.
     return this.view(await this.resolve(this.store.order(userId, orderId) ?? current, creds, 'venue_rest'));
   }
 
@@ -499,7 +525,7 @@ export class LiveOrderService {
       return 'conflict';
     }
     if (local.venue_updated_at !== null && vo.updatedTime < local.venue_updated_at) return 'stale';
-    const changed = local.cum_exec_qty !== vo.cumExecQty || local.venue_status !== vo.venueStatus || local.qty !== vo.qty || (local.order_type === 'LIMIT' && local.price !== vo.price) || local.venue_order_id === null || (vo.triggerPrice !== null && local.trigger_price !== vo.triggerPrice);
+    const changed = local.cum_exec_qty !== vo.cumExecQty || local.cum_exec_value !== vo.cumExecValue || local.venue_status !== vo.venueStatus || local.qty !== vo.qty || (local.order_type === 'LIMIT' && local.price !== vo.price) || local.venue_order_id === null || (vo.triggerPrice !== null && local.trigger_price !== vo.triggerPrice);
     if (vo.state === local.state && !changed) return 'unchanged';
     if (TERMINAL_STATES.has(local.state)) {
       if (vo.state === local.state && local.cum_exec_qty === vo.cumExecQty) return 'unchanged';

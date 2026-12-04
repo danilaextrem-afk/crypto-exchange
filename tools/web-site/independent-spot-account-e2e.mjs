@@ -235,6 +235,8 @@ try {
   await cancel.click();
   await bobOrders.getByRole('button', { name: 'Подтвердить отмену' }).click();
   await bobOrders.getByText(/Результат отмены не подтверждён/).waitFor();
+  // The periodic owner snapshot may already show CANCELLED; keep the uncertain request retryable.
+  await bobOrders.getByRole('button', { name: /51000.03.*Отменена/ }).waitFor();
   await bobOrders.getByRole('button', { name: 'Проверить отмену' }).click();
   await bobOrders.getByRole('button', { name: /51000.03.*Отменена/ }).waitFor();
   assert.equal(cancelRequests.length, 2);
@@ -246,6 +248,14 @@ try {
   assert.equal(afterCancel[0].status, 'CANCELLED');
   assert.equal(afterCancel[0].cancelledQuantity, '0.007');
   console.log('PASS: explicit cancellation, idempotent retry, terminal status and BTC refund.');
+  const external = await register('external-spot-fill@example.com');
+  await post(ordersPath, { clientRequestId: 'external-fill', symbol: 'BTCUSDT', type: 'LIMIT',
+    side: 'SELL', limitPrice: '42000.01', quantity: '0.002', timeInForce: 'GTC' }, external, 202);
+  // No refresh button: the other account's trade must update Bob's private history and locked balance.
+  await bobOrders.getByRole('button', { name: /42000.01.*Исполнена/ }).waitFor();
+  await bobBalances.getByText('0,989998', { exact: true }).waitFor();
+  console.log('PASS: another account filled Bob’s resting order; private history and balance updated automatically.');
+
   await signOut(b.page);
   await signIn(alice, b.context, b.page);
   await balances.getByText('0,072', { exact: true }).waitFor();
