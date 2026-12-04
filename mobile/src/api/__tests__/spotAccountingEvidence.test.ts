@@ -16,6 +16,7 @@ test('valid server evidence calculates known acquisition cost and preserves unkn
   assert.equal(result?.kind, 'ready');
   if (result?.kind !== 'ready') throw Error('missing report');
   assert.equal(result.knownRemainingQuantity, '0.1996');
+  assert.equal(result.snapshotAt, 1000);
   assert.equal(result.unknownRemainingQuantity, '1');
   assert.equal(result.remainingKnownCost, '20');
   assert.equal(result.unrealized, null);

@@ -12,6 +12,7 @@ import { Card, Chip, Segmented } from '../ui/kit';
 import { spotExecutionsCsv } from '../api/spotExecutionReport';
 import { exportText } from '../trading/exportText';
 import { IndependentSpotAnalytics } from './IndependentSpotAnalytics';
+import { IndependentSpotAccounting } from './IndependentSpotAccounting';
 
 const PAGE_SIZE = 10;
 type Load = { kind: 'loading' | 'error' } | { kind: 'ready'; value: IndependentSpotExecutionPage };
@@ -19,12 +20,13 @@ type Load = { kind: 'loading' | 'error' } | { kind: 'ready'; value: IndependentS
 /** Mounted within the account-keyed component; no private data survives a logout/account switch. */
 export function IndependentSpotExecutions({ refreshVersion, hideBalances }: { refreshVersion: number; hideBalances: boolean }) {
   const [analyticsOpen, setAnalyticsOpen] = useState(false);
+  const [accountingOpen, setAccountingOpen] = useState(false);
   const [before, setBefore] = useState<string | null>(null);
   const [filter, setFilter] = useState<IndependentSpotExecutionFilter>({});
   const [markets, setMarkets] = useState<IndependentSpotMarket[] | null>(null);
   const [marketError, setMarketError] = useState(false);
   const [marketAttempt, setMarketAttempt] = useState(0);
-  useEffect(() => { if (hideBalances) setAnalyticsOpen(false); }, [hideBalances]);
+  useEffect(() => { if (hideBalances) { setAnalyticsOpen(false); setAccountingOpen(false); } }, [hideBalances]);
   useEffect(() => {
     const controller = new AbortController();
     setMarketError(false);
@@ -58,6 +60,10 @@ export function IndependentSpotExecutions({ refreshVersion, hideBalances }: { re
       disabled={hideBalances} onPress={() => setAnalyticsOpen(open => !open)} />
     {hideBalances && <Text style={styles.note}>Статистика недоступна, пока суммы скрыты.</Text>}
     {analyticsOpen && !hideBalances && <IndependentSpotAnalytics key={JSON.stringify([filter.symbol, filter.side, filter.role])} filter={filter} markets={marketError ? null : markets} />}
+    <Button label={accountingOpen && !hideBalances ? 'Скрыть себестоимость и P&L' : 'Показать себестоимость и P&L'} variant="secondary"
+      disabled={hideBalances || marketError || !markets?.length} onPress={() => setAccountingOpen(open => !open)} />
+    {accountingOpen && !hideBalances && !marketError && markets && markets.length > 0 &&
+      <IndependentSpotAccounting markets={markets} refreshVersion={refreshVersion} />}
     {before !== null && <Button label="К последним исполнениям" variant="secondary" onPress={() => setBefore(null)} />}
     <ExecutionPage key={JSON.stringify([filter.symbol, filter.side, filter.role, before])} filter={filter} before={before} refreshVersion={refreshVersion} hideBalances={hideBalances} onOlder={setBefore} />
   </Card></View>;

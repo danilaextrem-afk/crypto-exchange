@@ -5,7 +5,9 @@ import type { SpotFifoInput } from './spotFifoCostBasis.ts';
 const reasons = ['HISTORY_LIMIT', 'UNKNOWN_MARKET', 'UNSUPPORTED_JOURNAL', 'JOURNAL_MISMATCH',
   'BALANCE_MISMATCH', 'INVALID_DATA', 'HIDDEN_BALANCES'] as const;
 type Reason = typeof reasons[number];
-export type SpotAccountingReport = ReturnType<typeof spotFifoCostBasis> | { kind: 'unavailable'; reason: Reason };
+type FifoResult = ReturnType<typeof spotFifoCostBasis>;
+export type SpotAccountingReport = (Extract<FifoResult, { kind: 'ready' }> & { snapshotAt: number }) |
+  Extract<FifoResult, { kind: 'unavailable' }> | { kind: 'unavailable'; reason: Reason };
 const record = (value: unknown): Record<string, unknown> | null =>
   typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null;
 const amount = (value: unknown): value is string =>
@@ -46,6 +48,7 @@ export function parseSpotAccountingReport(value: unknown, symbol: string): SpotA
         !timestamp(row.executedAt) || row.executedAt > e.serverTime) return null;
     mark = { symbol, price: row.price, executedAt: row.executedAt };
   }
-  return spotFifoCostBasis({ market: { symbol, base: m.base, quote: m.quote },
+  const report = spotFifoCostBasis({ market: { symbol, base: m.base, quote: m.quote },
     verifiedCompleteHistory: true, openingLots, executions, closingQuantity: e.closingQuantity, serverTime: e.serverTime, mark });
+  return report.kind === 'ready' ? { ...report, snapshotAt: e.serverTime } : report;
 }
