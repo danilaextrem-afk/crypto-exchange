@@ -13,8 +13,9 @@ import { formatTime } from '../utils/format';
 
 type Load<T> = { kind: 'loading' } | { kind: 'error' } | { kind: 'ready'; value: T };
 
-export function IndependentSpotMarket({ initialSymbol, onRefresh, onCommitted }: {
+export function IndependentSpotMarket({ initialSymbol, onRefresh, onCommitted, allowPlacement }: {
   initialSymbol?: string;
+  allowPlacement: boolean;
   onCommitted: () => void;
   onRefresh: () => void;
 }) {
@@ -52,7 +53,7 @@ export function IndependentSpotMarket({ initialSymbol, onRefresh, onCommitted }:
       )) : null}
       {selected ? <OrderBook key={`book:${selected.symbol}`} market={selected} /> : null}
       {selected ? <RecentTrades key={`trades:${selected.symbol}`} market={selected} /> : null}
-      {selected && state.status === 'signedIn' && api.sandboxOrderEntryEnabled ? (
+      {allowPlacement && selected && state.status === 'signedIn' && api.sandboxOrderEntryEnabled ? (
         <SpotLimitForm key={state.user.id + selected.symbol} owner={state.user.id} market={selected} onCommitted={onCommitted} />
       ) : null}
       {selected ? <SpotCandleChart key={`candles:${selected.symbol}`} market={selected} /> : null}
