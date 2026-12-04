@@ -39,7 +39,7 @@ try {
   await input.fill('1e-19');
   await input.blur();
   assert.equal(await input.inputValue(), '');
-  await page.getByLabel('Результат недоступен', { exact: true }).waitFor({ state: 'visible' });
+  await page.locator('[aria-label="Введите сумму для расчёта"]').waitFor({ state: 'visible' });
   assert.equal(await result.count(), 0, 'a previous conversion must not remain after rejecting input');
   await page.screenshot({ path: resolve(shots, 'invalid-amount.png') });
   await input.fill('42');
