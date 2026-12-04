@@ -22,6 +22,7 @@
     "../mobile/src/api/marketStream.ts",
     "../mobile/src/trading/format.ts",
     "tests/mobile-client.test.ts",
-    "tests/spot-mobile-stream.test.ts"
+    "tests/spot-mobile-stream.test.ts",
+    "tests/spot-accounting-client.test.ts"
   ]
 }

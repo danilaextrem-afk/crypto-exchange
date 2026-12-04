@@ -32,6 +32,7 @@
   ],
   "exclude": [
     "tests/mobile-client.test.ts",
-    "tests/spot-mobile-stream.test.ts"
+    "tests/spot-mobile-stream.test.ts",
+    "tests/spot-accounting-client.test.ts"
   ]
 }
