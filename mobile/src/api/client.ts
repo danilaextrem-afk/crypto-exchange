@@ -10,8 +10,8 @@ import type { SpotLimit } from './spotLimit.ts';
  * for the screen. A 401 UNAUTHORIZED on a signed-in call clears the stored session and calls
  * `onSessionExpired`, so the app returns to the sign-in screen instead of failing silently.
  */
-import { independentSpotSequence, parseIndependentSpotBalances, parseIndependentSpotOrders } from './independentSpotAccount.ts';
-import type { IndependentSpotBalance, IndependentSpotOrderPage } from './independentSpotAccount.ts';
+import { independentSpotSequence, parseIndependentSpotBalances, parseIndependentSpotOrders, parseIndependentSpotAccountView } from './independentSpotAccount.ts';
+import type { IndependentSpotBalance, IndependentSpotOrderPage, IndependentSpotAccountView } from './independentSpotAccount.ts';
 import { parseSpotExecutions, parseIndependentSpotBook, parseIndependentSpotMarkets } from './independentSpot.ts';
 import type { IndependentSpotBook, IndependentSpotMarket } from './independentSpot.ts';
 import type {
@@ -474,6 +474,16 @@ export class VeltrixApi {
     const receipt = await this.spotReceipt('/v1/exchange/spot/commands/' + sequence, signal);
     if (receipt.sequence !== sequence) throw new ApiError('BAD_RESPONSE', 'Неверный номер ответа.', 200);
     return receipt;
+  }
+
+  async independentSpotAccountView(limit: number, signal?: AbortSignal): Promise<IndependentSpotAccountView> {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw new ApiError('BAD_RESPONSE', 'Неверный размер истории спота.', 0);
+    const data = await this.call<unknown>('GET', `/v1/exchange/spot/account-view${query({ limit })}`, {
+      signal, sessionVersion: this.sessionVersion,
+    });
+    const view = parseIndependentSpotAccountView(data, limit);
+    if (view === null) throw new ApiError('BAD_RESPONSE', 'Неверный формат тестового счёта VeltriX.', 200);
+    return view;
   }
 
   async independentSpotBalances(signal?: AbortSignal): Promise<IndependentSpotBalance[]> {

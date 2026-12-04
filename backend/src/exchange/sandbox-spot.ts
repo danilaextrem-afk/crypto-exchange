@@ -118,6 +118,14 @@ export class SandboxSpot {
     }));
   }
 
+  /** One consistent, caller-owned read for the private account panel. */
+  accountView(userId: string, limit: number) {
+    return this.db.transaction(() => ({
+      ...this.balances(userId),
+      orders: this.orders(userId, null, limit, null),
+    }));
+  }
+
   enqueue(userId: string, key: string, command: SpotCommand) {
     this.getSettlement(command.symbol);
     try {

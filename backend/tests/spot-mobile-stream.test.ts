@@ -40,3 +40,31 @@ test('mobile independent Spot stream receives real two-market books and reconnec
     assert.ok(states.every(s => !s.book || s.book.symbol === btc.symbol));
   } finally { stop(); await stack.app.stop(); }
 });
+
+test('focused private account refresh follows a fill on another market without a public socket', { skip: !existsSync(clientUrl) }, async () => {
+  const { VeltrixApi, createMemoryTokenStore } = await import(new URL('../../mobile/src/api/client.ts', import.meta.url).href) as typeof import('../../mobile/src/api/client.ts');
+  const { startSpotAccountRefresh } = await import(new URL('../../mobile/src/api/spotAccountRefresh.ts', import.meta.url).href) as typeof import('../../mobile/src/api/spotAccountRefresh.ts');
+  const stack = await startStack('ws://127.0.0.1:1', { MARKET_DATA_MODE: 'simulated' }, undefined, { sandboxSpot: [btc, eth] });
+  try {
+    const alice = await register(stack);
+    const bob = await register(stack);
+    const api = new VeltrixApi({ baseUrl: stack.base, tokens: createMemoryTokenStore(alice.token) });
+    const result: { latest: Awaited<ReturnType<typeof api.independentSpotAccountView>> | null } = { latest: null };
+    const refresh = startSpotAccountRefresh({ intervalMs: 50, minIntervalMs: 20,
+      refresh: async signal => { const view = await api.independentSpotAccountView(5, signal); if (!signal.aborted) result.latest = view; },
+    });
+    try {
+      await waitFor(() => result.latest !== null, 3000, 'initial private snapshot');
+      const order = (side: string, key: string, auth: Record<string, string>) => http(stack, '/v1/exchange/spot/orders',
+        jsonPost({ clientRequestId: key, symbol: eth.symbol, type: 'LIMIT', side, limitPrice: '2000', quantity: '0.1', timeInForce: 'GTC' }, auth));
+      const buy = await order('BUY', 'alice-eth', alice.auth);
+      assert.equal(buy.status, 202);
+      await waitFor(() => result.latest?.orders.items[0]?.status === 'OPEN' && result.latest.balances.some(b => b.asset === 'USDT' && b.locked === '200'), 3000, 'reserved');
+      const sell = await order('SELL', 'bob-eth', bob.auth);
+      assert.equal(sell.status, 202);
+      await waitFor(() => result.latest?.orders.items[0]?.status === 'FILLED' && result.latest.balances.some(b => b.asset === 'ETH' && b.available === '1.0999'), 3000, 'filled and credited');
+      assert.deepEqual(result.latest!.orders.items.map(row => row.id), [buy.body.data.sequence]);
+      assert.equal(result.latest!.balances.find(row => row.asset === 'USDT')?.locked, '0');
+    } finally { refresh.stop(); }
+  } finally { await stack.app.stop(); }
+});

@@ -18,17 +18,18 @@ import { formatTime } from '../utils/format';
 
 type Load<T> = { kind: 'loading' } | { kind: 'error' } | { kind: 'ready'; value: T };
 
-export function IndependentSpotMarket({ selectedSymbol, onSelectMarket, onRefresh, onCommitted }: {
+export function IndependentSpotMarket({ selectedSymbol, onSelectMarket, onRefresh, onCommitted, onHistoryChanged }: {
   selectedSymbol?: string;
   onSelectMarket: (symbol: string) => void;
   onCommitted: () => void;
+  onHistoryChanged: () => void;
   onRefresh: () => void;
 }) {
   const { state } = useAuth();
   const [markets, setMarkets] = useState<Load<Market[]>>({ kind: 'loading' });
   const [dataVersion, setDataVersion] = useState(0);
   const [historyVersion, setHistoryVersion] = useState(0);
-  const refreshHistory = useCallback(() => setHistoryVersion((value) => value + 1), []);
+  const refreshHistory = useCallback(() => { setHistoryVersion(value => value + 1); onHistoryChanged(); }, [onHistoryChanged]);
   const selected = markets.kind === 'ready'
     ? selectIndependentSpotMarket(markets.value, selectedSymbol)
     : undefined;

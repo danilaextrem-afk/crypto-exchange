@@ -272,3 +272,44 @@ test('two sandbox markets share quote funds and expose isolated books, trades an
   assert.deepEqual((await balance(buyer)).at(-1), ['USDT', '40', '9900']);
   assert.deepEqual(new SpotLedger(stack.app.db).reconcile(), []);
 });
+
+test('private account view atomically reflects balances and recent orders across markets, never another owner', async (t) => {
+  const eth = { ...instrument, symbol: 'ETHUSDT', base: 'ETH' };
+  const clock = new ManualClock();
+  const stack = await startStack('ws://127.0.0.1:1', { MARKET_DATA_MODE: 'simulated' }, undefined,
+    { clock, sandboxSpot: [instrument, eth] });
+  t.after(() => stack.app.stop());
+  const alice = await register(stack);
+  const bob = await register(stack);
+  const viewPath = '/v1/exchange/spot/account-view';
+  assert.equal((await http(stack, viewPath)).status, 401);
+  const snapshot = async (user: TestUser, limit = 5) => {
+    const response = await http(stack, viewPath + '?limit=' + limit, { headers: user.auth });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    return response.body.data;
+  };
+  const place = async (user: TestUser, symbol: string, side: string, price: string, key: string) => {
+    const response = await http(stack, ordersPath, jsonPost({ type: 'LIMIT', symbol, side,
+      limitPrice: price, quantity: '0.5', timeInForce: 'GTC', clientRequestId: key }, user.auth));
+    assert.equal(response.status, 202);
+    return response.body.data.sequence as string;
+  };
+  const btcOrder = await place(alice, 'BTCUSDT', 'BUY', '100', 'btc');
+  const ethOrder = await place(alice, 'ETHUSDT', 'BUY', '20', 'eth');
+  clock.advance(100);
+  let view = await snapshot(alice, 1);
+  assert.deepEqual(view.orders.items.map((r: {id:string}) => r.id), [ethOrder]);
+  assert.equal(view.orders.nextCursor, ethOrder);
+  assert.deepEqual(view.balances.find((b: {asset:string}) => b.asset === 'USDT'),
+    { account: 'spot', asset: 'USDT', available: '9940', locked: '60' });
+  assert.deepEqual((await snapshot(bob)).orders.items, []);
+  const sell = await place(bob, 'ETHUSDT', 'SELL', '20', 'sell');
+  clock.advance(100);
+  view = await snapshot(alice);
+  assert.deepEqual(view.orders.items.map((r: {id:string;status:string}) => [r.id,r.status]), [[ethOrder,'FILLED'],[btcOrder,'OPEN']]);
+  assert.equal(view.balances.find((b: {asset:string}) => b.asset === 'ETH').available, '1.4995');
+  assert.equal(view.balances.find((b: {asset:string}) => b.asset === 'USDT').locked, '50');
+  assert.deepEqual((await snapshot(bob)).orders.items.map((r: {id:string}) => r.id), [sell]);
+  assert.equal((await http(stack, viewPath + '?limit=201', { headers: alice.auth })).status, 400);
+});

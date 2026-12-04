@@ -533,6 +533,12 @@ function symbolFilter(url: URL): string | null {
       },
       {
         method: 'GET',
+        pattern: /^\/v1\/exchange\/spot\/account-view$/,
+        auth: true,
+        handler: ({ auth, url }) => ok(requireSandboxSpot().accountView(auth.userId, intParam(url, 'limit', 5, 1, 200))),
+      },
+      {
+        method: 'GET',
         pattern: /^\/v1\/exchange\/spot\/executions$/,
         auth: true,
         handler: ({ auth, url }) => {

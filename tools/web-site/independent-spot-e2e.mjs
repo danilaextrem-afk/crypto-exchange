@@ -252,7 +252,11 @@ try {
   await page.getByRole('button', { name: 'Обновить рынок VeltriX' }).click();
   await page.getByText('Закрыто', { exact: true }).waitFor();
   assert.equal(await book.count(), 0, 'Closed capability retained sandbox depth');
-  assert.deepEqual(requests, [['GET', '/v1/exchange/availability']]);
+  // A private poll may have started immediately before the refresh click.
+  // Once availability is requested, no new market/account read may start.
+  const availabilityRequest = requests.findIndex(([method, path]) => method === 'GET' && path === '/v1/exchange/availability');
+  assert.ok(availabilityRequest >= 0);
+  assert.deepEqual(requests.slice(availabilityRequest), [['GET', '/v1/exchange/availability']]);
   assert.deepEqual(errors, []);
   console.log('PASS: independent Spot BTC/ETH selection, committed depth and deals, pair-specific form, refresh retention, outage recovery and CLOSED.');
 } finally {
