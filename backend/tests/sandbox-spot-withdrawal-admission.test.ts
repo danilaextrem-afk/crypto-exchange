@@ -35,6 +35,13 @@ function runAdmissionChild(directory: string, role: 'holder' | 'contender', perm
     JSON.stringify(permit), permit.wallet, JSON.stringify(limits)], { timeout: 15_000 });
 }
 
+function allowDestination(service: SandboxSpotWithdrawals, permit: ReturnType<typeof approval>) {
+  service.recordDestinationDecision({
+    wallet: permit.wallet, asset: permit.asset, address: permit.address,
+    sequence: 1, decision: 'ALLOW', startsAtMs: 0, expiresAtMs: 172_800_000,
+  });
+}
+
 test('one approved intent can reserve once and an exact replay receives the recorded hold', t => {
   const db = openDatabase(':memory:');
   t.after(() => db.close());
@@ -45,6 +52,7 @@ test('one approved intent can reserve once and an exact replay receives the reco
   ledger.issueSandbox('seed', wallet, 'BTC', '1');
   const permit = approval(chain);
   assert.equal(service.admit(wallet, permit, rules), null);
+  allowDestination(service, permit);
   service.recordApproval(permit);
   service.recordApproval(permit);
   const denied = { ...permit, operationId: 'offline-denied', decision: 'DENY' };
@@ -83,6 +91,59 @@ test('one approved intent can reserve once and an exact replay receives the reco
   assert.deepEqual(ledger.reconcile(), []);
 });
 
+test('an exact withdrawal approval cannot reserve to an unlisted destination', t => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  const chain = new SandboxChain();
+  const ledger = new SpotLedger(db);
+  const service = new SandboxSpotWithdrawals(db, chain, () => 1);
+  const permit = approval(chain);
+  ledger.issueSandbox('seed', wallet, 'BTC', '1');
+  service.recordApproval(permit);
+  assert.equal(service.admit(wallet, permit, rules), null);
+  assert.equal(ledger.balance(available, 'BTC'), '1');
+});
+
+test('destination policy binds the wallet and asset, and enforces validity and revocation', t => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  const chain = new SandboxChain();
+  let now = 9;
+  const service = new SandboxSpotWithdrawals(db, chain, () => now);
+  const ledger = new SpotLedger(db);
+  const first = approval(chain);
+  const second = { ...first, operationId: 'offline-hold-02' };
+  const entry = {
+    wallet, asset: first.asset, address: first.address, sequence: 1,
+    decision: 'ALLOW' as const, startsAtMs: 10, expiresAtMs: 20,
+  };
+  ledger.issueSandbox('seed', wallet, 'BTC', '1');
+  for (const permit of [first, second]) service.recordApproval(permit);
+  service.recordDestinationDecision({ ...entry, wallet: 'different-wallet', startsAtMs: 0 });
+  service.recordDestinationDecision({ ...entry, asset: 'USDT', startsAtMs: 0 });
+  assert.equal(service.admit(wallet, first, rules), null);
+
+  service.recordDestinationDecision(entry);
+  service.recordDestinationDecision(entry);
+  assert.throws(() => service.recordDestinationDecision({ ...entry, expiresAtMs: 21 }), /decision conflict/);
+  assert.equal(service.admit(wallet, first, rules), null);
+  now = 10;
+  assert.equal(service.admit(wallet, first, rules)?.status, 'HELD');
+  now = 20;
+  assert.equal(service.admit(wallet, second, rules), null);
+
+  const renewed = { ...entry, sequence: 2, startsAtMs: 20, expiresAtMs: 30 };
+  service.recordDestinationDecision(renewed);
+  service.recordDestinationDecision({ ...renewed, sequence: 3, decision: 'DENY', startsAtMs: 25 });
+  assert.throws(() => service.recordDestinationDecision(renewed), /decision conflict/);
+  assert.equal(service.admit(wallet, second, rules), null, 'revocation takes effect immediately');
+  assert.equal(service.admit(wallet, first, rules)?.status, 'HELD');
+  service.recordDestinationDecision({ ...renewed, sequence: 4 });
+  assert.equal(service.admit(wallet, second, rules)?.status, 'HELD');
+  assert.equal(ledger.balance(reserve, 'BTC'), '0.500000000000000002');
+  assert.deepEqual(ledger.reconcile(), []);
+});
+
 test('an aborted reservation restores the approval, operation and exact balance', t => {
   const db = openDatabase(':memory:');
   t.after(() => db.close());
@@ -90,6 +151,7 @@ test('an aborted reservation restores the approval, operation and exact balance'
   const service = new SandboxSpotWithdrawals(db, chain, () => 1);
   const ledger = new SpotLedger(db);
   const permit = approval(chain);
+  allowDestination(service, permit);
   service.recordApproval(permit);
   ledger.issueSandbox('seed', wallet, 'BTC', '1');
   assert.throws(() => ledger.reserveSandboxWithdrawal(permit.operationId), /admitted wallet operation/);
@@ -122,6 +184,7 @@ test('the per-wallet daily limit uses committed gross amounts and exact decimals
   const parallel = new SandboxSpotWithdrawals(second, chain, () => now);
   const firstPermit = { ...approval(chain), expiresAtMs: 86_400_010 };
   const secondPermit = { ...firstPermit, operationId: 'offline-hold-02', gross: '0.15' };
+  allowDestination(original, firstPermit);
   original.recordApproval(firstPermit);
   original.recordApproval(secondPermit);
   new SpotLedger(db).issueSandbox('seed', wallet, 'BTC', '1');
@@ -152,7 +215,10 @@ test('a shared daily asset limit counts exact committed withdrawals across walle
   ledger.issueSandbox('seed-first', wallet, 'BTC', '1');
   ledger.issueSandbox('seed-second', secondPermit.wallet, 'BTC', '1');
   ledger.issueSandbox('seed-other', otherAsset.wallet, 'USDT', '1');
-  for (const permit of [firstPermit, secondPermit, otherAsset]) original.recordApproval(permit);
+  for (const permit of [firstPermit, secondPermit, otherAsset]) {
+    allowDestination(original, permit);
+    original.recordApproval(permit);
+  }
 
   const limited = { ...rules, globalDailyLimit: D('0.4') };
   assert.equal(original.admit(wallet, firstPermit, limited)?.status, 'HELD');
@@ -179,7 +245,9 @@ test('concurrent processes contend for one approval and return the same single c
   const db = openDatabase(file);
   try {
     new SpotLedger(db).issueSandbox('seed', wallet, 'BTC', '1');
-    new SandboxSpotWithdrawals(db, chain, () => 1).recordApproval(permit);
+    const service = new SandboxSpotWithdrawals(db, chain, () => 1);
+    allowDestination(service, permit);
+    service.recordApproval(permit);
   } finally { db.close(); }
   const [holder, contender] = await Promise.allSettled([
     runAdmissionChild(dir, 'holder', permit, rules),
@@ -215,6 +283,7 @@ test('two processes cannot consume the same asset budget with different approval
     const service = new SandboxSpotWithdrawals(db, chain, () => 1);
     for (const permit of [first, second]) {
       ledger.issueSandbox(permit.operationId, permit.wallet, permit.asset, '1');
+      allowDestination(service, permit);
       service.recordApproval(permit);
     }
   } finally { db.close(); }
@@ -257,6 +326,7 @@ test('separate order and withdrawal reserves survive verified reopen and restore
       { kind: 'place', side: 'BUY', symbol: market.symbol, quantity: '1', limitPrice: '10', tif: 'GTC' });
     assert.equal(worker.processNext(), command.sequence);
     const service = new SandboxSpotWithdrawals(db, chain, () => 1);
+    allowDestination(service, permit);
     service.recordApproval(permit);
     assert.equal(service.admit(wallet, permit, rules)?.status, 'HELD');
     assert.equal(ledger.balance(orderLock, 'USDT'), '10');
@@ -274,11 +344,22 @@ test('separate order and withdrawal reserves survive verified reopen and restore
   const backup = await backupDatabase(file, join(dir, 'backups'));
   assert.equal(verifyBackup(backup.file, { requireSpot: true }).integrity, 'ok');
   assert.equal(reconcile(backup.file).ok, true);
+  const missingTrigger = join(dir, 'missingTrigger.sqlite');
+  copyFileSync(backup.file, missingTrigger);
+  const missingTriggerDb = openDatabase(missingTrigger);
+  try {
+    missingTriggerDb.exec(`DROP TRIGGER exchange_spot_withdrawal_destinations_no_deletes;
+      PRAGMA journal_mode = DELETE`);
+  } finally { missingTriggerDb.close(); }
+  assert.throws(() => verifyBackup(missingTrigger, { requireSpot: true }), /missing trigger exchange_spot_withdrawal_destinations_no_deletes/);
+
   const copy = join(dir, 'restored.sqlite');
   copyFileSync(backup.file, copy);
   const oldLayout = openDatabase(copy);
   try {
-    oldLayout.exec(`DROP INDEX exchange_spot_orders_open_account;
+    oldLayout.exec(`DROP TABLE exchange_spot_withdrawal_destinations;
+      DELETE FROM schema_migrations WHERE version = 46;
+      DROP INDEX exchange_spot_orders_open_account;
       DELETE FROM schema_migrations WHERE version = 38;
       UPDATE schema_migrations SET version = 38 WHERE version = 43;
       PRAGMA journal_mode = DELETE`);

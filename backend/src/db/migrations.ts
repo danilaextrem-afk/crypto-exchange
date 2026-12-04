@@ -1251,4 +1251,31 @@ CREATE TABLE exchange_spot_withdrawals (
 ) STRICT;
 `,
   },
+  {
+    version: 46,
+    name: 'offline synthetic spot withdrawal destination policy',
+    sql: `
+CREATE TABLE exchange_spot_withdrawal_destinations (
+  wallet TEXT NOT NULL,
+  asset TEXT NOT NULL,
+  address TEXT NOT NULL,
+  sequence INTEGER NOT NULL CHECK(sequence BETWEEN 1 AND 9007199254740991),
+  decision TEXT NOT NULL CHECK(decision IN ('ALLOW', 'DENY')),
+  starts_at INTEGER NOT NULL CHECK(starts_at BETWEEN 0 AND 9007199254740991),
+  expires_at INTEGER NOT NULL CHECK(expires_at BETWEEN 1 AND 9007199254740991),
+  PRIMARY KEY(wallet, asset, address, sequence),
+  CHECK(expires_at > starts_at)
+) STRICT;
+CREATE TRIGGER exchange_spot_withdrawal_destinations_monotonic BEFORE INSERT ON exchange_spot_withdrawal_destinations
+WHEN EXISTS (
+  SELECT 1 FROM exchange_spot_withdrawal_destinations
+  WHERE wallet = NEW.wallet AND asset = NEW.asset AND address = NEW.address AND sequence >= NEW.sequence
+)
+BEGIN SELECT RAISE(ABORT, 'Spot destination sequence must increase'); END;
+CREATE TRIGGER exchange_spot_withdrawal_destinations_no_updates BEFORE UPDATE ON exchange_spot_withdrawal_destinations
+BEGIN SELECT RAISE(ABORT, 'Spot destination decisions are immutable'); END;
+CREATE TRIGGER exchange_spot_withdrawal_destinations_no_deletes BEFORE DELETE ON exchange_spot_withdrawal_destinations
+BEGIN SELECT RAISE(ABORT, 'Spot destination decisions are immutable'); END;
+`,
+  },
 ];

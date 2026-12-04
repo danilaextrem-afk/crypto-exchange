@@ -12,6 +12,13 @@ type Rules = Omit<WithdrawalRules, 'dailyRemaining'> & {
   /** Shared UTC-day limit for this asset, across all wallets in the sandbox. */
   globalDailyLimit: Decimal;
 };
+type Destination = Pick<SandboxWithdrawalApproval, 'wallet' | 'asset' | 'address'>;
+export interface SandboxDestinationDecision extends Destination {
+  readonly sequence: number;
+  readonly decision: 'ALLOW' | 'DENY';
+  readonly startsAtMs: number;
+  readonly expiresAtMs: number;
+}
 type Recorded = SandboxWithdrawalApproval & { admittedAt: number | null; fee: string | null };
 type Held = Intent & { wallet: string; fee: string; status: 'HELD' };
 const UTC_DAY_MS = 86_400_000;
@@ -59,6 +66,30 @@ export class SandboxSpotWithdrawals {
     });
   }
 
+  /** Apply a durable decision from the operator's separate offline destination policy. */
+  recordDestinationDecision(entry: SandboxDestinationDecision): void {
+    if (!isSpotUserAccountId(entry.wallet) || !/^[A-Z0-9]{1,16}$/.test(entry.asset) ||
+        !this.chain.isValidAddress(entry.address) || !['ALLOW', 'DENY'].includes(entry.decision) ||
+        !Number.isSafeInteger(entry.sequence) || entry.sequence < 1 ||
+        !Number.isSafeInteger(entry.startsAtMs) || entry.startsAtMs < 0 ||
+        !Number.isSafeInteger(entry.expiresAtMs) || entry.expiresAtMs <= entry.startsAtMs) {
+      throw new RangeError('Invalid sandbox destination decision');
+    }
+    this.db.transaction(() => {
+      const current = this.getDestination(entry);
+      if (current !== undefined && entry.sequence <= current.sequence) {
+        if (entry.sequence === current.sequence && entry.decision === current.decision &&
+            entry.startsAtMs === current.startsAtMs && entry.expiresAtMs === current.expiresAtMs) return;
+        throw new Error('Sandbox destination decision conflict');
+      }
+      this.db.run(
+        `INSERT INTO exchange_spot_withdrawal_destinations
+         (wallet, asset, address, sequence, decision, starts_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        entry.wallet, entry.asset, entry.address, entry.sequence, entry.decision, entry.startsAtMs, entry.expiresAtMs,
+      );
+    });
+  }
+
   /** The wallet and rules are resolved by trusted offline state, separately from the request. */
   admit(wallet: string, intent: Intent, rules: Rules): Held | null {
     const amount = Decimal.tryParse(intent.gross);
@@ -74,6 +105,8 @@ export class SandboxSpotWithdrawals {
         gross: approval.gross, wallet, fee, status: 'HELD',
       });
       if (approval.fee !== null) return held(approval.fee);
+      const destination = this.getDestination({ wallet, asset: intent.asset, address: intent.address });
+      if (destination?.decision !== 'ALLOW' || admittedAt < destination.startsAtMs || admittedAt >= destination.expiresAtMs) return null;
       if (!rules.minAmount.isPositive() || rules.maxAmount.lt(rules.minAmount) ||
           !(rules.globalDailyLimit instanceof Decimal) || rules.globalDailyLimit.isNegative() ||
           rules.dailyLimit.isNegative() || rules.fee.isNegative() || Decimal.tryParse(rules.fee.toString()) === null) return null;
@@ -98,6 +131,14 @@ export class SandboxSpotWithdrawals {
       this.ledger.reserveSandboxWithdrawal(operation.operationId);
       return held(fee);
     });
+  }
+
+  private getDestination(destination: Destination): Pick<SandboxDestinationDecision, 'sequence' | 'decision' | 'startsAtMs' | 'expiresAtMs'> | undefined {
+    return this.db.get(
+      `SELECT sequence, decision, starts_at AS startsAtMs, expires_at AS expiresAtMs
+       FROM exchange_spot_withdrawal_destinations WHERE wallet = ? AND asset = ? AND address = ?
+       ORDER BY sequence DESC LIMIT 1`, destination.wallet, destination.asset, destination.address,
+    );
   }
 
   private getApproval(operationId: string): Recorded | undefined {
