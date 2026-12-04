@@ -11,7 +11,16 @@ for attempt in range(5):
     field = root.find(".//node[@class='android.widget.EditText'][@focused='true']")
     if field is not None:
         actual = field.get("text")
-        if actual == expected or (expected == "" and actual == "0" and field.get("hint") == "0"):
+        if expected == "" and actual in ("", "0"):
+            labels = [node.get("content-desc", "") for node in root.iter("node")]
+            assert not any(label.startswith("Результат:") for label in labels), labels
+            # UIAutomator exposes the placeholder as text. Inserting before a
+            # literal zero would yield 70, while an empty field yields 7.
+            subprocess.run(["adb", "shell", "input", "keyevent", "KEYCODE_MOVE_HOME"], check=True)
+            subprocess.run(["adb", "shell", "input", "text", "7"], check=True)
+            expected = "7"
+            continue
+        if actual == expected:
             print(f"Native converter amount matched {expected!r}")
             break
     time.sleep(0.3)
