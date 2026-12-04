@@ -250,7 +250,7 @@ export function createHttpHandler(options: HttpApiOptions): HttpHandler {
   };
   const requireSpotMarket = (symbol: string | undefined) => {
     const spot = requireSandboxSpot();
-    if (symbol !== spot.settlement.market().symbol) throw new AppError(ErrorCodes.UNKNOWN_SYMBOL, 'Unknown independent spot market', 404);
+    spot.getSettlement(symbol ?? '');
     return spot;
   };
   /** The futures simulator behind its admin flag: off answers 403 FEATURE_DISABLED (same shape as the AI flag). */
@@ -267,6 +267,7 @@ export function createHttpHandler(options: HttpApiOptions): HttpHandler {
     const decision = orderLimiter.take(`user:${userId}`);
     if (!decision.allowed) throw new AppError(ErrorCodes.RATE_LIMITED, 'Too many orders, slow down', 429, { retryAfterMs: decision.retryAfterMs });
   };
+  const portfolioLimiter = new RateLimiter({ capacity: 3, refillPerSec: 1 / 10, maxKeys: 50_000, now });
   const authLimiter = new RateLimiter({ capacity: config.auth.rateLimit.capacity, refillPerSec: config.auth.rateLimit.perMinute / 60, maxKeys: 50_000, now });
   const cors = new Set(config.api.corsAllowedOrigins);
 
@@ -420,7 +421,7 @@ function symbolFilter(url: URL): string | null {
   const staff = (auth: AuthContext, permission: Permission, ip: string | null) => {
     const admin = options.admin;
     if (admin === undefined) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
-    admin.require(auth.userId, permission, ip, accounts.mfaService?.enabledFor(auth.userId) ?? false, accounts.sessionSecondFactor(auth.sessionId) !== null);
+    admin.require(auth.userId, permission, ip, accounts.mfaService?.enabledFor(auth.userId) ?? false, accounts.sessionSecondFactor(auth.sessionId, auth.userId) !== null);
     return admin;
   };
   /** Critical staff actions: the password again (with the re-check lockout). */
@@ -484,13 +485,13 @@ function symbolFilter(url: URL): string | null {
       method: 'GET',
       pattern: /^\/v1\/exchange\/markets$/,
       auth: false,
-      handler: () => ok({ items: [requireSandboxSpot().settlement.market()] }),
+      handler: () => ok({ items: requireSandboxSpot().markets() }),
     },
     {
       method: 'GET',
       pattern: /^\/v1\/exchange\/markets\/([^/]+)\/book$/,
       auth: false,
-      handler: ({ params }) => ok(requireSpotMarket(params[0]).settlement.snapshot()),
+      handler: ({ params }) => ok(requireSpotMarket(params[0]).getSettlement(params[0] ?? '').snapshot()),
     },
     {
       method: 'GET',
@@ -533,12 +534,45 @@ function symbolFilter(url: URL): string | null {
       },
       {
         method: 'GET',
+        pattern: /^\/v1\/exchange\/spot\/account-view$/,
+        auth: true,
+        handler: ({ auth, url }) => ok(requireSandboxSpot().accountView(auth.userId, intParam(url, 'limit', 5, 1, 200))),
+      },
+      {
+        method: 'GET',
+        pattern: /^\/v1\/exchange\/spot\/portfolio-history$/,
+        auth: true,
+        handler: ({ auth }) => ok(requireSandboxSpot().portfolioHistory(auth.userId)),
+      },
+      {
+        method: 'POST',
+        pattern: /^\/v1\/exchange\/spot\/portfolio-history$/,
+        auth: true,
+        handler: async ({ auth, body }) => {
+          const decision = portfolioLimiter.take(`user:${auth.userId}`);
+          if (!decision.allowed) throw new AppError(ErrorCodes.RATE_LIMITED, 'Too many portfolio captures', 429, { retryAfterMs: decision.retryAfterMs });
+          const reader = await body();
+          reader.finish();
+          notInMaintenance();
+          return ok(requireSandboxSpot().capturePortfolioSnapshot(auth.userId));
+        },
+      },
+      {
+        method: 'GET',
         pattern: /^\/v1\/exchange\/spot\/executions$/,
         auth: true,
         handler: ({ auth, url }) => {
           const before = url.searchParams.get('before');
           if (before !== null && !isSpotSequence(before)) throw badRequest('before must be an execution cursor returned by the previous page');
-          return ok(requireSandboxSpot().executions(auth.userId, before, intParam(url, 'limit', 50, 1, 200)));
+          const symbol = url.searchParams.get('symbol');
+          const side = url.searchParams.get('side');
+          const role = url.searchParams.get('role');
+          if (symbol !== null && !/^[A-Z0-9]{2,24}$/.test(symbol)) throw badRequest('Invalid execution symbol');
+          if (side !== null && side !== 'BUY' && side !== 'SELL') throw badRequest('Invalid execution side');
+          if (role !== null && role !== 'maker' && role !== 'taker') throw badRequest('Invalid execution role');
+          return ok(requireSandboxSpot().executions(auth.userId, before, intParam(url, 'limit', 50, 1, 200), {
+            ...(symbol !== null ? { symbol } : {}), ...(side !== null ? { side } : {}), ...(role !== null ? { role } : {}),
+          }));
         },
       },
       {
@@ -591,7 +625,7 @@ function symbolFilter(url: URL): string | null {
           const key = reader.string('clientRequestId', SPOT_REQUEST_ID);
           reader.finish();
           const spot = requireSandboxSpot();
-          const receipt = spot.enqueue(auth.userId, key, { kind: 'cancel', symbol: spot.settlement.market().symbol, orderId });
+          const receipt = spot.enqueue(auth.userId, key, { kind: 'cancel', symbol: spot.cancelSymbol(auth.userId, orderId, key), orderId });
           return ok(receipt, receipt.state === 'PENDING' ? 202 : 200);
         },
       },

@@ -87,6 +87,7 @@ export class Decimal {
   }
 
   private static align(a: Decimal, b: Decimal): [bigint, bigint, number] {
+    if (a.scale === b.scale) return [a.coef, b.coef, a.scale];
     const scale = Math.max(a.scale, b.scale);
     return [a.coef * pow10(scale - a.scale), b.coef * pow10(scale - b.scale), scale];
   }
@@ -128,6 +129,7 @@ export class Decimal {
   }
 
   cmp(other: Decimal): -1 | 0 | 1 {
+    if (this.scale === other.scale) return this.coef < other.coef ? -1 : this.coef > other.coef ? 1 : 0;
     const [x, y] = Decimal.align(this, other);
     return x < y ? -1 : x > y ? 1 : 0;
   }

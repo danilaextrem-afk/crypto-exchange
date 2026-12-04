@@ -1211,4 +1211,35 @@ CREATE TABLE exchange_spot_deposits (
 ) STRICT;
 `,
   },
+  {
+    version: 38,
+    name: 'independent sandbox spot open orders per account index',
+    sql: `
+CREATE INDEX exchange_spot_orders_open_account ON exchange_spot_orders(account_id) WHERE resting <> '0';
+`,
+  },
+  {
+    version: 39,
+    name: 'bind sanctions screening to KYC session',
+    sql: `
+ALTER TABLE compliance_screening ADD COLUMN kyc_provider_ref TEXT;
+`,
+  },
+  {
+    version: 40,
+    name: 'private sandbox spot daily portfolio snapshots',
+    sql: `
+CREATE TABLE exchange_spot_portfolio_snapshots (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  day INTEGER NOT NULL CHECK(day BETWEEN 0 AND 100000000),
+  captured_at INTEGER NOT NULL CHECK(captured_at BETWEEN 0 AND 8640000000000000),
+  quote_asset TEXT NOT NULL,
+  market_scope TEXT NOT NULL,
+  subtotal TEXT NOT NULL,
+  unpriced INTEGER NOT NULL CHECK(unpriced BETWEEN 0 AND 8),
+  CHECK(day = captured_at / 86400000),
+  PRIMARY KEY(user_id, day)
+) STRICT;
+`,
+  },
 ];
