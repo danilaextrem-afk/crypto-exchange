@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { ApiError, createMemoryTokenStore, VeltrixApi, WEB_COOKIE_SESSION } from '../client';
-import { independentSpotSequence, parseIndependentSpotBalances, parseIndependentSpotOrders } from '../independentSpotAccount';
+import { independentSpotSequence, parseIndependentSpotBalances, parseIndependentSpotOrders, parseIndependentSpotAccountView } from '../independentSpotAccount';
 
 const exact = '9007199254740993';
 const row = {
@@ -103,4 +103,33 @@ test('an aborted private request cannot clear a valid session on a late 401', as
   finish(Response.json({ ok: false, error: { code: 'UNAUTHORIZED', message: 'Expired' } }, { status: 401 }));
   await assert.rejects(request, (error) => error instanceof ApiError && error.code === 'NETWORK');
   assert.equal(await api.hasSession(), true);
+});
+
+test('combined private snapshot validates both sections and discards responses across cookie sessions', async () => {
+  const view = { balances: [balance], serverTime: 1, orders: { items: [row], nextCursor: null } };
+  assert.equal(parseIndependentSpotAccountView(view, 5)?.orders.items[0]?.id, exact);
+  assert.equal(parseIndependentSpotAccountView({ ...view, orders: { items: [row, row], nextCursor: null } }, 5), null);
+  assert.equal(parseIndependentSpotAccountView({ ...view, balances: [] , serverTime: -1 }, 5), null);
+  let start!: () => void;
+  let finish!: (response: Response) => void;
+  const began = new Promise<void>(resolve => { start = resolve; });
+  const first = new Promise<Response>(resolve => { finish = resolve; });
+  let reads = 0;
+  const api = new VeltrixApi({
+    baseUrl: 'https://veltrix.example', tokens: createMemoryTokenStore(WEB_COOKIE_SESSION),
+    fetchImpl: async (input) => {
+      if (String(input).endsWith('/auth/login')) return success({ session: { token: WEB_COOKIE_SESSION } });
+      assert.equal(new URL(String(input)).pathname, '/v1/exchange/spot/account-view');
+      assert.equal(new URL(String(input)).searchParams.get('limit'), '5');
+      if (reads++ === 0) { start(); return first; }
+      return success({ ...view, balances: [{ ...balance, available: '2' }], orders: { items: [], nextCursor: null } });
+    },
+  });
+  const old = api.independentSpotAccountView(5);
+  await began;
+  await api.login('next@example.test', 'test-session');
+  finish(success(view));
+  await assert.rejects(old, (error) => error instanceof ApiError && error.code === 'NETWORK');
+  assert.equal((await api.independentSpotAccountView(5)).balances[0]?.available, '2');
+  assert.deepEqual((await api.independentSpotAccountView(5)).orders.items, []);
 });

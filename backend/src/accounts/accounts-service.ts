@@ -300,8 +300,12 @@ export class AccountsService {
    * LIVE trading: the second factor THIS session was authenticated with ('totp' after the TOTP step,
    * 'passkey' for a passkey sign-in or a passkey second step), or null for a password-only session.
    */
-  sessionSecondFactor(sessionId: string): 'totp' | 'passkey' | null {
-    const value = this.db.get<{ second_factor: string | null }>('SELECT second_factor FROM sessions WHERE id = ?', sessionId)?.second_factor ?? null;
+  sessionSecondFactor(sessionId: string, userId: string): 'totp' | 'passkey' | null {
+    const now = this.clock.now();
+    const value = this.db.get<{ second_factor: string | null }>(
+      'SELECT s.second_factor FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ? AND s.user_id = ? AND s.expires_at > ? AND s.created_at + ? > ? AND u.suspended_at IS NULL',
+      sessionId, userId, now, this.sessionMaxAgeMs, now,
+    )?.second_factor ?? null;
     return value === 'totp' || value === 'passkey' ? value : null;
   }
 

@@ -49,6 +49,20 @@ describe('Decimal against a BigInt reference', () => {
     }
   });
 
+  it('compares equal and different scales exactly against aligned BigInt coefficients', () => {
+    for (let i = 0; i < 2000; i++) {
+      const a = make(), b = make();
+      const scale = Math.max(a.scale, b.scale);
+      const left = a.coef * 10n ** BigInt(scale - a.scale);
+      const right = b.coef * 10n ** BigInt(scale - b.scale);
+      assert.equal(a.d.cmp(b.d), left < right ? -1 : left > right ? 1 : 0);
+      assert.equal(a.d.cmp(Decimal.parse(a.d.toString())), 0);
+    }
+    assert.equal(Decimal.parse('-0.01').cmp(Decimal.parse('-0.02')), 1);
+    assert.equal(Decimal.parse('0.100').cmp(Decimal.parse('0.1')), 0);
+    assert.equal(Decimal.parse('123456789012345678901234567890123456789').cmp(Decimal.parse('123456789012345678901234567890123456788')), 1);
+  });
+
   it('roundToScale and toFixed follow floor / ceil / half-up (ties away from zero), also for negatives', () => {
     for (let i = 0; i < 3000; i++) {
       const a = make();
