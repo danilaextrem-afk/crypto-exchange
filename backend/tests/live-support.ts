@@ -30,7 +30,10 @@ export function gatesReader(state: { text: string | null; signature?: string | n
 }
 
 export function gatesDoc(overrides: Record<string, unknown> = {}, venueEnv = 'testnet'): string {
-  const gate = (name: string) => ({ status: 'PASSED', evidence: [`docs/live/evidence/${name}.md`], signedBy: 'Test Owner', signedAt: '2026-01-01T00:00:00Z' });
+  const gate = (name: string) => ({
+    status: 'PASSED', evidence: [`docs/live/evidence/${name}.md`], signedBy: 'Test Owner',
+    signedAt: '2026-01-01T00:00:00Z', expiresAt: '2099-01-01T00:00:00Z',
+  });
   return JSON.stringify({ version: 1, venue: 'bybit', venueEnv, gates: { technical: gate('technical'), security: gate('security'), financial: gate('financial'), integration: gate('integration'), legal: gate('legal'), operations: gate('operations'), ...overrides } });
 }
 
