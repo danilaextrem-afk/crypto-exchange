@@ -106,6 +106,7 @@ export class StandardComplianceGate implements ComplianceGate {
     if (screened === null) reasons.push('SANCTIONS_NOT_SCREENED');
     else if (screened.status === 'MATCH') reasons.push('SANCTIONS_MATCH');
     else if (screened.status === 'POTENTIAL_MATCH') reasons.push('SANCTIONS_REVIEW_PENDING');
+    else if (screened.kycProviderRef === null || screened.kycProviderRef !== kyc.providerRefOf(userId)) reasons.push('SANCTIONS_NOT_SCREENED');
     else if (screened.screenedAt + config.screeningMaxAgeMs <= clock.now()) reasons.push('SANCTIONS_SCREENING_STALE');
 
     if (cases.hasOpen(userId)) reasons.push('COMPLIANCE_CASE_OPEN');
