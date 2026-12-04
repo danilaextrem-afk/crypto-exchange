@@ -180,11 +180,26 @@ export class LiveStore {
     return this.db.get("SELECT 1 FROM live_orders WHERE user_id = ? AND state IN ('CREATED', 'SENT', 'UNKNOWN', 'ACKED', 'UNTRIGGERED', 'PARTIALLY_FILLED') LIMIT 1", userId) !== undefined;
   }
 
-  /** Sum of the notional of today's (UTC) orders that may still trade or have traded. */
+  /**
+   * Conservative UTC-day exposure. Carry every still-open order into the new day,
+   * and retain orders closed today (including ambiguous no-record closes).
+   * Late reported trades count even for older terminal orders. Each order is
+   * counted once, and a definitive rejection without trades releases its budget.
+   */
   dailyNotional(userId: string | null, dayStart: number): Decimal {
-    const rows = userId === null
-      ? this.db.all<{ notional_estimate: string }>("SELECT notional_estimate FROM live_orders WHERE created_at >= ? AND (state <> 'REJECTED' OR reject_code = 'VENUE_NO_RECORD')", dayStart)
-      : this.db.all<{ notional_estimate: string }>("SELECT notional_estimate FROM live_orders WHERE user_id = ? AND created_at >= ? AND (state <> 'REJECTED' OR reject_code = 'VENUE_NO_RECORD')", userId, dayStart);
+    const scope = userId === null ? '' : 'o.user_id = ? AND ';
+    const args = userId === null ? [] : [userId];
+    const rows = this.db.all<{ notional_estimate: string }>(`
+      SELECT o.notional_estimate FROM live_orders o
+      WHERE ${scope}(
+        ((o.state <> 'REJECTED' OR o.reject_code = 'VENUE_NO_RECORD')
+          AND (o.created_at >= ? OR o.updated_at >= ?
+            OR o.state IN ('CREATED', 'SENT', 'UNKNOWN', 'ACKED', 'UNTRIGGERED', 'PARTIALLY_FILLED')))
+        OR EXISTS (
+          SELECT 1 FROM live_executions e WHERE e.order_id = o.id AND e.exec_type = 'Trade'
+            AND (e.exec_time >= ? OR e.recorded_at >= ?)
+        )
+      )`, ...args, dayStart, dayStart, dayStart, dayStart);
     return rows.reduce((sum, r) => sum.add(Decimal.parse(r.notional_estimate)), Decimal.ZERO);
   }
 
