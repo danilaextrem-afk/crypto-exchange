@@ -54,11 +54,16 @@ export function verifySpotBackupSchema(archive: DatabaseSync): void {
   if (spotMigrations.length !== LAST_SPOT_MIGRATION - FIRST_SPOT_MIGRATION + 1) {
     throw new Error('This build has no complete independent Spot migration contract');
   }
-  // Legacy v35 snapshots are supported. If either half of the optional v36
-  // enqueue-time migration is present, verify the marker and column together.
+  // Legacy v35/v36 snapshots are supported. Require each optional schema and
+  // migration marker together as soon as either is found.
   const enqueueTime = MIGRATIONS.find(({ version }) => version === 36)!;
+  const deposits = MIGRATIONS.find(({ version }) => version === 37)!;
   const hasTimestamp = columns(archive, 'exchange_spot_commands').some(c => c.name === 'enqueued_at');
-  const requiredMigrations = applied.get(36) || hasTimestamp ? [...spotMigrations, enqueueTime] : spotMigrations;
+  const objects = schemaObjects(archive);
+  const requiredMigrations = [...spotMigrations];
+  const hasDeposits = applied.get(37) || objects.some(({ name }) => name === 'exchange_spot_deposits' || name === 'exchange_spot_deposit_addresses');
+  if (applied.get(36) || hasTimestamp || hasDeposits) requiredMigrations.push(enqueueTime);
+  if (hasDeposits) requiredMigrations.push(deposits);
   for (const migration of requiredMigrations) {
     if (applied.get(migration.version)?.name !== migration.name) {
       incompatible('missing or mismatched migration ' + migration.version);
@@ -70,7 +75,7 @@ export function verifySpotBackupSchema(archive: DatabaseSync): void {
   const reference = new DatabaseSync(':memory:');
   try {
     for (const migration of requiredMigrations) reference.exec(migration.sql);
-    const actualObjects = new Map(schemaObjects(archive).map((obj) => [obj.name, obj]));
+    const actualObjects = new Map(objects.map((obj) => [obj.name, obj]));
     const strictTable = archive.prepare(
       "SELECT strict FROM pragma_table_list WHERE schema = 'main' AND name = ? AND type = 'table'",
     );

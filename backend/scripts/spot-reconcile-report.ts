@@ -69,6 +69,7 @@ export function reconcile(path: string) {
       spot_invalid_amount: 0,
       spot_locked_vs_orders: 0,
       spot_fees_vs_trades: 0,
+      spot_deposits_vs_journal: 0,
       spot_outbox_gapped_symbols: 0,
       spot_outbox_uncommitted_or_wrong_symbol: 0,
       spot_trade_event_missing_or_duplicate: 0,
@@ -87,7 +88,8 @@ export function reconcile(path: string) {
     // has no mutation functions, and SQLite itself independently rejects writes.
     checkSpotIntegrity(reader as Database, ({ check }) => {
       if (check !== 'spot_journal_vs_balance' && check !== 'spot_invalid_amount' &&
-          check !== 'spot_locked_vs_orders' && check !== 'spot_fees_vs_trades') throw new Error('Unknown invariant');
+          check !== 'spot_locked_vs_orders' && check !== 'spot_fees_vs_trades' &&
+          check !== 'spot_deposits_vs_journal') throw new Error('Unknown invariant');
       invariants[check] += 1;
     });
     invariants.spot_outbox_gapped_symbols = counts(`

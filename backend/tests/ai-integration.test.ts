@@ -330,7 +330,7 @@ describe('AI with a MOCKED provider: input validation, access and limits', () =>
   });
 
   it('per-minute limit per user, one question at a time per user, and a server-wide concurrency cap', async () => {
-    const limited = await aiStack(() => ({ AI_USER_REQUESTS_PER_MIN: '2' }));
+    const limited = await aiStack(() => ({ AI_USER_REQUESTS_PER_MIN: '2' }), { clock: new ManualClock() });
     const user = await register(limited.stack);
     const id = await conversation(limited, user, 'assistant');
     assert.equal((await send(limited, user, id, 'Раз')).status, 201);
@@ -348,15 +348,21 @@ describe('AI with a MOCKED provider: input validation, access and limits', () =>
     const b = await register(busy.stack);
     const aId = await conversation(busy, a, 'assistant');
     const bId = await conversation(busy, b, 'assistant');
-    busy.mock.queue({ delayMs: 600, text: 'Медленный ответ.' });
+    let releaseProvider = () => {};
+    const provider = new Promise<void>((resolve) => { releaseProvider = resolve; });
+    busy.mock.queue({ waitFor: provider, text: 'Медленный ответ.' });
     const slow = send(busy, a, aId, 'Долгий вопрос');
-    await waitFor(() => busy.mock.requests.length === 1, 3_000, 'first request at the provider');
-    const sameUser = await send(busy, a, aId, 'Ещё один');
-    assert.equal(sameUser.status, 429);
-    assert.equal(sameUser.body.error.details.limit, 'USER_BUSY');
-    const otherUser = await send(busy, b, bId, 'Параллельный');
-    assert.equal(otherUser.status, 429);
-    assert.equal(otherUser.body.error.details.limit, 'SERVER_BUSY');
+    try {
+      await waitFor(() => busy.mock.requests.length === 1, 5_000, 'first request at the provider');
+      const sameUser = await send(busy, a, aId, 'Ещё один');
+      assert.equal(sameUser.status, 429);
+      assert.equal(sameUser.body.error.details.limit, 'USER_BUSY');
+      const otherUser = await send(busy, b, bId, 'Параллельный');
+      assert.equal(otherUser.status, 429);
+      assert.equal(otherUser.body.error.details.limit, 'SERVER_BUSY');
+    } finally {
+      releaseProvider();
+    }
     assert.equal((await slow).status, 201);
     assert.equal((await send(busy, b, bId, 'Теперь можно')).status, 201);
   });

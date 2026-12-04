@@ -19,6 +19,8 @@ export function checkSpotIntegrity(db: Database, report: (violation: IntegrityVi
       report({ check: 'spot_invalid_amount', userId: null, asset: null, detail: 'spot journal or balance contains an invalid amount' });
     }
 
+    checkDeposits(db, report);
+
     const totals = new Map<string, Total>();
     const record = (accountId: string, asset: string, text: string, field: 'expected' | 'actual') => {
       const amount = Decimal.tryParse(text);
@@ -69,4 +71,35 @@ export function checkSpotIntegrity(db: Database, report: (violation: IntegrityVi
         detail: fees ? 'spot fee account differs from recorded trade fees' : 'spot locked funds differ from open orders' });
     }
   });
+}
+
+function checkDeposits(db: Database, report: (violation: IntegrityViolation) => void): void {
+  const installed = db.all("SELECT name FROM sqlite_schema WHERE type = 'table' AND name = 'exchange_spot_deposits'");
+  if (installed.length === 0) {
+    // Older backups have no deposit tables and cannot contain credits issued by the new service.
+    for (const credit of db.iterate<{ accountId: string; asset: string }>(
+      "SELECT to_account AS accountId, asset FROM exchange_spot_journal WHERE reference GLOB 'sandbox-deposit:*'",
+    )) {
+      report({ check: 'spot_deposits_vs_journal', userId: credit.accountId, asset: credit.asset, detail: 'spot deposit credit has no operation' });
+    }
+    return;
+  }
+  for (const deposit of db.iterate<{ accountId: string; asset: string }>(`
+    SELECT a.account_id AS accountId, a.asset
+    FROM exchange_spot_deposits d JOIN exchange_spot_deposit_addresses a USING(address)
+    LEFT JOIN exchange_spot_journal j ON j.reference = 'sandbox-deposit:' || d.tx_id AND j.line = 0
+    WHERE d.credited = 1 AND (
+      j.from_account IS NOT '@sandbox' OR j.from_bucket IS NOT 'ISSUANCE' OR
+      j.to_account IS NOT a.account_id OR j.to_bucket IS NOT 'AVAILABLE' OR j.asset IS NOT a.asset OR j.amount IS NOT d.amount
+    )
+  `)) {
+    report({ check: 'spot_deposits_vs_journal', userId: deposit.accountId, asset: deposit.asset, detail: 'spot deposit credit differs from recorded operation' });
+  }
+  for (const credit of db.iterate<{ accountId: string; asset: string }>(`
+    SELECT j.to_account AS accountId, j.asset FROM exchange_spot_journal j
+    LEFT JOIN exchange_spot_deposits d ON d.tx_id = substr(j.reference, length('sandbox-deposit:') + 1)
+    WHERE j.reference GLOB 'sandbox-deposit:*' AND (d.credited IS NOT 1 OR j.line <> 0)
+  `)) {
+    report({ check: 'spot_deposits_vs_journal', userId: credit.accountId, asset: credit.asset, detail: 'spot deposit credit has no matching credited operation' });
+  }
 }

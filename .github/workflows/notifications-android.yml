@@ -1,7 +1,7 @@
 name: Android notification read recovery
 on:
   push:
-    branches: [integration/veltrix-2.0-rc1]
+    branches: ['integration/veltrix-2.0-rc*']
   pull_request:
     branches: [dev2/dot-frontend/watchlist-return-all, dev2/dot-frontend/notifications-read-retry]
     paths: ['mobile/src/notifications/**', 'mobile/src/priceAlerts/**', 'tools/android-e2e/price-alerts/**', 'tools/android-e2e/notifications/**', '.github/workflows/notifications-android.yml']

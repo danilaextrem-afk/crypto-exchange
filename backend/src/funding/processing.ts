@@ -1,10 +1,9 @@
 /**
  * Phase 12 — the rules of deposit and withdrawal processing, as pure state machines.
  *
- * SANDBOX ONLY. These rules are not connected to user balances, to the HTTP API or to any network:
- * they exist so that the processing can be designed, reviewed and tested before any real integration
- * is allowed (see docs/phase-12/WALLET-ARCHITECTURE.md). Each function takes the stored operation and
- * what was observed, and returns the next operation plus the ledger effects it WOULD have.
+ * SANDBOX ONLY. These rules have no HTTP, network or production balance access. Each function
+ * takes the stored operation and what was observed, and returns the next operation and effects.
+ * The offline Spot deposit service applies deposit effects to synthetic balances only.
  *
  * Properties the tests prove:
  *  - a deposit is credited once, only after `finality` confirmations, and never before;
@@ -18,7 +17,7 @@ import { Decimal } from '../common/decimal.ts';
 import { BroadcastRejectedError } from './chain-adapter.ts';
 import type { BroadcastAssociation, ChainAdapter, ChainTransfer } from './chain-adapter.ts';
 
-/** What the internal ledger would be asked to do. Never executed in this phase. */
+/** An exact accounting effect for the caller to apply atomically with the operation. */
 export type LedgerEffect =
   | { readonly kind: 'CREDIT'; readonly asset: string; readonly amount: Decimal }
   | { readonly kind: 'HOLD'; readonly asset: string; readonly amount: Decimal }
