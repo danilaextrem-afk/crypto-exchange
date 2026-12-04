@@ -214,6 +214,33 @@ describe('Review findings', () => {
     }
   });
 
+  it('records a LIVE gate transition once and keeps its log free of approval data', async () => {
+    const events: unknown[] = [];
+    const isolated = await liveHarness({ deps: {
+      audit: (event, context) => events.push({ event, details: context.details }),
+    } });
+    try {
+      await isolated.live.tick();
+      await isolated.live.tick();
+      isolated.flags.live_trading = false;
+      await isolated.live.tick();
+      await isolated.live.tick();
+      isolated.flags.live_trading = true;
+      await isolated.live.tick();
+
+      assert.deepEqual(events, [
+        { event: 'live.release_gate_changed', details: { venueEnv: 'testnet', open: true, reasons: '' } },
+        { event: 'live.release_gate_changed', details: { venueEnv: 'testnet', open: false, reasons: 'FLAG_LIVE_TRADING_OFF' } },
+        { event: 'live.release_gate_changed', details: { venueEnv: 'testnet', open: true, reasons: '' } },
+      ]);
+      const notices = isolated.logs.map((line) => JSON.parse(line)).filter((line) => line.event === 'live.release_gate_changed');
+      assert.deepEqual(notices.map((line) => line.level), ['info', 'warn', 'info']);
+      assert.ok(notices.every((line) => !JSON.stringify(line).includes('Test Owner')));
+    } finally {
+      await isolated.close();
+    }
+  });
+
   it('keeps LIVE closed after a newer signed release decision withdraws approval', async () => {
     const isolated = await liveHarness();
     try {

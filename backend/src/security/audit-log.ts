@@ -69,6 +69,7 @@ export type AuditEvent =
   | 'live.order_amend_requested'
   | 'live.order_cancel_requested'
   | 'live.reconciliation_issue'
+  | 'live.release_gate_changed'
   /** Compliance (KYC/AML readiness). */
   | 'compliance.kyc_started'
   | 'compliance.kyc_refused'
