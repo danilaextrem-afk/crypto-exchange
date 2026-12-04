@@ -111,6 +111,36 @@ try {
   mkdirSync(dirname(screenshot), { recursive: true });
   await page.screenshot({ path: screenshot });
 
+  // The sandbox only lists BTC; inject an ETH picker entry, never fake its book or trades.
+  const catalogUrl = base + '/v1/exchange/markets';
+  await page.route(catalogUrl, async route => {
+    const response = await route.fetch();
+    const payload = await response.json();
+    payload.data.items.push({ ...payload.data.items[0], symbol: 'ETHUSDT', base: 'ETH' });
+    await route.fulfill({ response, json: payload });
+  });
+  await page.getByRole('button', { name: 'Обновить рынок VeltriX' }).click();
+  await book.getByText('45000.01', { exact: true }).waitFor();
+  const btcBook = page.getByText('BTC/USDT · Стакан заявок', { exact: true });
+  const ethBook = page.getByText('ETH/USDT · Стакан заявок', { exact: true });
+  for (let i = 0; i < 2; i++) {
+    await page.getByText('ETH/USDT', { exact: true }).click();
+    await ethBook.waitFor();
+    await trades.getByText('Последние сделки · ETH/USDT', { exact: true }).waitFor();
+    assert.equal(await btcBook.count(), 0, 'Previous BTC book stayed mounted on ETH');
+    assert.equal(await book.getByText('45000.01', { exact: true }).count(), 0);
+    assert.equal(await trades.count(), 1);
+    await page.getByText('BTC/USDT', { exact: true }).click();
+    await btcBook.waitFor();
+    await book.getByText('45000.01', { exact: true }).waitFor();
+    await trades.getByText('Последние сделки · BTC/USDT', { exact: true }).waitFor();
+    assert.equal(await ethBook.count(), 0, 'Previous ETH book stayed mounted on BTC');
+    assert.equal(await btcBook.count(), 1);
+    assert.equal(await trades.count(), 1);
+  }
+  await page.unroute(catalogUrl);
+  console.log('PASS: after repeated BTC/ETH switches only the selected book and trades remain.');
+
   await page.route(base + bookPath, (route) => route.fulfill({ status: 503,
     json: { ok: false, error: { code: 'FEATURE_DISABLED', message: 'Unavailable' } } }));
   await page.getByRole('button', { name: 'Обновить рынок VeltriX' }).click();
