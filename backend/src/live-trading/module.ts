@@ -41,6 +41,7 @@ export const CLOSED_LIVE_CONFIG: LiveConfig = {
   gatesFileSha256: undefined,
   gatesPublicKey: undefined,
   gatesSignatureFile: undefined,
+  gatesAuthorityFile: undefined,
   allowedSymbols: [],
   derivativesEnabled: false,
   maxOrderNotional: Decimal.parse('100'),
