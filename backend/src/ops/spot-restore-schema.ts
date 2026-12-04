@@ -59,13 +59,16 @@ export function verifySpotBackupSchema(archive: DatabaseSync): void {
   const deposits = MIGRATIONS.find(({ version }) => version === 37)!;
   const openAccountIndex = MIGRATIONS.find(({ version }) => version === 38)!;
   const withdrawals = MIGRATIONS.find(({ version }) => version === 43)!;
+  const releaseSequence = MIGRATIONS.find(({ version }) => version === 48)!;
   const hasTimestamp = columns(archive, 'exchange_spot_commands').some(c => c.name === 'enqueued_at');
   const objects = schemaObjects(archive);
   const requiredMigrations = [...spotMigrations];
-  const oldWithdrawalMarker = applied.get(38)?.name === withdrawals.name && !applied.get(43);
-  const hasWithdrawals = oldWithdrawalMarker || applied.get(43) ||
+  const marker43 = applied.get(43);
+  const currentWithdrawalMarker = marker43 !== undefined && marker43.name !== releaseSequence.name;
+  const oldWithdrawalMarker = applied.get(38)?.name === withdrawals.name && !currentWithdrawalMarker;
+  const hasWithdrawals = oldWithdrawalMarker || currentWithdrawalMarker ||
     objects.some(({ name }) => name.startsWith('exchange_spot_withdrawal'));
-  const hasOpenIndex = (!oldWithdrawalMarker && applied.get(38)) || applied.get(43) ||
+  const hasOpenIndex = (!oldWithdrawalMarker && applied.get(38)) || currentWithdrawalMarker ||
     objects.some(({ name }) => name === 'exchange_spot_orders_open_account');
   const hasDeposits = hasOpenIndex || hasWithdrawals || applied.get(37) ||
     objects.some(({ name }) => name === 'exchange_spot_deposits' || name === 'exchange_spot_deposit_addresses');

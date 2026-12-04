@@ -34,7 +34,7 @@ export function gatesDoc(overrides: Record<string, unknown> = {}, venueEnv = 'te
     status: 'PASSED', evidence: [`docs/live/evidence/${name}.md`], signedBy: 'Test Owner',
     signedAt: '2026-01-01T00:00:00Z', expiresAt: '2099-01-01T00:00:00Z',
   });
-  return JSON.stringify({ version: 1, venue: 'bybit', venueEnv, gates: { technical: gate('technical'), security: gate('security'), financial: gate('financial'), integration: gate('integration'), legal: gate('legal'), operations: gate('operations'), ...overrides } });
+  return JSON.stringify({ version: 1, sequence: 1, venue: 'bybit', venueEnv, gates: { technical: gate('technical'), security: gate('security'), financial: gate('financial'), integration: gate('integration'), legal: gate('legal'), operations: gate('operations'), ...overrides } });
 }
 
 export function liveConfig(mock: MockBybitV5 | null, env: Record<string, string> = {}): LiveConfig {

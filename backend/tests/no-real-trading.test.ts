@@ -158,11 +158,20 @@ describe('Guard 2: closed by default, nothing sent', () => {
       h.flags.live_trading = true;
       h.gateFile.text = null;
       assert.ok(h.live.gates.global().reasons.some((r) => r.code === 'GATES_FILE_MISSING'));
-      for (const broken of [{ legal: { status: 'PENDING', evidence: ['x'], signedBy: 'A B', signedAt: '2026-01-01T00:00:00Z' } }, { security: { status: 'PASSED', evidence: [], signedBy: 'A B', signedAt: '2026-01-01T00:00:00Z' } }, { financial: { status: 'PASSED', evidence: ['doc'], signedBy: 'A B', signedAt: '2999-01-01T00:00:00Z' } }]) {
-        h.gateFile.text = JSON.stringify({ ...JSON.parse((await import('./live-support.ts')).gatesDoc()), gates: { ...JSON.parse((await import('./live-support.ts')).gatesDoc()).gates, ...broken } });
-        assert.equal(h.live.gates.global().open, false, JSON.stringify(broken));
+      const { gatesDoc } = await import('./live-support.ts');
+      const rejected = [
+        { gate: 'legal', change: { status: 'PENDING' } },
+        { gate: 'security', change: { evidence: [] } },
+        { gate: 'financial', change: { signedAt: '2999-01-01T00:00:00Z' } },
+      ];
+      for (const [index, { gate, change }] of rejected.entries()) {
+        const file = JSON.parse(gatesDoc());
+        file.sequence = index + 2;
+        Object.assign(file.gates[gate], change);
+        h.gateFile.text = JSON.stringify(file);
+        assert.deepEqual(h.live.gates.global().reasons, [{ code: 'GATE_NOT_PASSED', gate }]);
       }
-      h.gateFile.text = (await import('./live-support.ts')).gatesDoc({}, 'mainnet');
+      h.gateFile.text = gatesDoc({}, 'mainnet');
       assert.deepEqual(h.live.gates.global().reasons, [{ code: 'GATES_ENV_MISMATCH' }]);
     } finally {
       await h.close();

@@ -121,6 +121,10 @@ export interface MigrationResult {
 /** Migrations whose number changed after they were first published (see migrations.ts, version 11). */
 const RENUMBERED: ReadonlyArray<{ from: number; to: number; name: string }> = [
   { from: 10, to: 11, name: 'Phase 11: trading journal; percent price alerts' },
+  // Free 43 before moving the legacy Spot withdrawal marker into that slot.
+  { from: 43, to: 48, name: 'monotonic live release policy decisions' },
+  { from: 45, to: 48, name: 'monotonic live release policy decisions' },
+  { from: 46, to: 48, name: 'monotonic live release policy decisions' },
   { from: 38, to: 43, name: 'offline synthetic spot withdrawal reserves' },
 ];
 
