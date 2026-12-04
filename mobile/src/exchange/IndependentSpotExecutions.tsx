@@ -10,17 +10,20 @@ import { colors, spacing, typography } from '../theme';
 import { Card, Chip, Segmented } from '../ui/kit';
 import { spotExecutionsCsv } from '../api/spotExecutionReport';
 import { exportText } from '../trading/exportText';
+import { IndependentSpotAnalytics } from './IndependentSpotAnalytics';
 
 const PAGE_SIZE = 10;
 type Load = { kind: 'loading' | 'error' } | { kind: 'ready'; value: IndependentSpotExecutionPage };
 
 /** Mounted within the account-keyed component; no private data survives a logout/account switch. */
 export function IndependentSpotExecutions({ refreshVersion, hideBalances }: { refreshVersion: number; hideBalances: boolean }) {
+  const [analyticsOpen, setAnalyticsOpen] = useState(false);
   const [before, setBefore] = useState<string | null>(null);
   const [filter, setFilter] = useState<IndependentSpotExecutionFilter>({});
   const [markets, setMarkets] = useState<string[] | null>(null);
   const [marketError, setMarketError] = useState(false);
   const [marketAttempt, setMarketAttempt] = useState(0);
+  useEffect(() => { if (hideBalances) setAnalyticsOpen(false); }, [hideBalances]);
   useEffect(() => {
     const controller = new AbortController();
     setMarketError(false);
@@ -50,6 +53,10 @@ export function IndependentSpotExecutions({ refreshVersion, hideBalances }: { re
     <Segmented options={[{ value: 'all', label: 'Все роли' }, { value: 'maker', label: 'Maker' }, { value: 'taker', label: 'Taker' }] as const}
       value={filter.role ?? 'all'} accessibilityLabel="Роль исполнения"
       onChange={role => updateFilter({ ...filter, role: role === 'all' ? undefined : role })} />
+    <Button label={analyticsOpen && !hideBalances ? 'Скрыть статистику' : 'Показать статистику'} variant="secondary"
+      disabled={hideBalances} onPress={() => setAnalyticsOpen(open => !open)} />
+    {hideBalances && <Text style={styles.note}>Статистика недоступна, пока суммы скрыты.</Text>}
+    {analyticsOpen && !hideBalances && <IndependentSpotAnalytics key={JSON.stringify([filter.symbol, filter.side, filter.role])} filter={filter} />}
     {before !== null && <Button label="К последним исполнениям" variant="secondary" onPress={() => setBefore(null)} />}
     <ExecutionPage key={JSON.stringify([filter.symbol, filter.side, filter.role, before])} filter={filter} before={before} refreshVersion={refreshVersion} hideBalances={hideBalances} onOlder={setBefore} />
   </Card></View>;

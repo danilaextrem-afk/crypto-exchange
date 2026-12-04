@@ -140,6 +140,19 @@ test('mobile chart intervals and exclusive trade cursor work against committed l
     assert.deepEqual(await api.independentSpotExecutions(10, null, undefined, { symbol: btc.symbol, role: 'maker' }), { items: [], nextCursor: null });
     assert.deepEqual(await strangerApi.independentSpotExecutions(10, null, undefined, filter), { items: [], nextCursor: null });
     assert.equal((await buyer.independentSpotExecutions(10, null, undefined, { symbol: btc.symbol, role: 'maker' })).items[0]?.side, 'SELL');
+    const { spotExecutionAnalytics, SPOT_ANALYTICS_LIMIT } = await import(new URL('../../mobile/src/api/spotExecutionAnalytics.ts', import.meta.url).href) as typeof import('../../mobile/src/api/spotExecutionAnalytics.ts');
+    const report = spotExecutionAnalytics(await api.independentSpotExecutions(SPOT_ANALYTICS_LIMIT));
+    assert.equal(report.count, 3);
+    assert.equal(report.hasEarlier, false);
+    assert.deepEqual(report.markets.map(m => [m.symbol, m.buy.notional, m.sell.notional, m.maker, m.taker]),
+      [['BTCUSDT', '50', '0', 0, 1], ['ETHUSDT', '0', '400', 2, 0]]);
+    assert.deepEqual(report.fees, [{ asset: 'BTC', amount: '0.000002' }, { asset: 'USDT', amount: '0.4' }]);
+    const marketReport = spotExecutionAnalytics(await api.independentSpotExecutions(SPOT_ANALYTICS_LIMIT, null, undefined, filter));
+    assert.equal(marketReport.count, 2);
+    assert.deepEqual(marketReport.markets.map(m => m.symbol), [eth.symbol]);
+    assert.equal(marketReport.markets[0]?.sell.averagePrice, '2000');
+    assert.equal(spotExecutionAnalytics(await strangerApi.independentSpotExecutions(SPOT_ANALYTICS_LIMIT)).count, 0);
+
     for (const query of ['symbol=btc', 'side=buy', 'role=both', 'symbol=']) {
       assert.equal((await http(stack, '/v1/exchange/spot/executions?' + query, { headers: alice.auth })).status, 400);
     }
