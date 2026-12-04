@@ -191,7 +191,7 @@ describe('Phase 12 funding: sandbox only, not connected', () => {
   const sources = readdirSync(dir).filter((f) => f.endsWith('.ts')).map((f) => [f, readFileSync(new URL(f, dir), 'utf8')] as const);
 
   it('the wallet layer has no network, no keys and no real-network adapter', () => {
-    assert.deepEqual(sources.map(([f]) => f).sort(), ['chain-adapter.ts', 'processing.ts', 'sandbox-chain.ts', 'sandbox-spot-deposits.ts']);
+    assert.deepEqual(sources.map(([f]) => f).sort(), ['chain-adapter.ts', 'custody-reconciliation.ts', 'processing.ts', 'sandbox-chain.ts', 'sandbox-spot-deposits.ts', 'synthetic-custody-network.ts']);
     for (const [file, text] of sources) {
       // The simulator namespaces synthetic IDs across restarts without generating any keys.
       const code = file === 'sandbox-chain.ts' ? text.replace("import { randomBytes } from 'node:crypto';", '') : text;
