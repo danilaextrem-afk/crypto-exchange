@@ -1,0 +1,11 @@
+appId: com.veltrix.app
+---
+- scrollUntilVisible:
+    element: ".*, Покупка, цена 45000[.]06 USDT, объём 0[.]001 BTC"
+    direction: UP
+    centerElement: true
+    timeout: 60000
+- assertNotVisible:
+    text: ".*, Покупка, цена 45000[.]06 USDT, объём 0[.]001 BTC"
+    index: 1
+- takeScreenshot: confirmed-tape

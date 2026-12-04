@@ -10,7 +10,7 @@ import { FakeBybitServer } from '../src/dev/fake-bybit-server.ts';
 import { base32Decode, hotp, totpStep } from '../src/security/totp.ts';
 import { InMemoryTestGeoIpProvider, InMemoryTestKycProvider, InMemoryTestScreeningProvider } from './compliance-test-providers.ts';
 import type { Stack, TestUser } from './e2e-support.ts';
-import { http, jsonPost, register, startStack, waitLive } from './e2e-support.ts';
+import { http, jsonPost, register, signInWithTotp, startStack, waitLive } from './e2e-support.ts';
 
 let bybit: FakeBybitServer;
 let stack: Stack;
@@ -41,17 +41,18 @@ const call = (method: string, path: string, user: TestUser | null, body?: unknow
 const C = '/v1/compliance';
 const A = '/v1/admin/compliance';
 
-async function withMfa(user: TestUser): Promise<void> {
+async function withMfa(user: TestUser): Promise<TestUser> {
   const setup = await http(stack, '/v1/me/mfa/setup', jsonPost({ password: user.password }, user.auth));
   assert.equal(setup.status, 200);
   const secret = setup.body.data.secret as string;
   const res = await http(stack, '/v1/me/mfa/enable', jsonPost({ code: hotp(base32Decode(secret), totpStep(clock.now()) - 1) }, user.auth));
   assert.equal(res.status, 200);
+  return signInWithTotp(stack, user, secret, clock.now());
 }
 async function staffUser(role: 'support' | 'moderator' | 'admin', mfa = true): Promise<TestUser> {
   const u = await register(stack);
   stack.app.db.run('INSERT INTO user_roles (user_id, role, granted_by, granted_at) VALUES (?, ?, ?, ?)', u.userId, role, 'test', clock.now());
-  if (mfa) await withMfa(u);
+  if (mfa) return withMfa(u);
   return u;
 }
 const ADMIN_PATHS: Array<[string, string]> = [

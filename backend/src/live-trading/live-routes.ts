@@ -11,6 +11,7 @@
  * There are no deposit, withdrawal or transfer routes: VeltriX holds no client funds.
  */
 import type { IncomingMessage } from 'node:http';
+import type { AuthContext } from '../accounts/accounts-service.ts';
 import { AppError, ErrorCodes } from '../common/errors.ts';
 import { RateLimiter } from '../common/rate-limiter.ts';
 import type { BodyReader } from '../common/validate.ts';
@@ -30,7 +31,7 @@ interface LiveCtx {
   readonly url: URL;
   readonly ip: string;
   readonly params: readonly string[];
-  readonly auth: { readonly userId: string; readonly sessionId: string };
+  readonly auth: AuthContext;
   body(): Promise<BodyReader>;
 }
 
@@ -47,7 +48,7 @@ export interface LiveRouteDeps<R> {
   /** Password re-check of a signed-in user (with the re-check lockout). */
   confirmPassword(userId: string, password: string, ip: string): Promise<unknown>;
   /** Staff gate (role + permission + two-factor sign-in). */
-  staff(userId: string, permission: 'flags.manage' | 'overview.read' | 'finance.read', ip: string): unknown;
+  staff(auth: AuthContext, permission: 'flags.manage' | 'overview.read' | 'finance.read', ip: string): unknown;
   audit(event: 'live.link_added' | 'live.link_removed' | 'live.order_placed' | 'live.order_amend_requested' | 'live.order_cancel_requested' | 'admin.flag_changed', context: { userId: string; ip: string; details?: Record<string, string | number | boolean | null> }): void;
   readonly now: () => number;
   /** Admin flag store (LIVE flags only). */
@@ -311,7 +312,7 @@ export function liveRoutes<R>(deps: LiveRouteDeps<R>): Array<LiveRoute<R>> {
       pattern: /^\/v1\/admin\/live\/flags$/,
       auth: true,
       handler: ({ auth, ip }) => {
-        deps.staff(auth.userId, 'overview.read', ip);
+        deps.staff(auth, 'overview.read', ip);
         return ok({ items: deps.flags.listLive() });
       },
     },
@@ -320,7 +321,7 @@ export function liveRoutes<R>(deps: LiveRouteDeps<R>): Array<LiveRoute<R>> {
       pattern: /^\/v1\/admin\/live\/flags\/([^/]+)$/,
       auth: true,
       handler: async ({ auth, ip, params, body }) => {
-        deps.staff(auth.userId, 'flags.manage', ip);
+        deps.staff(auth, 'flags.manage', ip);
         const key = params[0] ?? '';
         if (!(LIVE_FLAGS as readonly string[]).includes(key)) throw new AppError(ErrorCodes.NOT_FOUND, 'Not found', 404);
         const reader = await body();
@@ -342,7 +343,7 @@ export function liveRoutes<R>(deps: LiveRouteDeps<R>): Array<LiveRoute<R>> {
       auth: true,
       handler: ({ auth, ip }) => {
         // Per-user order mismatches with amounts: financial records, admin only (not support or moderators).
-        deps.staff(auth.userId, 'finance.read', ip);
+        deps.staff(auth, 'finance.read', ip);
         return ok({ issues: live.store.openIssues(), venue: live.rawVenue.health() });
       },
     },

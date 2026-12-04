@@ -11,7 +11,7 @@ import { cleanContent, cleanDisplayName, stripInvisible } from '../src/community
 import { FakeBybitServer } from '../src/dev/fake-bybit-server.ts';
 import { base32Decode, hotp, totpStep } from '../src/security/totp.ts';
 import type { Stack, TestUser } from './e2e-support.ts';
-import { http, jsonPost, register, startStack, waitLive } from './e2e-support.ts';
+import { http, jsonPost, register, signInWithTotp, startStack, waitLive } from './e2e-support.ts';
 
 let bybit: FakeBybitServer;
 let stack: Stack;
@@ -44,18 +44,19 @@ async function member(name?: string): Promise<{ user: TestUser; profileId: strin
   return { user, profileId: res.body.data.id as string };
 }
 
-async function withMfa(user: TestUser): Promise<void> {
+async function withMfa(user: TestUser): Promise<TestUser> {
   const setup = await http(stack, '/v1/me/mfa/setup', jsonPost({ password: user.password }, user.auth));
   assert.equal(setup.status, 200);
   const secret = setup.body.data.secret as string;
   const res = await http(stack, '/v1/me/mfa/enable', jsonPost({ code: hotp(base32Decode(secret), totpStep(clock.now()) - 1) }, user.auth));
   assert.equal(res.status, 200);
+  return signInWithTotp(stack, user, secret, clock.now());
 }
 
 async function moderator(role: 'moderator' | 'admin' = 'moderator'): Promise<{ user: TestUser; profileId: string }> {
   const m = await member();
   stack.app.db.run('INSERT INTO user_roles (user_id, role, granted_by, granted_at) VALUES (?, ?, ?, ?)', m.user.userId, role, 'test', clock.now());
-  await withMfa(m.user);
+  m.user = await withMfa(m.user);
   return m;
 }
 
@@ -271,7 +272,7 @@ describe('Community: access control (IDOR / BOLA)', () => {
     for (const [method, path, body] of attempts) assert.equal((await call(method, `${C}${path}`, plain.user, body)).status, 404, path);
     const support = await member();
     stack.app.db.run("INSERT INTO user_roles (user_id, role, granted_by, granted_at) VALUES (?, 'support', 't', ?)", support.user.userId, clock.now());
-    await withMfa(support.user);
+    support.user = await withMfa(support.user);
     for (const [method, path, body] of attempts) assert.equal((await call(method, `${C}${path}`, support.user, body)).status, 403, path);
     assert.equal((await call('GET', `${C}/posts/${p.id}`, plain.user)).status, 200, 'post is untouched');
   });
@@ -473,8 +474,7 @@ describe('Community: reports and moderation', () => {
 
 describe('Community: feature flag', () => {
   it('off: every community route answers the same 403 FEATURE_DISABLED as the ai flag; /v1/config says so; on again: it works', async () => {
-    const admin = await register(stack, { email: ADMIN });
-    await withMfa(admin);
+    const admin = await withMfa(await register(stack, { email: ADMIN }));
     const m = await member();
     const patch = (enabled: boolean) => call('PATCH', '/v1/admin/flags/community', admin, { enabled, password: admin.password });
     assert.equal((await patch(false)).status, 200);

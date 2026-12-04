@@ -1,3 +1,4 @@
+import { parseSpotHours } from './spotCandles.ts';
 import type { SpotLimit } from './spotLimit.ts';
 /**
  * Typed client for the VeltriX 1.0 API. One implementation for the whole app; every screen goes
@@ -11,7 +12,7 @@ import type { SpotLimit } from './spotLimit.ts';
  */
 import { independentSpotSequence, parseIndependentSpotBalances, parseIndependentSpotOrders } from './independentSpotAccount.ts';
 import type { IndependentSpotBalance, IndependentSpotOrderPage } from './independentSpotAccount.ts';
-import { parseIndependentSpotBook, parseIndependentSpotMarkets } from './independentSpot.ts';
+import { parseSpotExecutions, parseIndependentSpotBook, parseIndependentSpotMarkets } from './independentSpot.ts';
 import type { IndependentSpotBook, IndependentSpotMarket } from './independentSpot.ts';
 import type {
   AdminMeView,
@@ -417,6 +418,20 @@ export class VeltrixApi {
     const markets = parseIndependentSpotMarkets(data);
     if (markets === null) throw new ApiError('BAD_RESPONSE', 'Неверный формат списка рынков VeltriX.', 200);
     return markets;
+  }
+
+  async independentSpotCandles(symbol: string, signal?: AbortSignal) {
+    const data = await this.call<unknown>('GET', `/v1/exchange/markets/${encodeURIComponent(symbol)}/candles?interval=1h&limit=24`, { auth: false, signal });
+    const hours = parseSpotHours(data, symbol);
+    if (!hours) throw new ApiError('BAD_RESPONSE', 'Неверный формат свечей VeltriX.', 200);
+    return hours;
+  }
+
+  async independentSpotTrades(symbol: string, signal?: AbortSignal) {
+    const data = await this.call<unknown>('GET', `/v1/exchange/markets/${encodeURIComponent(symbol)}/trades?limit=5`, { auth: false, signal });
+    const rows = parseSpotExecutions(data, symbol);
+    if (!rows) throw new ApiError('BAD_RESPONSE', 'Неверный формат сделок VeltriX.', 200);
+    return rows;
   }
 
   async independentSpotBook(symbol: string, signal?: AbortSignal): Promise<IndependentSpotBook> {

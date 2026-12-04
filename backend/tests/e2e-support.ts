@@ -1,3 +1,5 @@
+import assert from 'node:assert/strict';
+import { base32Decode, hotp, totpStep } from '../src/security/totp.ts';
 import { request } from 'node:http';
 import { createApp } from '../src/app.ts';
 import type { App, AppDeps } from '../src/app.ts';
@@ -176,4 +178,15 @@ export function rawUpgrade(port: number, path: string, headers: Record<string, s
     req.on('error', reject);
     req.end();
   });
+}
+
+
+/** Obtain a new, second-factor-authenticated session, rather than elevating the enrolment token. */
+export async function signInWithTotp(stack: Stack, user: TestUser, secret: string, now = Date.now()): Promise<TestUser> {
+  const login = await http(stack, '/v1/auth/login', jsonPost({ email: user.email, password: user.password }));
+  assert.equal(login.body.error.code, 'MFA_REQUIRED');
+  const done = await http(stack, '/v1/auth/mfa', jsonPost({ challenge: login.body.error.details.challenge, code: hotp(base32Decode(secret), totpStep(now)) }));
+  assert.equal(done.status, 200, JSON.stringify(done.body));
+  const token = done.body.data.session.token as string;
+  return { ...user, token, auth: { authorization: `Bearer ${token}` } };
 }
