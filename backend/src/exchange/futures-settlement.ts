@@ -39,9 +39,6 @@ type Fill = {
   feePerSide: string;
 };
 
-const fillColumns = `CAST(maker_seq AS TEXT) AS maker, CAST(taker_seq AS TEXT) AS taker,
-  buyer, seller, quantity, price, margin_per_side AS marginPerSide, fee_per_side AS feePerSide`;
-
 function commandPayload(command: FuturesCommand): string {
   if (command?.kind === 'cancel' && typeof command.orderId === 'string' && command.orderId.length <= 19) {
     return JSON.stringify({ kind: 'cancel', orderId: command.orderId });
@@ -120,7 +117,11 @@ export class SandboxFuturesSettlement {
   }
 
   fills(): Fill[] {
-    return this.db.all<Fill>(`SELECT ${fillColumns} FROM exchange_futures_fills ORDER BY id`);
+    return this.db.all<Fill>(
+      `SELECT CAST(maker_seq AS TEXT) AS maker, CAST(taker_seq AS TEXT) AS taker,
+         buyer, seller, quantity, price, margin_per_side AS marginPerSide, fee_per_side AS feePerSide
+       FROM exchange_futures_fills ORDER BY id`,
+    );
   }
 
   enqueue(accountId: string, requestId: string, command: FuturesCommand) {
