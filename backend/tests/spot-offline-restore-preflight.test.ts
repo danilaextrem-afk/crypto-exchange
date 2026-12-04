@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -54,4 +55,53 @@ test('restore preflight reports backlog, rejects schema and accounting faults, a
   assert.equal(run(1).stages.schema, 'fail');
   writeFileSync(path, 'invalid header');
   assert.equal(run(1).stages.input, 'fail');
+});
+
+test('preflight rejects a different healthy backup when the operator pins its fingerprint', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'restore-preflight-fingerprint-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const cli = fileURLToPath(new URL('../scripts/spot-offline-restore-preflight.ts', import.meta.url));
+  const fixture = (name: string, units: string) => {
+    const file = join(dir, name);
+    const db = openDatabase(file);
+    try {
+      new SpotLedger(db).issueSandbox('seed', 'sandbox-wallet', 'BTC', units);
+      db.exec('PRAGMA journal_mode = DELETE');
+    } finally { db.close(); }
+    return file;
+  };
+  const expected = fixture('backup.sqlite', '1');
+  const unrelated = fixture('another.sqlite', '2');
+  const expectedBytes = readFileSync(expected);
+  const unrelatedBytes = readFileSync(unrelated);
+  const digest = createHash('sha256').update(expectedBytes).digest('hex');
+  const run = (file: string, ...args: string[]) => spawnSync(process.execPath,
+    ['--experimental-strip-types', '--no-warnings', cli, '--offline-copy', file, ...args],
+    { encoding: 'utf8', timeout: 10000 });
+  const unpinned = run(unrelated);
+  assert.ifError(unpinned.error);
+  assert.equal(unpinned.status, 0, unpinned.stderr);
+  assert.equal(JSON.parse(unpinned.stdout).stages.fingerprint, 'skipped');
+  const match = run(expected, '--sha256', digest.toUpperCase());
+  assert.ifError(match.error);
+  assert.equal(match.status, 0, match.stderr);
+  assert.equal(JSON.parse(match.stdout).stages.fingerprint, 'pass');
+  const mismatch = run(unrelated, '--sha256', digest);
+  assert.ifError(mismatch.error);
+  assert.equal(mismatch.status, 1, mismatch.stderr);
+  const rejected = JSON.parse(mismatch.stdout);
+  assert.equal(rejected.decision, 'NO-GO');
+  assert.equal(rejected.stages.fingerprint, 'fail');
+  assert.equal(rejected.stages.schema, 'skipped');
+  assert.equal(rejected.accounting, null);
+  assert.ok(!mismatch.stdout.includes(digest));
+  for (const args of [['--sha256'], ['--sha256', 'x'.repeat(64)], ['--other', digest]]) {
+    const invalid = run(expected, ...args);
+    assert.equal(invalid.status, 2);
+    assert.equal(invalid.stdout, '');
+    assert.match(invalid.stderr, /^Usage:/);
+  }
+  assert.deepEqual(readFileSync(expected), expectedBytes);
+  assert.deepEqual(readFileSync(unrelated), unrelatedBytes);
+  assert.deepEqual(readdirSync(dir).sort(), ['another.sqlite', 'backup.sqlite']);
 });
