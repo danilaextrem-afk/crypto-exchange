@@ -14,12 +14,15 @@ export function IndependentSpotPortfolioHistory() {
   const [window, setWindow] = useState<PortfolioHistoryWindow>(30);
   const active = useRef<AbortController | null>(null);
   const focused = useRef(false);
-  const load = useCallback((capture: boolean) => {
+  const load = useCallback((action: 'read' | 'capture' | 'enable' | 'disable') => {
     if (!focused.current || active.current) return;
     const controller = new AbortController();
     active.current = controller;
     setStatus({ kind: 'loading' });
-    void api.independentSpotPortfolioHistory(controller.signal, capture)
+    const request = action === 'enable' || action === 'disable'
+      ? api.setIndependentSpotPortfolioAutoCapture(action === 'enable', controller.signal)
+      : api.independentSpotPortfolioHistory(controller.signal, action === 'capture');
+    void request
       .then(history => { if (!controller.signal.aborted) setStatus({ kind: 'ready', history }); })
       .catch(() => { if (!controller.signal.aborted) setStatus({ kind: 'error' }); })
       .finally(() => { if (active.current === controller) active.current = null; });
@@ -30,7 +33,7 @@ export function IndependentSpotPortfolioHistory() {
       active.current?.abort(); active.current = null;
       setStatus({ kind: 'loading' });
     };
-    const start = () => { focused.current = true; load(false); };
+    const start = () => { focused.current = true; load('read'); };
     if (AppState.currentState === 'active' || AppState.currentState == null) start();
     const sub = AppState.addEventListener('change', state => { if (state === 'active') start(); else stop(); });
     return () => { sub.remove(); stop(); };
@@ -38,14 +41,21 @@ export function IndependentSpotPortfolioHistory() {
   const chart = status.kind === 'ready' ? spotPortfolioHistoryChart(status.history, window) : null;
   return <View style={styles.section} testID="independent-spot-portfolio-history">
     <Text style={styles.heading} accessibilityRole="header">История стоимости</Text>
-    <Text style={styles.note}>Сохраняйте текущую оценку вручную. Хранится до 90 дневных снимков (последний сохранённый за каждый UTC-день); показаны последние 90 календарных дней. Прошлые данные не восстанавливаются задним числом.</Text>
-    <Button label="Сохранить текущий снимок" variant="secondary" disabled={status.kind === 'loading'} onPress={() => load(true)} />
+    <Text style={styles.note}>Сохраняйте текущую оценку вручную или включите ежедневное автосохранение. Хранится до 90 дневных снимков (последний сохранённый за каждый UTC-день); показаны последние 90 календарных дней. Прошлые данные не восстанавливаются задним числом.</Text>
+    <Button label="Сохранить текущий снимок" variant="secondary" disabled={status.kind === 'loading'} onPress={() => load('capture')} />
     {status.kind === 'loading' && <LoadingState rows={1} message="Загружаем историю…" />}
     {status.kind === 'error' && <>
       <Text style={styles.note} accessibilityLiveRegion="polite">Не удалось получить или сохранить историю. Обновите список перед повтором.</Text>
-      <Button label="Обновить историю" variant="secondary" onPress={() => load(false)} />
+      <Button label="Обновить историю" variant="secondary" onPress={() => load('read')} />
     </>}
     {status.kind === 'ready' && chart && <>
+      {status.history.autoCapture === undefined ? <Text style={styles.note}>Автосохранение недоступно на этой версии сервера.</Text> : <>
+        <Text style={styles.heading}>{status.history.autoCapture ? 'Автосохранение включено' : 'Автосохранение выключено'}</Text>
+        <Text style={styles.note}>При включении сервер сохраняет снимок один раз за UTC-день, если его ещё нет. Работает без открытого приложения, пока сервер запущен. Скрытые балансы и обслуживание приостанавливают сохранение, пропущенные дни не заполняются.</Text>
+        <Button label={status.history.autoCapture ? 'Выключить автосохранение' : 'Включить автосохранение'}
+          variant="secondary" onPress={() => load(status.history.autoCapture ? 'disable' : 'enable')} />
+        <Button label="Обновить историю" variant="ghost" onPress={() => load('read')} />
+      </>}
       <View style={styles.picker}>{PORTFOLIO_HISTORY_WINDOWS.map(days => <Chip key={days} label={days + ' дн.'}
         selected={window === days} onPress={() => setWindow(days)} />)}</View>
       <Text style={styles.note}>Снимков: {chart.recorded} из {chart.days} дней · полных: {chart.complete}. Тестовые {status.history.quoteAsset}, не прибыль.</Text>

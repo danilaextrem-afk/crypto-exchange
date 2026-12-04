@@ -87,3 +87,103 @@ test('snapshot rows are capped at 90 days; future captures never overwrite newer
   const changed = new SandboxSpot(db, [btc, { ...btc, symbol: 'ETHUSDT', base: 'ETH' }], () => now);
   assert.deepEqual(changed.portfolioHistory('alice').items, []);
 });
+
+test('opt-in server timer captures while app is closed, honors maintenance/hidden balances and restart', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'veltrix-portfolio-auto-'));
+  const clock = new ManualClock(Date.parse('2026-12-01T10:00:00Z'));
+  const start = () => startStack('ws://127.0.0.1:1', { DATABASE_PATH: join(dir, 'sandbox.db'), MARKET_DATA_MODE: 'simulated' }, undefined, { clock, sandboxSpot: btc });
+  let stack = await start();
+  t.after(async () => { await stack.app.stop(); rmSync(dir, { recursive: true, force: true }); });
+  const alice = await register(stack);
+  const bob = await register(stack);
+  const read = async (auth: Record<string, string>) => (await http(stack, path, { headers: auth })).body.data;
+  const patch = (auth: Record<string, string>, body: unknown) => http(stack, path + '/auto', { ...jsonPost(body, auth), method: 'PATCH' });
+  assert.equal((await patch({}, { enabled: true })).status, 401);
+  assert.equal((await read(alice.auth)).autoCapture, false);
+  assert.equal((await patch(alice.auth, { enabled: 'true' })).status, 400);
+  assert.equal((await patch(alice.auth, { enabled: true, userId: 'bob' })).status, 400);
+  assert.equal((await patch(alice.auth, { enabled: true })).body.data.autoCapture, true);
+  assert.equal((await read(bob.auth)).autoCapture, false);
+  assert.equal((await patch(bob.auth, { enabled: true })).body.data.autoCapture, true);
+  assert.equal((await http(stack, '/v1/me/settings', { ...jsonPost({ hideBalances: true }, bob.auth), method: 'PATCH' })).status, 200);
+  stack.app.flags.set('maintenance', true, 'test');
+  clock.advance(60_000);
+  assert.deepEqual((await read(alice.auth)).items, []);
+  assert.equal((await patch(alice.auth, { enabled: true })).status, 503);
+  stack.app.flags.set('maintenance', false, 'test');
+  clock.advance(60_000);
+  const first = await read(alice.auth);
+  assert.equal(first.items.length, 1);
+  assert.equal(first.items[0].subtotal, '10000');
+  assert.equal(first.items[0].unpriced, 1);
+  assert.deepEqual((await read(bob.auth)).items, []);
+  clock.advance(60_000);
+  assert.deepEqual((await read(alice.auth)).items, first.items);
+  await stack.app.stop();
+  clock.advance(2 * DAY);
+  stack = await start(); // immediately processes today's due work, never backfills yesterday
+  const next = await read(alice.auth);
+  assert.equal(next.autoCapture, true);
+  assert.equal(next.items.length, 2);
+  assert.equal(next.items[1].day, next.items[0].day + 2);
+  assert.deepEqual((await read(bob.auth)).items, []);
+  stack.app.flags.set('maintenance', true, 'test');
+  assert.equal((await patch(alice.auth, { enabled: false })).body.data.autoCapture, false);
+  assert.equal((await read(alice.auth)).items.length, 2);
+  stack.app.flags.set('maintenance', false, 'test');
+  assert.equal((await http(stack, '/v1/me/delete', jsonPost({ password: bob.password }, bob.auth))).status, 200);
+  assert.equal(stack.app.db.get<{count:number}>('SELECT COUNT(*) AS count FROM exchange_spot_portfolio_auto')?.count, 0);
+});
+
+test('auto capture has a durable bounded batch, preserves manual day and skips suspended accounts', t => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  let now = 2000 * DAY + 1000;
+  const spot = new SandboxSpot(db, btc, () => now);
+  for (let i = 0; i < 20; i++) {
+    const id = 'user-' + String(i).padStart(2, '0');
+    db.run('INSERT INTO users (id,email,display_name,password_hash,created_at,updated_at,password_changed_at) VALUES (?,?,?,?,?,?,?)', id, id + '@example.com', 'T', 'x', 1, 1, 1);
+    spot.fund(id);
+    spot.setPortfolioAutoCapture(id, true);
+  }
+  const manuallySaved = spot.capturePortfolioSnapshot('user-00').items;
+  db.run('UPDATE users SET suspended_at = ? WHERE id = ?', now, 'user-01');
+  assert.equal(spot.processPortfolioAutoCaptureBatch(), 14);
+  assert.equal(spot.processPortfolioAutoCaptureBatch(), 4);
+  assert.equal(spot.processPortfolioAutoCaptureBatch(), 0);
+  assert.deepEqual(spot.portfolioHistory('user-00').items, manuallySaved);
+  assert.deepEqual(spot.portfolioHistory('user-01').items, []);
+  const next = db.get<{next_due_at:number}>('SELECT next_due_at FROM exchange_spot_portfolio_auto WHERE user_id = ?', 'user-00')!.next_due_at;
+  now += 1000;
+  spot.setPortfolioAutoCapture('user-00', true);
+  assert.equal(db.get<{next_due_at:number}>('SELECT next_due_at FROM exchange_spot_portfolio_auto WHERE user_id = ?', 'user-00')!.next_due_at, next);
+  spot.setPortfolioAutoCapture('user-02', false);
+  now = next;
+  assert.equal(spot.processPortfolioAutoCaptureBatch(), 15); // 16 due, one suspended
+  assert.equal(spot.processPortfolioAutoCaptureBatch(), 3);
+  assert.equal(spot.portfolioHistory('user-02').items.length, 1);
+  assert.equal(spot.portfolioHistory('user-00').items.length, 2);
+});
+
+test('failed auto capture defers one account without blocking others, then retries', t => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  let now = 3000 * DAY + 1;
+  const spot = new SandboxSpot(db, btc, () => now);
+  for (const id of ['a', 'b']) {
+    db.run('INSERT INTO users (id,email,display_name,password_hash,created_at,updated_at,password_changed_at) VALUES (?,?,?,?,?,?,?)', id, id + '@example.com', 'T', 'x', 1, 1, 1);
+    spot.fund(id);
+    spot.setPortfolioAutoCapture(id, true);
+  }
+  db.exec("CREATE TRIGGER test_spot_capture_failure BEFORE INSERT ON exchange_spot_portfolio_snapshots WHEN NEW.user_id = 'a' BEGIN SELECT RAISE(ABORT, 'test'); END;");
+  let failures = 0;
+  assert.equal(spot.processPortfolioAutoCaptureBatch(() => failures++), 1);
+  assert.equal(failures, 1);
+  assert.deepEqual(spot.portfolioHistory('a').items, []);
+  assert.equal(spot.portfolioHistory('b').items.length, 1);
+  assert.equal(spot.processPortfolioAutoCaptureBatch(), 0);
+  db.exec('DROP TRIGGER test_spot_capture_failure');
+  now += 5 * 60_000;
+  assert.equal(spot.processPortfolioAutoCaptureBatch(), 1);
+  assert.equal(spot.portfolioHistory('a').items.length, 1);
+});

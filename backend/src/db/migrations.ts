@@ -1242,4 +1242,15 @@ CREATE TABLE exchange_spot_portfolio_snapshots (
 ) STRICT;
 `,
   },
+  {
+    version: 41,
+    name: 'opt-in sandbox spot daily portfolio auto capture',
+    sql: `
+CREATE TABLE exchange_spot_portfolio_auto (
+  user_id TEXT PRIMARY KEY NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  next_due_at INTEGER NOT NULL CHECK(next_due_at BETWEEN 0 AND 8640000000000000)
+) STRICT;
+CREATE INDEX exchange_spot_portfolio_auto_due ON exchange_spot_portfolio_auto(next_due_at, user_id);
+`,
+  },
 ];

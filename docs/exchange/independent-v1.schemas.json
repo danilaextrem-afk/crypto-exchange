@@ -833,6 +833,9 @@
               "minimum": 0,
               "maximum": 8640000000000000
             },
+            "autoCapture": {
+              "type": "boolean"
+            },
             "items": {
               "type": "array",
               "maxItems": 90,

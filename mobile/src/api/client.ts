@@ -502,6 +502,15 @@ export class VeltrixApi {
     return history;
   }
 
+  async setIndependentSpotPortfolioAutoCapture(enabled: boolean, signal?: AbortSignal): Promise<IndependentSpotPortfolioHistoryData> {
+    const data = await this.call<unknown>('PATCH', '/v1/exchange/spot/portfolio-history/auto', {
+      body: { enabled }, signal, sessionVersion: this.sessionVersion,
+    });
+    const history = parseSpotPortfolioHistory(data);
+    if (history === null || history.autoCapture !== enabled) throw new ApiError('BAD_RESPONSE', 'Неверное состояние автосохранения VeltriX.', 200);
+    return history;
+  }
+
   async independentSpotBalances(signal?: AbortSignal): Promise<IndependentSpotBalance[]> {
     const data = await this.call<unknown>('GET', '/v1/exchange/accounts', { signal, sessionVersion: this.sessionVersion });
     const balances = parseIndependentSpotBalances(data);

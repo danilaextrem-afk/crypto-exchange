@@ -558,6 +558,19 @@ function symbolFilter(url: URL): string | null {
         },
       },
       {
+        method: 'PATCH',
+        pattern: /^\/v1\/exchange\/spot\/portfolio-history\/auto$/,
+        auth: true,
+        handler: async ({ auth, body }) => {
+          const reader = await body();
+          const enabled = reader.optionalBoolean('enabled');
+          reader.finish();
+          if (enabled === undefined) throw badRequest('enabled is required');
+          if (enabled) notInMaintenance();
+          return ok(requireSandboxSpot().setPortfolioAutoCapture(auth.userId, enabled));
+        },
+      },
+      {
         method: 'GET',
         pattern: /^\/v1\/exchange\/spot\/executions$/,
         auth: true,

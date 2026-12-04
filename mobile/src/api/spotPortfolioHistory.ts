@@ -5,7 +5,7 @@ export const PORTFOLIO_HISTORY_WINDOWS = [7, 30, 90] as const;
 export type PortfolioHistoryWindow = typeof PORTFOLIO_HISTORY_WINDOWS[number];
 const DAY_MS = 86_400_000;
 export interface PortfolioHistoryPoint { day: number; capturedAt: number; subtotal: string; unpriced: number }
-export interface IndependentSpotPortfolioHistoryData { quoteAsset: string; serverTime: number; items: PortfolioHistoryPoint[] }
+export interface IndependentSpotPortfolioHistoryData { quoteAsset: string; serverTime: number; items: PortfolioHistoryPoint[]; autoCapture?: boolean }
 function object(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
@@ -16,6 +16,7 @@ function integer(value: unknown, min: number, max: number): value is number {
 export function parseSpotPortfolioHistory(value: unknown): IndependentSpotPortfolioHistoryData | null {
   const body = object(value);
   if (!body || typeof body.quoteAsset !== 'string' || !/^[A-Z0-9]{2,24}$/.test(body.quoteAsset) ||
+      (body.autoCapture !== undefined && typeof body.autoCapture !== 'boolean') ||
       !integer(body.serverTime, 0, 8.64e15) || !Array.isArray(body.items) || body.items.length > 90) return null;
   const today = Math.floor(body.serverTime / DAY_MS);
   let previous = Math.max(-1, today - 90);
@@ -29,7 +30,7 @@ export function parseSpotPortfolioHistory(value: unknown): IndependentSpotPortfo
     previous = row.day;
     items.push({ day: row.day, capturedAt: row.capturedAt, subtotal: row.subtotal, unpriced: row.unpriced });
   }
-  return { quoteAsset: body.quoteAsset, serverTime: body.serverTime, items };
+  return { quoteAsset: body.quoteAsset, serverTime: body.serverTime, items, ...(typeof body.autoCapture === 'boolean' ? { autoCapture: body.autoCapture } : {}) };
 }
 
 function basisPoints(value: Decimal, peak: Decimal): number {

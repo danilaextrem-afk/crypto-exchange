@@ -67,3 +67,39 @@ test('late portfolio history response is discarded on cookie session switch', as
   finish(success(wire));
   await assert.rejects(old, (e) => e instanceof ApiError && e.code === 'NETWORK');
 });
+
+test('auto-capture preference is opt-in, strictly validated and authenticated', async () => {
+  assert.equal(parseSpotPortfolioHistory({ ...wire, autoCapture: 'true' }), null);
+  assert.equal(parseSpotPortfolioHistory(wire)?.autoCapture, undefined);
+  assert.equal(parseSpotPortfolioHistory({ ...wire, autoCapture: false })?.autoCapture, false);
+  let calls = 0;
+  const api = new VeltrixApi({ baseUrl: 'https://veltrix.example', tokens: createMemoryTokenStore('private'),
+    fetchImpl: async (input, init) => {
+      assert.equal(new URL(String(input)).pathname, '/v1/exchange/spot/portfolio-history/auto');
+      assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer private');
+      assert.equal(init?.method, 'PATCH');
+      const body = JSON.parse(String(init?.body));
+      assert.deepEqual(Object.keys(body), ['enabled']);
+      calls++;
+      return success({ ...wire, autoCapture: calls === 3 ? false : body.enabled });
+    } });
+  assert.equal((await api.setIndependentSpotPortfolioAutoCapture(true)).autoCapture, true);
+  assert.equal((await api.setIndependentSpotPortfolioAutoCapture(false)).autoCapture, false);
+  await assert.rejects(api.setIndependentSpotPortfolioAutoCapture(true), (e) => e instanceof ApiError && e.code === 'BAD_RESPONSE');
+});
+
+test('late opt-in result cannot be reused after cookie session changes', async () => {
+  let start!: () => void; let finish!: (response: Response) => void;
+  const began = new Promise<void>(resolve => { start = resolve; });
+  const pending = new Promise<Response>(resolve => { finish = resolve; });
+  const api = new VeltrixApi({ baseUrl: 'https://veltrix.example', tokens: createMemoryTokenStore(WEB_COOKIE_SESSION),
+    fetchImpl: async input => {
+      if (String(input).endsWith('/auth/login')) return success({ session: { token: WEB_COOKIE_SESSION } });
+      start(); return pending;
+    } });
+  const old = api.setIndependentSpotPortfolioAutoCapture(true);
+  await began;
+  await api.login('other@example.test', 'test-session');
+  finish(success({ ...wire, autoCapture: true }));
+  await assert.rejects(old, (e) => e instanceof ApiError && e.code === 'NETWORK');
+});
