@@ -191,8 +191,8 @@ try {
 
   // #38 lists one independent instrument. Inject only the second picker entry;
   // the subsequent ETH request goes to the real sandbox and must fail closed.
-  const catalogUrl = base + '/v1/exchange/markets';
-  await page.route(catalogUrl, async route => {
+  const candleCatalogUrl = base + '/v1/exchange/markets';
+  await page.route(candleCatalogUrl, async route => {
     const response = await route.fetch();
     const payload = await response.json();
     payload.data.items.push({ ...payload.data.items[0], symbol: 'ETHUSDT', base: 'ETH' });
@@ -206,7 +206,7 @@ try {
   assert.equal(await chart.count(), 1);
   assert.equal(await page.getByText('BTC/USDT · Часовые свечи', { exact: true }).count(), 0);
   assert.equal(await chart.getByText(details, { exact: false }).count(), 0);
-  await page.unroute(catalogUrl);
+  await page.unroute(candleCatalogUrl);
 
   await page.route(base + '/v1/exchange/availability', (route) => route.fulfill({ status: 200,
     json: { ok: true, data: { version: 1, capabilities: { spot: { state: 'CLOSED', reason: 'ENGINE_NOT_ENABLED' } } } } }));

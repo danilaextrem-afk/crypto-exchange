@@ -50,12 +50,12 @@ export function IndependentSpotMarket({ initialSymbol, onRefresh, onCommitted }:
         <ListRow key={row.symbol} title={pairName(row)} subtitle={selected?.symbol === row.symbol ? 'Выбрана' : undefined}
           onPress={() => setSelectedSymbol(row.symbol)} />
       )) : null}
-      {selected ? <SpotCandleChart key={`candles:${selected.symbol}`} market={selected} /> : null}
       {selected ? <OrderBook key={`book:${selected.symbol}`} market={selected} /> : null}
       {selected ? <RecentTrades key={`trades:${selected.symbol}`} market={selected} /> : null}
       {selected && state.status === 'signedIn' && api.sandboxOrderEntryEnabled ? (
         <SpotLimitForm key={state.user.id + selected.symbol} owner={state.user.id} market={selected} onCommitted={onCommitted} />
       ) : null}
+      {selected ? <SpotCandleChart key={`candles:${selected.symbol}`} market={selected} /> : null}
       <Button label="Обновить рынок VeltriX" variant="secondary" onPress={onRefresh} />
     </Card>
   );
