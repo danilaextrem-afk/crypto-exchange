@@ -1312,4 +1312,15 @@ CREATE TABLE exchange_futures_journal (
 ) STRICT;
 `,
   },
+  {
+    version: 48,
+    name: 'monotonic live release policy decisions',
+    sql: `
+CREATE TABLE live_release_sequences (
+  venue_env TEXT PRIMARY KEY NOT NULL CHECK(venue_env IN ('testnet', 'mainnet')),
+  sequence INTEGER NOT NULL CHECK(sequence BETWEEN 1 AND 9007199254740991),
+  digest TEXT NOT NULL CHECK(length(digest) = 64 AND digest NOT GLOB '*[^a-f0-9]*')
+) STRICT;
+`,
+  },
 ];

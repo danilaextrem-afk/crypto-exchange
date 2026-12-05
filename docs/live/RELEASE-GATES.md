@@ -27,9 +27,15 @@ The private key stays with the release owner, never on the server. **Today no ga
 File format:
 
 ```json
-{ "version": 1, "venue": "bybit", "venueEnv": "testnet",
+{ "version": 1, "sequence": 1, "venue": "bybit", "venueEnv": "testnet",
   "gates": { "technical": { "status": "PASSED", "evidence": ["link or document"], "signedBy": "Name, role", "signedAt": "2027-01-01T00:00:00Z", "expiresAt": "2027-07-01T00:00:00Z" }, "security": {…}, "financial": {…}, "integration": {…}, "legal": {…}, "operations": {…} } }
 ```
+
+Issue a strictly higher positive integer `sequence` for every changed policy, including withdrawals of approval. The service records the latest authenticated sequence and content digest per venue environment in SQLite. An exact document may be read repeatedly. Older sequences and different documents with the same sequence are rejected. The database and signed policy must be recovered together. The independent mainnet floor applies even after a restore to an older database.
+
+Mainnet also requires a detached signature over the same file at `<file>.approval.sig` using a different Ed25519 key. The approver's public key and externally maintained floor come from `LIVE_GATES_AUTHORITY_FILE` with the shape `{"publicKey":"<base64 SPKI DER>","minimumSequence":1}`. Mount that file read-only from deployment configuration maintained by the independent approver. Keep the two private keys under separate custody and outside the app and its backup. When approving a new policy or revoking a previous one, advance the floor together with releasing its two signatures. For a testnet deployment the same verification can be opted into with the authority file.
+
+When LIVE is enabled in configuration, the background worker emits `live.release_gate_changed` in the security audit and structured logs on startup and whenever the gate result changes. Closed decisions also use the existing `INCIDENT_WEBHOOK_URL` notifier and its cooldown when configured. The event contains the venue environment and reason codes. Investigate the matching release decision or feature flag before attempting recovery.
 
 Each criterion below must be checkable: a document, a test run, a signed agreement, a dashboard.
 
