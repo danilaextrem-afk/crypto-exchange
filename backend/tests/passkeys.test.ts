@@ -418,7 +418,7 @@ describe('Passkeys through the real server', () => {
     const token = login.body.data.session.token as string;
     const session = stack.app.accounts.authenticate(token);
     assert.ok(session);
-    assert.equal(stack.app.accounts.sessionSecondFactor(session.sessionId), 'passkey');
+    assert.equal(stack.app.accounts.sessionSecondFactor(session.sessionId, session.userId), 'passkey');
 
     const response = await http(stack, `/v1/me/passkeys/${removed.passkey.id}`, json('DELETE', { password: owner.password }, {
       authorization: `Bearer ${token}`,
@@ -426,7 +426,7 @@ describe('Passkeys through the real server', () => {
     assert.equal(response.status, 200);
     assert.deepEqual(response.body.data.passkeys.map((key: { id: string }) => key.id), [retained.passkey.id]);
     assert.ok(stack.app.accounts.authenticate(token), 'ordinary session is retained');
-    assert.equal(stack.app.accounts.sessionSecondFactor(session.sessionId), null);
+    assert.equal(stack.app.accounts.sessionSecondFactor(session.sessionId, session.userId), null);
   });
 
   it('second step: a passkey instead of the TOTP code; codes keep working; another account\'s passkey does not', async () => {
