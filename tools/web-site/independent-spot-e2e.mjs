@@ -251,14 +251,20 @@ try {
   await ethTab.click();
   await book.getByText('2100.01', { exact: true }).waitFor();
   await page.screenshot({ path: screenshot.replace(/\.png$/, '-multi-market.png') });
-  await page.setViewportSize({ width: 1440, height: 900 });
-  const chartBounds = await chart.boundingBox();
-  const ticketBounds = await form.boundingBox();
-  assert.ok(chartBounds && ticketBounds && chartBounds.x + chartBounds.width <= ticketBounds.x
-    && Math.abs(chartBounds.y - ticketBounds.y) <= 1, 'Desktop Spot chart and ticket must share the top row');
-  await page.screenshot({ path: screenshot.replace(/\.png$/, '-desktop.png') });
-  await page.setViewportSize({ width: 390, height: 844 });
-
+  const desktop = await browser.newContext({ viewport: { width: 1440, height: 900 }, storageState: await context.storageState() });
+  try {
+    const wide = await desktop.newPage();
+    wide.on('pageerror', (error) => errors.push(error.message));
+    await wide.goto(base + '/trade');
+    await wide.waitForFunction(() => {
+      const chart = document.querySelector('[data-testid="spot-hour-candles"]')?.getBoundingClientRect();
+      const ticket = document.querySelector('[data-testid="sandbox-limit-form"]')?.getBoundingClientRect();
+      return chart && ticket && chart.right <= ticket.left && Math.abs(chart.top - ticket.top) <= 1;
+    }, undefined, { timeout: 15_000 });
+    await wide.screenshot({ path: screenshot.replace(/\.png$/, '-desktop.png') });
+  } finally {
+    await desktop.close();
+  }
 
   // A transport failure on ETH never displays cached BTC data or silently switches markets.
   const ethBookUrl = base + '/v1/exchange/markets/ETHUSDT/book';
