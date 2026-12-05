@@ -15,19 +15,22 @@ import type { SpotStreamState } from '../api/spotMarketStream';
 import { Button, LoadingState } from '../components';
 import { colors, radius, sizes, spacing, typography } from '../theme';
 import { Card, Pill, SectionLabel } from '../ui/kit';
+import { useLayout } from '../ui/layout';
 import { tapHaptic } from '../ui/motion';
 import { formatTime } from '../utils/format';
 
 type Load<T> = { kind: 'loading' } | { kind: 'error' } | { kind: 'ready'; value: T };
 
-export function IndependentSpotMarket({ selectedSymbol, onSelectMarket, onRefresh, onCommitted, onHistoryChanged }: {
+export function IndependentSpotMarket({ selectedSymbol, onSelectMarket, onRefresh, onCommitted, onHistoryChanged, allowPlacement }: {
   selectedSymbol?: string;
+  allowPlacement: boolean;
   onSelectMarket: (symbol: string) => void;
   onCommitted: () => void;
   onHistoryChanged: () => void;
   onRefresh: () => void;
 }) {
   const { state } = useAuth();
+  const { desktop } = useLayout();
   const [markets, setMarkets] = useState<Load<Market[]>>({ kind: 'loading' });
   const [dataVersion, setDataVersion] = useState(0);
   const [depth, setDepth] = useState<SpotDepth>(5);
@@ -53,10 +56,13 @@ export function IndependentSpotMarket({ selectedSymbol, onSelectMarket, onRefres
   return (
     <Card style={styles.card}>
       <View style={styles.head}>
-        <SectionLabel>Собственный рынок</SectionLabel>
+        <View style={styles.marketTitle}>
+          <SectionLabel>СПОТ VELTRIX</SectionLabel>
+          <Text accessibilityRole="header" style={styles.pairTitle}>{selected ? pairName(selected) : 'Торговый терминал'}</Text>
+        </View>
         <Pill label="Тестовая среда" tone="warning" />
       </View>
-      <Text style={styles.body}>Стакан VeltriX. Только тестовые активы, без реальных средств.</Text>
+      <Text style={styles.body}>Заявки и сделки учитываются в тестовых активах.</Text>
       {markets.kind === 'loading' ? <LoadingState message="Загружаем торговые пары…" /> : null}
       {markets.kind === 'error' ? (
         <Text accessibilityLiveRegion="polite" style={styles.body}>Не удалось загрузить торговые пары VeltriX.</Text>
@@ -70,7 +76,7 @@ export function IndependentSpotMarket({ selectedSymbol, onSelectMarket, onRefres
           {markets.value.map((row) => {
             const active = selected?.symbol === row.symbol;
             return <Pressable key={row.symbol} testID={`spot-pair-${row.symbol}`} accessibilityRole="tab"
-              accessibilityState={{ selected: active }} accessibilityLabel={pairName(row)}
+              aria-selected={active} accessibilityState={{ selected: active }} accessibilityLabel={pairName(row)}
               onPress={() => { if (!active) { tapHaptic(); onSelectMarket(row.symbol); } }}
               style={({ pressed }) => [styles.pair, active && styles.pairActive, pressed && styles.pairPressed]}>
               <Text style={[styles.pairText, active && styles.pairTextActive]}>{pairName(row)}</Text>
@@ -78,12 +84,27 @@ export function IndependentSpotMarket({ selectedSymbol, onSelectMarket, onRefres
           })}
         </View>
       ) : null}
-      {selected ? <OrderBook key={`book:${selected.symbol}:${dataVersion}`} market={selected} onHistoryChanged={refreshHistory} depth={depth} onDepthChange={setDepth} /> : null}
-      {selected ? <RecentTrades key={`trades:${selected.symbol}`} market={selected} refreshVersion={dataVersion + historyVersion} /> : null}
-      {selected && state.status === 'signedIn' && api.sandboxOrderEntryEnabled ? (
-        <SpotLimitForm key={JSON.stringify([state.user.id, selected.symbol])} owner={state.user.id} market={selected} onCommitted={() => { setDataVersion((value) => value + 1); onCommitted(); }} />
+      {selected ? (
+        <View testID="independent-spot-terminal" style={[styles.terminal, desktop && styles.terminalWide]}>
+          <View style={[styles.module, desktop && styles.chartWide]}>
+            <SpotCandleChart key={selected.symbol} market={selected} refreshVersion={dataVersion + historyVersion} />
+          </View>
+          <View style={[styles.activity, desktop && styles.activityWide]}>
+            {allowPlacement && state.status === 'signedIn' && api.sandboxOrderEntryEnabled ? (
+              <View style={styles.module}>
+                <SpotLimitForm key={JSON.stringify([state.user.id, selected.symbol])} owner={state.user.id} market={selected}
+                  onCommitted={() => { setDataVersion(value => value + 1); onCommitted(); }} />
+              </View>
+            ) : null}
+            <View style={styles.module}>
+              <OrderBook key={`${selected.symbol}:${dataVersion}`} market={selected} onHistoryChanged={refreshHistory} depth={depth} onDepthChange={setDepth} />
+            </View>
+            <View style={styles.module}>
+              <RecentTrades key={selected.symbol} market={selected} refreshVersion={dataVersion + historyVersion} />
+            </View>
+          </View>
+        </View>
       ) : null}
-      {selected ? <SpotCandleChart key={`candles:${selected.symbol}`} market={selected} refreshVersion={dataVersion + historyVersion} /> : null}
       <Button label="Обновить рынок VeltriX" variant="secondary" onPress={onRefresh} />
     </Card>
   );
@@ -146,7 +167,7 @@ function OrderBook({ market, onHistoryChanged, depth, onDepthChange }: {
           <Text style={styles.body}>Снимок на {formatTime(new Date(displayed.serverTime))}</Text>
           <View style={styles.picker} accessibilityRole="tablist" accessibilityLabel="Глубина стакана">
             {SPOT_DEPTH_OPTIONS.map(value => <Pressable key={value} testID={'spot-depth-' + value}
-              accessibilityRole="tab" accessibilityState={{ selected: value === depth }} accessibilityLabel={value + ' уровней'}
+              accessibilityRole="tab" aria-selected={value === depth} accessibilityState={{ selected: value === depth }} accessibilityLabel={value + ' уровней'}
               onPress={() => onDepthChange(value)} style={[styles.pair, value === depth && styles.pairActive]}>
               <Text style={[styles.pairText, value === depth && styles.pairTextActive]}>{value}</Text>
             </Pressable>)}
@@ -268,6 +289,15 @@ function Side({ label, asset, quote, levels, total, available, side }: {
 
 const styles = StyleSheet.create({
   card: { gap: spacing.sm },
+  marketTitle: { gap: spacing.xs, flexShrink: 1 },
+  pairTitle: { ...typography.title, color: colors.textPrimary },
+  terminal: { gap: spacing.md },
+  terminalWide: { flexDirection: 'row', alignItems: 'flex-start' },
+  module: { minWidth: 0, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border,
+    borderRadius: radius.md, padding: spacing.md, backgroundColor: colors.surfaceSunken },
+  chartWide: { flex: 3 },
+  activity: { gap: spacing.sm, minWidth: 0 },
+  activityWide: { flex: 2 },
   picker: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs },
   pair: { minHeight: sizes.touchTarget, justifyContent: 'center', paddingHorizontal: spacing.md,
     borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surfaceSunken },

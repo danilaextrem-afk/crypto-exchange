@@ -155,7 +155,7 @@ function AccountContent({ hideBalances, owner, refreshVersion }: { hideBalances:
           <View style={styles.assetGrid}>{balances.value.balances.map((row) => {
             const allocation = spotAssetAllocation(row);
             return (
-            <View style={styles.assetTile} key={row.asset}>
+            <View style={styles.assetTile} key={row.asset} testID={'spot-balance-' + row.asset}>
               <View style={styles.assetHead}>
                 <View style={[styles.assetGlyph, row.asset === 'BTC' && styles.assetGlyphBtc]}>
                   <Text style={[styles.assetGlyphText, row.asset === 'BTC' && styles.assetGlyphTextBtc]}>

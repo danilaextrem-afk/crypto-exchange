@@ -6,21 +6,23 @@ import { VeltrixApi } from './client';
 import type { TokenStore } from './client';
 import { backend, isWebsite } from './config';
 import { MarketStream } from './marketStream';
+import { createBrowserTokenStore } from './browserTokenStore';
 
 const TOKEN_KEY = 'veltrix.session.v1';
 
 /**
  * The session token lives in the device's secure storage (Keychain on iOS, Keystore-backed
  * storage on Android). On the website the server keeps the token in an HttpOnly cookie that page
- * scripts can not read; local storage only remembers the marker "cookie" (= signed in), no secret.
+ * scripts can not read; browser storage holds the sign-in marker. The browser preview keeps its
+ * bearer token in memory for the lifetime of the page.
  */
 const secureTokens: TokenStore =
   Platform.OS === 'web'
-    ? {
+    ? createBrowserTokenStore({
         load: () => AsyncStorage.getItem(TOKEN_KEY),
         save: (token) => AsyncStorage.setItem(TOKEN_KEY, token),
         clear: () => AsyncStorage.removeItem(TOKEN_KEY),
-      }
+      }, isWebsite)
     : {
         load: () => SecureStore.getItemAsync(TOKEN_KEY),
         save: (token) => SecureStore.setItemAsync(TOKEN_KEY, token),

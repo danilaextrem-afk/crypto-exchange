@@ -115,6 +115,20 @@ async function waitEnabled(locator, timeout) {
 }
 const email = `anna.${Date.now()}@example.com`;
 const password = 'future-finance-1';
+const previewSessionKey = 'veltrix-preview:veltrix.session.v1';
+
+async function fixtureAccessToken() {
+  const response = await fetch(`${API}/v1/auth/login`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ email, password }),
+  });
+  if (!response.ok) throw new Error(`fixture sign-in: HTTP ${response.status}`);
+  const { data } = await response.json();
+  if (typeof data?.session?.token !== 'string') throw new Error('Fixture sign-in returned no session token');
+  return data.session.token;
+}
+
 /** Latest verification code e-mailed to `to` (from the local outbox the backend writes). */
 function lastCode(to) {
   const lines = readFileSync(join(dataDir, 'outbox.jsonl'), 'utf8').split('\n').filter((l) => l.trim() !== '');
@@ -349,7 +363,7 @@ try {
     await button('Скрыть RSI и полосы Боллинджера').click();
   });
   await step('price alert checked on the server reaches the notification center', async () => {
-    const token = await page.evaluate(() => localStorage.getItem('veltrix-preview:veltrix.session.v1'));
+    const token = await fixtureAccessToken();
     const res = await fetch(`${API}/v1/alerts`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify({ coinId: 'bitcoin', symbol: 'btc', name: 'Bitcoin', condition: 'above', targetPrice: '50000' }) });
     if (res.status !== 201) throw new Error(`alert not created: ${res.status}`);
     await page.locator('.tab', { hasText: 'Главная' }).click();
@@ -541,7 +555,11 @@ try {
   };
   await step('e-mail verification: AI stays closed until the code from the e-mail is entered (wrong code first)', async () => {
     await restartWith({ FAKE_AI: '1', FAKE_AI_DELAY_MS: '1800' });
+    if (await page.evaluate((key) => localStorage.getItem(key) !== null, previewSessionKey)) {
+      throw new Error('Preview session was persisted in browser storage');
+    }
     await page.reload();
+    await signIn();
     await page.locator('.tab', { hasText: 'Сервисы' }).click();
     await page.getByRole('button', { name: 'Профиль', exact: true }).click();
     await text('Подтвердите почту').waitFor({ timeout: 10_000 });
@@ -619,9 +637,8 @@ try {
   });
   await step('AI history survives an app restart: the last open dialog comes back', async () => {
     await page.reload();
-    // Like SecureStore on a phone, the session survives a restart; sign in only if it did not.
-    await Promise.race([page.locator('.tab', { hasText: 'Главная' }).waitFor({ timeout: 15_000 }), button('У меня есть аккаунт').waitFor({ timeout: 15_000 })]);
-    if (await button('У меня есть аккаунт').isVisible()) await signIn();
+    // Account history outlives the preview's in-memory session.
+    await signIn();
     await page.locator('.tab', { hasText: 'Сервисы' }).click();
     await page.getByRole('button', { name: 'Профиль', exact: true }).click();
     await button('AI Assistant').click();
@@ -745,8 +762,8 @@ try {
   });
   await step('session expiration: a session ended on the server sends the app back to sign-in, then sign-in works', async () => {
     // «Выйти на всех устройствах» from another device: every session of the account ends on the server.
-    const other = await fetch(`${API}/v1/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, password }) }).then((r) => r.json());
-    const res = await fetch(`${API}/v1/auth/logout-all`, { method: 'POST', headers: { authorization: `Bearer ${other.data.session.token}`, 'content-type': 'application/json' }, body: '{}' });
+    const token = await fixtureAccessToken();
+    const res = await fetch(`${API}/v1/auth/logout-all`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: '{}' });
     if (res.status !== 200) throw new Error(`logout-all ${res.status}`);
     const back = page.getByRole('button', { name: 'Назад' }).first();
     if (await back.isVisible()) await back.click();
@@ -806,6 +823,8 @@ try {
     await text('ВКЛ').waitFor({ timeout: 10_000 });
     await page.getByRole('button', { name: 'Назад' }).click();
     await page.getByRole('button', { name: 'Выйти', exact: true }).click();
+    await button('У меня есть аккаунт').waitFor();
+    await restartWith({ FAKE_AI: '1', ADMIN_EMAILS: email });
     await button('У меня есть аккаунт').click();
     await page.getByLabel('Почта').fill(email);
     await page.getByLabel('Пароль', { exact: true }).fill(password);
@@ -822,8 +841,6 @@ try {
     await page.locator('.tab', { hasText: 'Главная' }).waitFor({ timeout: 15_000 });
   });
   await step('final release: admin panel — role from ADMIN_EMAILS, overview, users, maintenance switched on and off with the password, security trail', async () => {
-    await restartWith({ FAKE_AI: '1', ADMIN_EMAILS: email });
-    await page.reload();
     await page.locator('.tab', { hasText: 'Сервисы' }).click();
     await page.getByRole('button', { name: 'Профиль', exact: true }).click();
     await button('Панель администратора').click();

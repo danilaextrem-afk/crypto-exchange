@@ -90,7 +90,7 @@ appId: com.veltrix.app
     timeout: 60000
 - tapOn: "Отправить тестовую заявку"
 - extendedWaitUntil:
-    visible: "Тестовая заявка № .* обработана."
+    visible: "№ .*: Неисполненный остаток размещён в стакане."
     timeout: 30000
 - takeScreenshot: bob-limit-submitted
 - scrollUntilVisible:
