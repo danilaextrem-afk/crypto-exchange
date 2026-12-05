@@ -250,7 +250,7 @@ export function createHttpHandler(options: HttpApiOptions): HttpHandler {
   };
   const requireSpotMarket = (symbol: string | undefined) => {
     const spot = requireSandboxSpot();
-    if (symbol !== spot.settlement.market().symbol) throw new AppError(ErrorCodes.UNKNOWN_SYMBOL, 'Unknown independent spot market', 404);
+    spot.getSettlement(symbol ?? '');
     return spot;
   };
   /** The futures simulator behind its admin flag: off answers 403 FEATURE_DISABLED (same shape as the AI flag). */
@@ -484,13 +484,13 @@ function symbolFilter(url: URL): string | null {
       method: 'GET',
       pattern: /^\/v1\/exchange\/markets$/,
       auth: false,
-      handler: () => ok({ items: [requireSandboxSpot().settlement.market()] }),
+      handler: () => ok({ items: requireSandboxSpot().markets() }),
     },
     {
       method: 'GET',
       pattern: /^\/v1\/exchange\/markets\/([^/]+)\/book$/,
       auth: false,
-      handler: ({ params }) => ok(requireSpotMarket(params[0]).settlement.snapshot()),
+      handler: ({ params }) => ok(requireSpotMarket(params[0]).getSettlement(params[0] ?? '').snapshot()),
     },
     {
       method: 'GET',
@@ -591,7 +591,7 @@ function symbolFilter(url: URL): string | null {
           const key = reader.string('clientRequestId', SPOT_REQUEST_ID);
           reader.finish();
           const spot = requireSandboxSpot();
-          const receipt = spot.enqueue(auth.userId, key, { kind: 'cancel', symbol: spot.settlement.market().symbol, orderId });
+          const receipt = spot.enqueue(auth.userId, key, { kind: 'cancel', symbol: spot.cancelSymbol(auth.userId, orderId, key), orderId });
           return ok(receipt, receipt.state === 'PENDING' ? 202 : 200);
         },
       },
