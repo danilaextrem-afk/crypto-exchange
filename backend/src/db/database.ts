@@ -75,9 +75,9 @@ export class Database {
    * `fn` must be synchronous: node:sqlite is synchronous, and an await inside would let other
    * requests interleave with an open transaction.
    */
-  transaction<T>(fn: () => T): T {
+  transaction<T>(fn: () => T, mode: 'immediate' | 'deferred' = 'immediate'): T {
     if (this.depth === 0) {
-      this.db.exec('BEGIN IMMEDIATE');
+      this.db.exec(mode === 'deferred' ? 'BEGIN' : 'BEGIN IMMEDIATE');
       this.depth = 1;
       try {
         const result = fn();

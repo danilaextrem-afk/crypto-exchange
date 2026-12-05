@@ -2,11 +2,11 @@ import { Decimal, minDecimal } from '../common/decimal.ts';
 import type { Database } from '../db/database.ts';
 import { FuturesCollateral, isFuturesWallet } from './futures-collateral.ts';
 import type { FuturesPosting } from './futures-collateral.ts';
+import { iterateOfflineOpenFuturesLots } from './futures-open-lots.ts';
 
 type WalletPayment = { accountId: string; amount: string };
 type Reference = { fillId: string; price: string };
 type FundingRow = Reference & { ratePercent: string; payments: string };
-type Lot = { buyer: string; seller: string; quantity: string };
 type WalletDelta = { accountId: string; amount: Decimal };
 
 export type OfflineFundingResult =
@@ -85,15 +85,7 @@ export class SandboxFuturesFunding {
     const amounts = new Map<string, Decimal>();
     const add = (accountId: string, amount: Decimal) =>
       amounts.set(accountId, (amounts.get(accountId) ?? Decimal.ZERO).add(amount));
-    const lots = this.db.iterate<Lot>(
-      `SELECT fill.buyer, fill.seller, COALESCE(reduction.remaining_quantity, fill.quantity) AS quantity
-       FROM exchange_futures_fills fill
-       LEFT JOIN exchange_futures_reductions reduction ON reduction.id = (
-         SELECT id FROM exchange_futures_reductions WHERE fill_id = fill.id ORDER BY id DESC LIMIT 1
-       )
-       WHERE COALESCE(reduction.remaining_quantity, fill.quantity) <> '0'`,
-    );
-    for (const lot of lots) {
+    for (const lot of iterateOfflineOpenFuturesLots(this.db)) {
       const quantity = Decimal.parse(lot.quantity);
       if (!quantity.isPositive()) throw new Error('Invalid remaining futures funding quantity');
       // Round a transfer magnitude once per paired lot, so the two legs are equal and opposite.
