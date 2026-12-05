@@ -20,9 +20,13 @@ for (const existingVersion of [38, 39] as const) {
     }
     db.run("INSERT INTO compliance_screening (user_id, status, screened_at, provider, reason_codes) VALUES ('fixture', 'CLEAR', 1, 'test', '[]')");
     const missing = existingVersion === 38 ? 39 : 38;
-    assert.deepEqual(migrate(db, () => 2).applied, [missing, 40, 41]);
+    assert.deepEqual(migrate(db, () => 2).applied, [missing, 40, 41, 42]);
     assert.deepEqual(migrate(db).applied, [], 'restart must not repeat migrations');
     assert.equal(db.get<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'exchange_spot_orders_open_account'")?.name, 'exchange_spot_orders_open_account');
+    for (const column of ['from_account', 'to_account']) {
+      const indexColumns = db.all<{ name: string }>('SELECT name FROM pragma_index_info(?) ORDER BY seqno', 'exchange_spot_journal_' + column);
+      assert.deepEqual(indexColumns.map(row => row.name), [column]);
+    }
     assert.equal(db.get<{ kyc_provider_ref: string | null }>("SELECT kyc_provider_ref FROM compliance_screening WHERE user_id = 'fixture'")?.kyc_provider_ref, null);
     assert.equal(db.get<{ status: string }>("SELECT status FROM compliance_screening WHERE user_id = 'fixture'")?.status, 'CLEAR');
   });
