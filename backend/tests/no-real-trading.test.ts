@@ -224,7 +224,7 @@ describe('Guard 3: no deposit, withdrawal, transfer or custody endpoint', () => 
   it('"withdraw" / "transfer(" appear only in offline sandbox funding and in the LIVE key-permission check', () => {
     const allowed = [
       'funding/chain-adapter.ts', 'funding/processing.ts', 'funding/sandbox-chain.ts',
-      'funding/sandbox-spot-withdrawals.ts', 'db/migrations.ts', 'exchange/spot-ledger.ts',
+      'funding/sandbox-spot-withdrawals.ts', 'funding/synthetic-custody-network.ts', 'db/migrations.ts', 'exchange/spot-ledger.ts',
       'exchange/spot-integrity.ts', 'ops/spot-restore-schema.ts', 'live-trading/access.ts',
     ];
     // The public capability response names a closed flag. An expression or call is still forbidden.

@@ -246,7 +246,8 @@ describe('Phase 12 funding: sandbox only, not connected', () => {
 
   it('the wallet layer has no network, no keys and no real-network adapter', () => {
     assert.deepEqual(sources.map(([f]) => f).sort(), [
-      'chain-adapter.ts', 'processing.ts', 'sandbox-chain.ts', 'sandbox-spot-deposits.ts', 'sandbox-spot-withdrawals.ts',
+      'chain-adapter.ts', 'custody-reconciliation.ts', 'processing.ts', 'sandbox-chain.ts',
+      'sandbox-spot-deposits.ts', 'sandbox-spot-withdrawals.ts', 'synthetic-custody-network.ts',
     ]);
     for (const [file, text] of sources) {
       // The simulator namespaces synthetic IDs across restarts without generating any keys.
