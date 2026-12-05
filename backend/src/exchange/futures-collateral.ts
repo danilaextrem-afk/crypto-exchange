@@ -59,6 +59,14 @@ export class FuturesCollateral {
     this.post(`command:${sequence}`, postings);
   }
 
+  reduce(operationId: string, postings: readonly FuturesPosting[]): void {
+    if (postings.some(({ from, to }) => from.bucket !== 'POSITION_LOCK' || to.bucket !== 'AVAILABLE' ||
+        !isFuturesWallet(from.accountId) || !isFuturesWallet(to.accountId))) {
+      throw new RangeError('Reduction must release existing isolated collateral');
+    }
+    this.post(`reduction:${operationId}`, postings);
+  }
+
   reconcile(): string[] {
     const errors: string[] = [];
     const expected = new Map<string, Decimal>();

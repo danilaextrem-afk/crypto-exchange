@@ -44,13 +44,17 @@ export function projectOfflineFuturesRisk(
   // One SELECT keeps the observed mark, rules and positions on one SQLite snapshot.
   const rows = db.iterate<RiskRow>(
     `SELECT json_extract(rules.rules, '$.symbol') AS symbol, json_extract(rules.rules, '$.quoteScale') AS quoteScale,
-       mark.price AS markPrice, position.quantity, position.price AS entryPrice,
-       position.margin_per_side AS initialMargin,
+       mark.price AS markPrice, COALESCE(reduction.remaining_quantity, position.quantity) AS quantity,
+       position.price AS entryPrice, COALESCE(reduction.remaining_margin, position.margin_per_side) AS initialMargin,
        CASE WHEN position.buyer = ? THEN 'LONG' WHEN position.seller = ? THEN 'SHORT' END AS side
      FROM exchange_futures_fills mark
      JOIN exchange_futures_rules rules ON rules.id = 1
      LEFT JOIN exchange_futures_fills position
        ON position.id <= mark.id AND (position.buyer = ? OR position.seller = ?)
+     LEFT JOIN exchange_futures_reductions reduction ON reduction.id = (
+       SELECT id FROM exchange_futures_reductions WHERE fill_id = position.id AND after_fill_id < mark.id
+       ORDER BY id DESC LIMIT 1
+     )
      WHERE mark.id = ?`,
     accountId, accountId, accountId, accountId, markFillId,
   );
@@ -69,6 +73,7 @@ export function projectOfflineFuturesRisk(
     const size = Decimal.parse(row.quantity!);
     const entry = Decimal.parse(row.entryPrice!);
     const initial = Decimal.parse(row.initialMargin!);
+    if (size.isZero() && initial.isZero()) continue;
     if (!size.isPositive() || !entry.isPositive() || !initial.isPositive() || initial.scale > row.quoteScale) {
       throw new Error('Invalid offline futures position evidence');
     }
