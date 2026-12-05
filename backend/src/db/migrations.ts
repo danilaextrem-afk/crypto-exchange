@@ -1313,6 +1313,89 @@ CREATE TABLE exchange_futures_journal (
 `,
   },
   {
+    version: 45,
+    name: 'offline synthetic spot withdrawal dispatch',
+    sql: `
+CREATE TABLE exchange_spot_withdrawal_lab (
+  slot INTEGER PRIMARY KEY CHECK(slot = 1),
+  simulator_id TEXT NOT NULL UNIQUE,
+  finality INTEGER NOT NULL CHECK(finality BETWEEN 1 AND 9007199254740991)
+) STRICT;
+CREATE TABLE exchange_spot_withdrawal_dispatch (
+  operation_id TEXT PRIMARY KEY NOT NULL REFERENCES exchange_spot_withdrawals(operation_id) ON DELETE RESTRICT,
+  simulator_id TEXT NOT NULL REFERENCES exchange_spot_withdrawal_lab(simulator_id) ON DELETE RESTRICT,
+  status TEXT NOT NULL CHECK(status IN ('BROADCAST_UNKNOWN', 'BROADCAST', 'COMPLETED')),
+  tx_id TEXT UNIQUE,
+  CHECK((status = 'BROADCAST_UNKNOWN' AND tx_id IS NULL) OR
+        (status IN ('BROADCAST', 'COMPLETED') AND tx_id IS NOT NULL AND length(tx_id) > 0))
+) STRICT;
+`,
+  },
+  {
+    version: 46,
+    name: 'offline synthetic spot withdrawal destination policy',
+    sql: `
+CREATE TABLE exchange_spot_withdrawal_destinations (
+  wallet TEXT NOT NULL,
+  asset TEXT NOT NULL,
+  address TEXT NOT NULL,
+  sequence INTEGER NOT NULL CHECK(sequence BETWEEN 1 AND 9007199254740991),
+  decision TEXT NOT NULL CHECK(decision IN ('ALLOW', 'DENY')),
+  starts_at INTEGER NOT NULL CHECK(starts_at BETWEEN 0 AND 9007199254740991),
+  expires_at INTEGER NOT NULL CHECK(expires_at BETWEEN 1 AND 9007199254740991),
+  PRIMARY KEY(wallet, asset, address, sequence),
+  CHECK(expires_at > starts_at)
+) STRICT;
+CREATE TRIGGER exchange_spot_withdrawal_destinations_monotonic BEFORE INSERT ON exchange_spot_withdrawal_destinations
+WHEN EXISTS (
+  SELECT 1 FROM exchange_spot_withdrawal_destinations
+  WHERE wallet = NEW.wallet AND asset = NEW.asset AND address = NEW.address AND sequence >= NEW.sequence
+)
+BEGIN SELECT RAISE(ABORT, 'Spot destination sequence must increase'); END;
+CREATE TRIGGER exchange_spot_withdrawal_destinations_no_updates BEFORE UPDATE ON exchange_spot_withdrawal_destinations
+BEGIN SELECT RAISE(ABORT, 'Spot destination decisions are immutable'); END;
+CREATE TRIGGER exchange_spot_withdrawal_destinations_no_deletes BEFORE DELETE ON exchange_spot_withdrawal_destinations
+BEGIN SELECT RAISE(ABORT, 'Spot destination decisions are immutable'); END;
+`,
+  },
+  {
+    version: 47,
+    name: 'two-person offline spot withdrawal approval',
+    sql: `
+ALTER TABLE exchange_spot_withdrawal_approvals ADD COLUMN approved_by TEXT CHECK(
+  approved_by IS NULL OR (length(approved_by) BETWEEN 3 AND 64 AND approved_by GLOB '[a-z0-9]*' AND approved_by NOT GLOB '*[^a-z0-9_-]*')
+);
+CREATE TABLE exchange_spot_withdrawal_reviews (
+  operation_id TEXT PRIMARY KEY NOT NULL REFERENCES exchange_spot_withdrawal_approvals(operation_id) ON DELETE RESTRICT,
+  reviewer TEXT NOT NULL CHECK(
+    length(reviewer) BETWEEN 3 AND 64 AND reviewer GLOB '[a-z0-9]*' AND reviewer NOT GLOB '*[^a-z0-9_-]*'
+  ),
+  decision TEXT NOT NULL CHECK(decision IN ('ALLOW', 'DENY')),
+  expires_at INTEGER NOT NULL CHECK(expires_at BETWEEN 1 AND 9007199254740991)
+) STRICT;
+CREATE TRIGGER exchange_spot_withdrawal_reviews_independent BEFORE INSERT ON exchange_spot_withdrawal_reviews
+WHEN NOT EXISTS (
+  SELECT 1 FROM exchange_spot_withdrawal_approvals
+  WHERE operation_id = NEW.operation_id AND approved_by IS NOT NULL AND approved_by <> NEW.reviewer
+) OR EXISTS (
+  SELECT 1 FROM exchange_spot_withdrawal_reviews WHERE operation_id = NEW.operation_id
+)
+BEGIN SELECT RAISE(ABORT, 'Spot withdrawal review requires a distinct operator and is immutable'); END;
+CREATE TRIGGER exchange_spot_withdrawal_reviews_no_updates BEFORE UPDATE ON exchange_spot_withdrawal_reviews
+BEGIN SELECT RAISE(ABORT, 'Spot withdrawal review is immutable'); END;
+CREATE TRIGGER exchange_spot_withdrawal_reviews_no_deletes BEFORE DELETE ON exchange_spot_withdrawal_reviews
+BEGIN SELECT RAISE(ABORT, 'Spot withdrawal review is immutable'); END;
+CREATE TRIGGER exchange_spot_withdrawals_review_required BEFORE INSERT ON exchange_spot_withdrawals
+WHEN NOT EXISTS (
+  SELECT 1 FROM exchange_spot_withdrawal_approvals a JOIN exchange_spot_withdrawal_reviews r USING (operation_id)
+  WHERE a.operation_id = NEW.operation_id AND a.approved_by <> r.reviewer
+    AND a.decision = 'ALLOW' AND r.decision = 'ALLOW'
+    AND a.expires_at > NEW.admitted_at AND r.expires_at > NEW.admitted_at
+)
+BEGIN SELECT RAISE(ABORT, 'Spot withdrawal needs two current approvals'); END;
+`,
+  },
+  {
     version: 48,
     name: 'monotonic live release policy decisions',
     sql: `

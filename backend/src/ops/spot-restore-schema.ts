@@ -59,16 +59,27 @@ export function verifySpotBackupSchema(archive: DatabaseSync): void {
   const deposits = MIGRATIONS.find(({ version }) => version === 37)!;
   const openAccountIndex = MIGRATIONS.find(({ version }) => version === 38)!;
   const withdrawals = MIGRATIONS.find(({ version }) => version === 43)!;
+  const dispatch = MIGRATIONS.find(({ version }) => version === 45)!;
+  const destinations = MIGRATIONS.find(({ version }) => version === 46)!;
+  const reviews = MIGRATIONS.find(({ version }) => version === 47)!;
   const releaseSequence = MIGRATIONS.find(({ version }) => version === 48)!;
   const hasTimestamp = columns(archive, 'exchange_spot_commands').some(c => c.name === 'enqueued_at');
   const objects = schemaObjects(archive);
   const requiredMigrations = [...spotMigrations];
+  const hasDispatch = applied.get(45)?.name === dispatch.name || objects.some(({ name }) =>
+    name === 'exchange_spot_withdrawal_lab' || name === 'exchange_spot_withdrawal_dispatch');
+  const hasDestinations = applied.get(46)?.name === destinations.name ||
+    objects.some(({ name }) => name.startsWith('exchange_spot_withdrawal_destinations'));
+  const hasReviews = applied.get(47)?.name === reviews.name ||
+    columns(archive, 'exchange_spot_withdrawal_approvals').some(c => c.name === 'approved_by') ||
+    objects.some(({ name }) => name.startsWith('exchange_spot_withdrawal_reviews') || name === 'exchange_spot_withdrawals_review_required');
+  const newerWithdrawalSchema = hasDispatch || hasDestinations || hasReviews;
   const marker43 = applied.get(43);
-  const currentWithdrawalMarker = marker43 !== undefined && marker43.name !== releaseSequence.name;
-  const oldWithdrawalMarker = applied.get(38)?.name === withdrawals.name && !currentWithdrawalMarker;
-  const hasWithdrawals = oldWithdrawalMarker || currentWithdrawalMarker ||
+  const withdrawalMarker = marker43 !== undefined && marker43.name !== releaseSequence.name;
+  const oldWithdrawalMarker = applied.get(38)?.name === withdrawals.name && !withdrawalMarker && !newerWithdrawalSchema;
+  const hasWithdrawals = newerWithdrawalSchema || oldWithdrawalMarker || withdrawalMarker ||
     objects.some(({ name }) => name.startsWith('exchange_spot_withdrawal'));
-  const hasOpenIndex = (!oldWithdrawalMarker && applied.get(38)) || currentWithdrawalMarker ||
+  const hasOpenIndex = (!oldWithdrawalMarker && applied.get(38)) || withdrawalMarker || newerWithdrawalSchema ||
     objects.some(({ name }) => name === 'exchange_spot_orders_open_account');
   const hasDeposits = hasOpenIndex || hasWithdrawals || applied.get(37) ||
     objects.some(({ name }) => name === 'exchange_spot_deposits' || name === 'exchange_spot_deposit_addresses');
@@ -76,6 +87,9 @@ export function verifySpotBackupSchema(archive: DatabaseSync): void {
   if (hasDeposits) requiredMigrations.push(deposits);
   if (hasOpenIndex) requiredMigrations.push(openAccountIndex);
   if (hasWithdrawals) requiredMigrations.push(oldWithdrawalMarker ? { ...withdrawals, version: 38 } : withdrawals);
+  if (hasDispatch) requiredMigrations.push(dispatch);
+  if (hasDestinations || hasReviews) requiredMigrations.push(destinations);
+  if (hasReviews) requiredMigrations.push(reviews);
   for (const migration of requiredMigrations) {
     if (applied.get(migration.version)?.name !== migration.name) {
       incompatible('missing or mismatched migration ' + migration.version);
