@@ -1312,4 +1312,30 @@ CREATE TABLE exchange_futures_journal (
 ) STRICT;
 `,
   },
+  {
+    version: 49,
+    name: 'offline synthetic futures matched position reductions',
+    sql: `
+CREATE TABLE exchange_futures_reduction_offers (
+  operation_id TEXT PRIMARY KEY NOT NULL,
+  fill_id INTEGER NOT NULL REFERENCES exchange_futures_fills(id),
+  offered_by TEXT NOT NULL,
+  quantity TEXT NOT NULL,
+  close_price TEXT NOT NULL,
+  cancelled INTEGER NOT NULL DEFAULT 0 CHECK(cancelled IN (0, 1))
+) STRICT;
+CREATE TABLE exchange_futures_reductions (
+  id INTEGER PRIMARY KEY,
+  operation_id TEXT NOT NULL UNIQUE REFERENCES exchange_futures_reduction_offers(operation_id),
+  fill_id INTEGER NOT NULL REFERENCES exchange_futures_fills(id),
+  after_fill_id INTEGER NOT NULL REFERENCES exchange_futures_fills(id),
+  released_margin TEXT NOT NULL,
+  long_pnl TEXT NOT NULL,
+  remaining_quantity TEXT NOT NULL,
+  remaining_margin TEXT NOT NULL,
+  CHECK(after_fill_id >= fill_id)
+) STRICT;
+CREATE INDEX exchange_futures_reductions_lot ON exchange_futures_reductions(fill_id, id);
+`,
+  },
 ];
