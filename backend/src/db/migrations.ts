@@ -1445,4 +1445,14 @@ CREATE TABLE exchange_futures_funding_epochs (
 ) STRICT;
 `,
   },
+  {
+    version: 52,
+    name: 'offline futures active orders and wallet fill indexes',
+    sql: `
+CREATE INDEX exchange_futures_open_orders ON exchange_futures_orders(seq, account_id, side, price, resting)
+WHERE resting <> '0';
+CREATE INDEX exchange_futures_buyer_fills ON exchange_futures_fills(buyer, id);
+CREATE INDEX exchange_futures_seller_fills ON exchange_futures_fills(seller, id);
+`,
+  },
 ];
