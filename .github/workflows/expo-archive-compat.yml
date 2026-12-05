@@ -1,0 +1,30 @@
+name: Expo archive compatibility
+on:
+  pull_request:
+    paths:
+      - mobile/package.json
+      - mobile/package-lock.json
+      - mobile/scripts/patch-expo-cli-tar.cjs
+      - .github/workflows/expo-archive-compat.yml
+permissions:
+  contents: read
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - run: npm ci
+      - run: npm audit --omit=dev --audit-level=high
+      - run: npm run typecheck
+      - run: npx --no-install expo prebuild --platform android --no-install --clean
