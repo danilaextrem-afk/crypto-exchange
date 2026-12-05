@@ -246,11 +246,13 @@ describe('Phase 12 funding: sandbox only, not connected', () => {
 
   it('the wallet layer has no network, no keys and no real-network adapter', () => {
     assert.deepEqual(sources.map(([f]) => f).sort(), [
-      'chain-adapter.ts', 'processing.ts', 'sandbox-chain.ts', 'sandbox-spot-deposits.ts', 'sandbox-spot-withdrawals.ts',
+      'chain-adapter.ts', 'processing.ts', 'sandbox-chain.ts', 'sandbox-spot-deposits.ts',
+      'sandbox-spot-withdrawal-dispatch.ts', 'sandbox-spot-withdrawals.ts', 'sandbox-withdrawal-simulator.ts',
     ]);
     for (const [file, text] of sources) {
       // The simulator namespaces synthetic IDs across restarts without generating any keys.
-      const code = file === 'sandbox-chain.ts' ? text.replace("import { randomBytes } from 'node:crypto';", '') : text;
+      const code = ['sandbox-chain.ts', 'sandbox-withdrawal-simulator.ts'].includes(file)
+        ? text.replace("import { randomBytes } from 'node:crypto';", '') : text;
       assert.doesNotMatch(code, /from 'node:(http|https|net|tls|dgram|child_process|crypto)'|\bfetch\(|WebSocket|OutboundHttp/, `${file}: network or key code`);
       assert.doesNotMatch(text, /https?:\/\/|wss?:\/\/|privateKey|mnemonic|seed phrase|xprv|ethers|web3|bitcoinjs/i, `${file}: endpoint, key material or chain library`);
     }

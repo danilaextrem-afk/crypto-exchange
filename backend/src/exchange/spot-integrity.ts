@@ -2,7 +2,10 @@ import { Decimal } from '../common/decimal.ts';
 import type { Database } from '../db/database.ts';
 import type { IntegrityViolation } from '../ops/integrity.ts';
 import { SPOT_FEE_ACCOUNT } from './spot-fees.ts';
-import { isSpotUserAccountId, SPOT_WITHDRAWAL_HOLD_PREFIX, SPOT_WITHDRAWAL_RESERVE, SpotLedger } from './spot-ledger.ts';
+import {
+  isSpotUserAccountId, SPOT_WITHDRAWAL_FEE, SPOT_WITHDRAWAL_HOLD_PREFIX, SPOT_WITHDRAWAL_PAYOUT,
+  SPOT_WITHDRAWAL_RESERVE, SPOT_WITHDRAWAL_SETTLE_PREFIX, SpotLedger,
+} from './spot-ledger.ts';
 
 type Total = { accountId: string; asset: string; expected: Decimal; actual: Decimal };
 
@@ -21,6 +24,7 @@ export function checkSpotIntegrity(db: Database, report: (violation: IntegrityVi
 
     checkDeposits(db, report);
     checkWithdrawalReserves(db, report);
+    checkWithdrawalSettlements(db, report);
 
     const totals = new Map<string, Total>();
     const record = (accountId: string, asset: string, text: string, field: 'expected' | 'actual') => {
@@ -109,10 +113,65 @@ function checkWithdrawalReserves(db: Database, report: (violation: IntegrityViol
   for (const row of db.iterate<{ asset: string }>(`
     SELECT j.asset FROM exchange_spot_journal j
     LEFT JOIN exchange_spot_withdrawals w ON j.reference GLOB ? AND w.operation_id = substr(j.reference, ?)
-    WHERE (j.reference GLOB ? OR j.from_account = ? OR j.to_account = ?) AND (w.operation_id IS NULL OR j.line <> 0)
+    WHERE (j.reference GLOB ? OR ((j.from_account = ? OR j.to_account = ?) AND j.reference NOT GLOB ?))
+      AND (w.operation_id IS NULL OR j.line <> 0)
   `, SPOT_WITHDRAWAL_HOLD_PREFIX + '*', SPOT_WITHDRAWAL_HOLD_PREFIX.length + 1,
-  SPOT_WITHDRAWAL_HOLD_PREFIX + '*', SPOT_WITHDRAWAL_RESERVE, SPOT_WITHDRAWAL_RESERVE)) {
+  SPOT_WITHDRAWAL_HOLD_PREFIX + '*', SPOT_WITHDRAWAL_RESERVE, SPOT_WITHDRAWAL_RESERVE, SPOT_WITHDRAWAL_SETTLE_PREFIX + '*')) {
     report({ check, userId: null, asset: row.asset, detail: 'unexpected spot withdrawal reserve posting' });
+  }
+}
+
+function checkWithdrawalSettlements(db: Database, report: (violation: IntegrityViolation) => void): void {
+  const check = 'spot_withdrawals_vs_journal';
+  const installed = db.all(`SELECT name FROM sqlite_schema WHERE type = 'table'
+    AND name IN ('exchange_spot_withdrawal_lab', 'exchange_spot_withdrawal_dispatch')`).length;
+  const expected = new Map<string, { asset: string; toAccount: string; amount: string }>();
+  const postingKey = (reference: string, line: number) => reference + ':' + line;
+  if (installed === 1) report({ check, userId: null, asset: null, detail: 'spot withdrawal dispatch schema is incomplete' });
+  if (installed === 2) {
+    for (const row of db.iterate<{
+      operationId: string; status: string; txId: string | null; simulatorId: string | null; asset: string | null;
+      wallet: string | null; gross: string | null; fee: string | null;
+    }>(`
+      SELECT d.operation_id AS operationId, d.status, d.tx_id AS txId, l.simulator_id AS simulatorId,
+        a.asset, a.wallet, a.gross, w.fee FROM exchange_spot_withdrawal_dispatch d
+      LEFT JOIN exchange_spot_withdrawals w USING(operation_id)
+      LEFT JOIN exchange_spot_withdrawal_approvals a USING(operation_id)
+      LEFT JOIN exchange_spot_withdrawal_lab l USING(simulator_id)
+    `)) {
+      const gross = Decimal.tryParse(row.gross), fee = Decimal.tryParse(row.fee);
+      const knownTx = row.txId !== null && /^sbxout-[0-9a-f]{32}$/.test(row.txId);
+      const validState = row.status === 'BROADCAST_UNKNOWN' ? row.txId === null
+        : (row.status === 'BROADCAST' || row.status === 'COMPLETED') && knownTx;
+      if (!validState || !row.simulatorId || !/^[0-9a-f]{32}$/.test(row.simulatorId) ||
+          row.asset === null || !gross || !fee || fee.isNegative() || !gross.gt(fee)) {
+        report({ check, userId: row.wallet, asset: row.asset, detail: 'invalid spot withdrawal dispatch record' });
+        continue;
+      }
+      if (row.status !== 'COMPLETED') continue;
+      const reference = SPOT_WITHDRAWAL_SETTLE_PREFIX + row.operationId;
+      expected.set(postingKey(reference, 0), { asset: row.asset, toAccount: SPOT_WITHDRAWAL_PAYOUT, amount: gross.sub(fee).toString() });
+      if (fee.isPositive()) expected.set(postingKey(reference, 1),
+        { asset: row.asset, toAccount: SPOT_WITHDRAWAL_FEE, amount: fee.toString() });
+    }
+  }
+  for (const row of db.iterate<{
+    reference: string; line: number; asset: string; amount: string;
+    from_account: string; from_bucket: string; to_account: string; to_bucket: string;
+  }>(`
+    SELECT reference, line, asset, amount, from_account, from_bucket, to_account, to_bucket
+    FROM exchange_spot_journal WHERE reference GLOB ? OR from_account IN (?, ?) OR to_account IN (?, ?)
+  `, SPOT_WITHDRAWAL_SETTLE_PREFIX + '*', SPOT_WITHDRAWAL_PAYOUT, SPOT_WITHDRAWAL_FEE, SPOT_WITHDRAWAL_PAYOUT, SPOT_WITHDRAWAL_FEE)) {
+    const key = postingKey(row.reference, row.line);
+    const entry = expected.get(key);
+    if (!entry || entry.asset !== row.asset || entry.amount !== row.amount || entry.toAccount !== row.to_account ||
+        row.from_account !== SPOT_WITHDRAWAL_RESERVE || row.from_bucket !== 'AVAILABLE' || row.to_bucket !== 'AVAILABLE') {
+      report({ check, userId: null, asset: row.asset, detail: 'unexpected spot withdrawal settlement posting' });
+    }
+    expected.delete(key);
+  }
+  for (const { asset } of expected.values()) {
+    report({ check, userId: null, asset, detail: 'missing spot withdrawal settlement posting' });
   }
 }
 

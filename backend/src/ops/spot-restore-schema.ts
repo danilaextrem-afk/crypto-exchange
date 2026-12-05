@@ -59,13 +59,18 @@ export function verifySpotBackupSchema(archive: DatabaseSync): void {
   const deposits = MIGRATIONS.find(({ version }) => version === 37)!;
   const openAccountIndex = MIGRATIONS.find(({ version }) => version === 38)!;
   const withdrawals = MIGRATIONS.find(({ version }) => version === 43)!;
+  const dispatch = MIGRATIONS.find(({ version }) => version === 45)!;
   const hasTimestamp = columns(archive, 'exchange_spot_commands').some(c => c.name === 'enqueued_at');
   const objects = schemaObjects(archive);
   const requiredMigrations = [...spotMigrations];
-  const oldWithdrawalMarker = applied.get(38)?.name === withdrawals.name && !applied.get(43);
-  const hasWithdrawals = oldWithdrawalMarker || applied.get(43) ||
+  const dispatchMarker = applied.get(45)?.name === dispatch.name;
+  const withdrawalMarker = applied.get(43)?.name === withdrawals.name;
+  const hasDispatch = dispatchMarker || objects.some(({ name }) =>
+    name === 'exchange_spot_withdrawal_lab' || name === 'exchange_spot_withdrawal_dispatch');
+  const oldWithdrawalMarker = applied.get(38)?.name === withdrawals.name && !withdrawalMarker && !hasDispatch;
+  const hasWithdrawals = hasDispatch || oldWithdrawalMarker || withdrawalMarker ||
     objects.some(({ name }) => name.startsWith('exchange_spot_withdrawal'));
-  const hasOpenIndex = (!oldWithdrawalMarker && applied.get(38)) || applied.get(43) ||
+  const hasOpenIndex = (!oldWithdrawalMarker && applied.get(38)) || withdrawalMarker || hasDispatch ||
     objects.some(({ name }) => name === 'exchange_spot_orders_open_account');
   const hasDeposits = hasOpenIndex || hasWithdrawals || applied.get(37) ||
     objects.some(({ name }) => name === 'exchange_spot_deposits' || name === 'exchange_spot_deposit_addresses');
@@ -73,6 +78,7 @@ export function verifySpotBackupSchema(archive: DatabaseSync): void {
   if (hasDeposits) requiredMigrations.push(deposits);
   if (hasOpenIndex) requiredMigrations.push(openAccountIndex);
   if (hasWithdrawals) requiredMigrations.push(oldWithdrawalMarker ? { ...withdrawals, version: 38 } : withdrawals);
+  if (hasDispatch) requiredMigrations.push(dispatch);
   for (const migration of requiredMigrations) {
     if (applied.get(migration.version)?.name !== migration.name) {
       incompatible('missing or mismatched migration ' + migration.version);

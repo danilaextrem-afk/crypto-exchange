@@ -197,8 +197,9 @@ test('separate order and withdrawal reserves survive verified reopen and restore
   copyFileSync(backup.file, copy);
   const oldLayout = openDatabase(copy);
   try {
-    oldLayout.exec(`DROP INDEX exchange_spot_orders_open_account;
-      DELETE FROM schema_migrations WHERE version = 38;
+    oldLayout.exec(`DROP TABLE exchange_spot_withdrawal_dispatch; DROP TABLE exchange_spot_withdrawal_lab;
+      DROP INDEX exchange_spot_orders_open_account;
+      DELETE FROM schema_migrations WHERE version IN (38, 45);
       UPDATE schema_migrations SET version = 38 WHERE version = 43;
       PRAGMA journal_mode = DELETE`);
   } finally { oldLayout.close(); }

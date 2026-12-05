@@ -30,7 +30,7 @@ export class SandboxSpotWithdrawals {
   }
 
   /** Record an immutable decision from the trusted offline approver. */
-  recordApproval(approval: SandboxWithdrawalApproval): void {
+  recordApproval(approval: SandboxWithdrawalApproval): boolean {
     const gross = Decimal.tryParse(approval.gross);
     if (!isSpotUserAccountId(approval.wallet) || !/^[A-Za-z0-9_-]{8,64}$/.test(approval.operationId) ||
         !/^[A-Z0-9]{1,16}$/.test(approval.asset) || !this.chain.isValidAddress(approval.address) ||
@@ -39,7 +39,7 @@ export class SandboxSpotWithdrawals {
         !Number.isSafeInteger(approval.expiresAtMs) || approval.expiresAtMs <= 0) {
       throw new RangeError('Invalid sandbox withdrawal approval');
     }
-    this.db.transaction(() => {
+    return this.db.transaction(() => {
       const prior = this.getApproval(approval.operationId);
       if (prior === undefined) {
         this.db.run(
@@ -48,10 +48,12 @@ export class SandboxSpotWithdrawals {
           approval.operationId, approval.wallet, approval.asset, approval.address,
           approval.gross, approval.decision, approval.expiresAtMs,
         );
+        return true;
       } else if (prior.wallet !== approval.wallet || prior.asset !== approval.asset || prior.address !== approval.address ||
                  prior.gross !== approval.gross || prior.decision !== approval.decision || prior.expiresAtMs !== approval.expiresAtMs) {
         throw new Error('Sandbox withdrawal approval conflict');
       }
+      return false;
     });
   }
 

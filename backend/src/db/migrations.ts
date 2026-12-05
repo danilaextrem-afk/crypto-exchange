@@ -1312,4 +1312,23 @@ CREATE TABLE exchange_futures_journal (
 ) STRICT;
 `,
   },
+  {
+    version: 45,
+    name: 'offline synthetic spot withdrawal dispatch',
+    sql: `
+CREATE TABLE exchange_spot_withdrawal_lab (
+  slot INTEGER PRIMARY KEY CHECK(slot = 1),
+  simulator_id TEXT NOT NULL UNIQUE,
+  finality INTEGER NOT NULL CHECK(finality BETWEEN 1 AND 9007199254740991)
+) STRICT;
+CREATE TABLE exchange_spot_withdrawal_dispatch (
+  operation_id TEXT PRIMARY KEY NOT NULL REFERENCES exchange_spot_withdrawals(operation_id) ON DELETE RESTRICT,
+  simulator_id TEXT NOT NULL REFERENCES exchange_spot_withdrawal_lab(simulator_id) ON DELETE RESTRICT,
+  status TEXT NOT NULL CHECK(status IN ('BROADCAST_UNKNOWN', 'BROADCAST', 'COMPLETED')),
+  tx_id TEXT UNIQUE,
+  CHECK((status = 'BROADCAST_UNKNOWN' AND tx_id IS NULL) OR
+        (status IN ('BROADCAST', 'COMPLETED') AND tx_id IS NOT NULL AND length(tx_id) > 0))
+) STRICT;
+`,
+  },
 ];
