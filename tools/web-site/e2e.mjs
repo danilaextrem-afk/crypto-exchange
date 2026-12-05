@@ -189,7 +189,26 @@ await step('CoinGecko outage preserves the balance, shortcuts and trading pairs'
 });
 
 await step('desktop layout: sidebar with five primary sections and a two-column dashboard', async () => {
-  for (const name of ['Главная', 'Рынки', 'Торговля', 'Активы', /^Сервисы/]) await page.getByRole('link', { name, exact: true }).waitFor();
+  const navigation = page.getByRole('navigation');
+  const sections = [
+    ['VeltriX — главная', '/'], ['Главная', '/'], ['Рынки', '/markets'],
+    ['Торговля', '/trade'], ['Активы', '/assets'], [/^Сервисы/, '/services'],
+  ];
+  for (const [name, path] of sections) {
+    const link = navigation.getByRole('link', { name, exact: true });
+    const hasDestination = await link.evaluate((node, expected) =>
+      node instanceof HTMLAnchorElement && node.hasAttribute('href') && new URL(node.href).pathname === expected, path);
+    if (!hasDestination) throw new Error(`Sidebar link has no browser destination: ${path}`);
+  }
+  const home = navigation.getByRole('link', { name: 'Главная', exact: true });
+  const markets = navigation.getByRole('link', { name: 'Рынки', exact: true });
+  if (await home.getAttribute('aria-current') !== 'page') throw new Error('Sidebar does not announce Home as the current page');
+  await markets.press('Enter');
+  await page.waitForURL((url) => url.pathname === '/markets');
+  await markets.and(navigation.locator('[aria-current="page"]')).waitFor();
+  if (await home.getAttribute('aria-current') !== null) throw new Error('Sidebar announces more than one current page');
+  await navigation.getByRole('link', { name: 'VeltriX — главная', exact: true }).press('Enter');
+  await page.waitForURL((url) => url.pathname === '/');
   await text('КАПИТАЛИЗАЦИЯ РЫНКА').waitFor({ timeout: 15_000 });
   await page.waitForTimeout(800);
   await shot('02-dashboard-desktop');
@@ -205,6 +224,9 @@ await step('search finds settings and assets while financial products remain clo
   await search.fill('bitcoin');
   await page.getByRole('button', { name: 'Bitcoin', exact: true }).click();
   await page.waitForURL((url) => url.pathname === '/coin/bitcoin');
+  const navigation = page.getByRole('navigation');
+  await navigation.getByRole('link', { name: 'Рынки', exact: true })
+    .and(navigation.locator('[aria-current="location"]')).waitFor();
   await page.getByRole('link', { name: /^Сервисы/ }).click();
   await search.fill('P2P');
   await page.getByText('Недоступно', { exact: true }).waitFor();

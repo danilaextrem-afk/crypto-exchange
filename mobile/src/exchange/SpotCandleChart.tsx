@@ -98,14 +98,14 @@ export function SpotCandleChart({ market, refreshVersion }: { market: Independen
     <Text accessibilityRole="header" style={styles.title}>{market.base}/{market.quote} · {interval === '1h' ? 'Часовые свечи' : 'Свечи'}</Text>
     <View style={styles.picker} accessibilityRole="tablist" accessibilityLabel="Интервал графика">
       {SPOT_CANDLE_INTERVALS.map(value => <Pressable key={value} testID={'spot-candle-interval-' + value}
-        accessibilityRole="tab" accessibilityState={{ selected: value === interval }}
+        accessibilityRole="tab" aria-selected={value === interval} accessibilityState={{ selected: value === interval }}
         onPress={() => setInterval(value)} style={[styles.tab, value === interval && styles.activeTab]}>
         <Text style={[styles.note, value === interval && styles.activeText]}>{value}</Text>
       </Pressable>)}
     </View>
     <View style={styles.picker} accessibilityRole="tablist" accessibilityLabel="Индикатор графика">
       {overlays.map(value => <Pressable key={value} accessibilityRole="tab" testID={'spot-indicator-' + value}
-        accessibilityState={{ selected: value === overlay }} onPress={() => setOverlay(value)}
+        aria-selected={value === overlay} accessibilityState={{ selected: value === overlay }} onPress={() => setOverlay(value)}
         style={[styles.tab, value === overlay && styles.activeTab]}>
         <Text style={[styles.note, value === overlay && styles.activeText]}>{overlayLabels[value]}</Text>
       </Pressable>)}

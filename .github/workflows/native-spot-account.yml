@@ -3,12 +3,16 @@ on:
   push:
     branches: ['integration/veltrix-2.0-rc*']
   pull_request:
-    branches: [dev2/dot-frontend/spot-account-design, dev2/dot-frontend/native-spot-account-e2e, dev2/dot-frontend/sandbox-limit-form, dev2/dot-frontend/sandbox-cancel-order, dev2/dot-frontend/spot-sandbox-arm64, dev2/dot-frontend/services-search-controls, dev2/dot-frontend/watchlist-return-all, integration/veltrix-2.0-rc2]
+    branches: [dev2/dot-frontend/spot-account-design, dev2/dot-frontend/native-spot-account-e2e, dev2/dot-frontend/sandbox-limit-form, dev2/dot-frontend/sandbox-cancel-order, dev2/dot-frontend/spot-sandbox-arm64, dev2/dot-frontend/services-search-controls, dev2/dot-frontend/watchlist-return-all, integration/veltrix-2.0-rc2, integration/veltrix-2.0-rc3, feature/rc3-spot-accounting-ui]
     paths:
       - 'mobile/src/features/converter/**'
+      - 'mobile/src/admin/**'
+      - 'mobile/src/api/client.ts'
+      - 'mobile/src/api/__tests__/staffSession.test.ts'
       - 'tools/android-e2e/converter/**'
       - 'tools/android-e2e/independent-spot/**'
       - 'tools/web-site/converter-amount-e2e.mjs'
+      - 'tools/web-site/staff-mfa-e2e.mjs'
       - 'tools/web-site/independent-spot-account-e2e.mjs'
       - '.github/workflows/native-spot-account.yml'
 permissions:
@@ -45,12 +49,12 @@ jobs:
       - name: Install
         run: |
           npm ci --prefix mobile
-      - name: Check integrated Expo types and Settings regression
+      - name: Check integrated Expo types and account regressions
         if: matrix.abi == 'x86_64'
         working-directory: mobile
         run: |
           npx tsc --noEmit
-          node --experimental-strip-types --no-warnings --import ../tools/mobile-tests/register.mjs --import ../tools/mobile-tests/jest-globals.mjs --test src/account/__tests__/settingsWriteGate.test.ts
+          node --experimental-strip-types --no-warnings --import ../tools/mobile-tests/register.mjs --import ../tools/mobile-tests/jest-globals.mjs --test src/account/__tests__/settingsWriteGate.test.ts src/api/__tests__/staffSession.test.ts
       - name: Native project for the test server
         working-directory: mobile
         env:
@@ -119,19 +123,84 @@ jobs:
             build-info.txt
           if-no-files-found: error
           retention-days: 7
+  web:
+    if: github.event_name == 'push' || contains(fromJSON('["integration/veltrix-2.0-rc3","feature/rc3-spot-accounting-ui"]'), github.base_ref) || github.head_ref == 'dev2/dot-frontend/rc2-converter-acceptance'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            mobile/package-lock.json
+            backend/package-lock.json
+      - name: Export candidate web app and install browser tests
+        run: |
+          npm ci --prefix backend
+          npm ci --prefix mobile
+          npm run typecheck --prefix backend
+          npm run test:mobile --prefix backend
+          node --experimental-strip-types --test backend/tests/mobile-client.test.ts
+          (cd mobile && npx expo export --platform web --output-dir "$RUNNER_TEMP/candidate-web")
+          npm install --prefix tools/web-preview --no-save --no-audit --no-fund playwright@1.63.0 esbuild@0.28.2 react@19.1.0 react-dom@19.1.0
+          npx --prefix tools/web-preview playwright install --with-deps chromium
+      - name: Start disposable loopback sandbox for Web QA
+        run: |
+          mkdir "$RUNNER_TEMP/web-sandbox"
+          ln -s "$GITHUB_WORKSPACE/backend/src" "$RUNNER_TEMP/web-sandbox/src"
+          cd "$RUNNER_TEMP/web-sandbox"
+          HOST=127.0.0.1 PORT=8080 LIVE_TRADING_ENABLED=false INDEPENDENT_SPOT_SANDBOX=1 EMAIL_VERIFICATION=off PASSWORD_SCRYPT_COST=14 ADMIN_EMAILS=staff-recovery@example.com WEB_DIST_DIR="$RUNNER_TEMP/candidate-web" WEB_COOKIE_SECURE=false nohup node src/dev/run-fake.ts > server.log 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/web-sandbox.pid"
+          curl -fsS --retry 25 --retry-connrefused --retry-delay 1 http://127.0.0.1:8080/health
+          curl -fsS -o /dev/null -H 'Content-Type: application/json' -d '{"email":"notice@example.com","password":"notice-test-only-2026"}' http://127.0.0.1:8080/v1/auth/register
+      - name: Check Web Converter, Spot and staff MFA against the current sandbox build
+        env:
+          VELTRIX_TEST_ORIGIN: http://127.0.0.1:8080
+        run: |
+          export VELTRIX_TEST_SHOTS="$GITHUB_WORKSPACE/evidence/web-converter"
+          export VELTRIX_SPOT_SCREENSHOT="$GITHUB_WORKSPACE/evidence/web-spot.png"
+          export VELTRIX_WEB_DIST="$RUNNER_TEMP/candidate-web"
+          node tools/web-site/converter-amount-e2e.mjs
+          node tools/web-site/independent-spot-e2e.mjs
+          export VELTRIX_SPOT_SCREENSHOT="$GITHUB_WORKSPACE/evidence/web-spot-account.png"
+          node tools/web-site/independent-spot-account-e2e.mjs
+          node tools/web-site/staff-mfa-e2e.mjs
+      - name: Check the full website and the browser preview
+        env:
+          SKIP_BUILD: '1'
+          LIVE_TRADING_ENABLED: 'false'
+        run: |
+          kill "$(cat "$RUNNER_TEMP/web-sandbox.pid")"
+          ln -s "$RUNNER_TEMP/candidate-web" tools/web-site/dist
+          node tools/web-site/e2e.mjs
+          node tools/web-preview/build.mjs
+          node tools/web-preview/e2e.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: independent-spot-web-evidence
+          path: |
+            evidence/
+            artifacts/browser/
+          retention-days: 7
   smoke:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      VERIFY_CANDIDATE: ${{ github.event_name == 'push' || github.head_ref == 'dev2/dot-frontend/rc2-converter-acceptance' }}
+      VERIFY_CANDIDATE: ${{ github.event_name == 'push' || contains(fromJSON('["integration/veltrix-2.0-rc3","feature/rc3-spot-accounting-ui"]'), github.base_ref) || github.head_ref == 'dev2/dot-frontend/rc2-converter-acceptance' }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: actions/checkout@v4
-        if: github.event_name == 'pull_request' && github.head_ref != 'dev2/dot-frontend/rc2-converter-acceptance'
+        if: env.VERIFY_CANDIDATE != 'true'
         with:
           ref: 2a8f0d8e0537780f7bfef0bdbe9b883a3b5a2db9
           path: sandbox
@@ -146,21 +215,11 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: native-spot-loopback-x86_64
-      - name: Export candidate web app and install browser tests
-        if: env.VERIFY_CANDIDATE == 'true'
-        run: |
-          npm ci --prefix mobile
-          (cd mobile && npx expo export --platform web --output-dir "$RUNNER_TEMP/candidate-web")
-          npm install --prefix tools/web-preview --no-save --no-audit --no-fund playwright@1.63.0
-          npx --prefix tools/web-preview playwright install --with-deps chromium
       - name: Start disposable loopback sandbox and seed two owners
         run: |
           # Frontend-only draft branches predate the integrated Spot server.
           backend=backend
           if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$VERIFY_CANDIDATE" != true ]; then backend=sandbox/backend; fi
-          if [ "$VERIFY_CANDIDATE" = true ]; then
-            export WEB_DIST_DIR="$RUNNER_TEMP/candidate-web" WEB_COOKIE_SECURE=false
-          fi
           npm ci --prefix "$backend"
           mkdir "$RUNNER_TEMP/native-spot"
           ln -s "$GITHUB_WORKSPACE/$backend/src" "$RUNNER_TEMP/native-spot/src"
@@ -171,18 +230,6 @@ jobs:
           if [ "$VERIFY_CANDIDATE" = true ]; then
             curl -fsS -o /dev/null -H 'Content-Type: application/json' -d '{"email":"notice@example.com","password":"notice-test-only-2026"}' http://127.0.0.1:8080/v1/auth/register
           fi
-      - name: Check web Converter and Spot against the current sandbox build
-        if: env.VERIFY_CANDIDATE == 'true'
-        env:
-          VELTRIX_TEST_ORIGIN: http://127.0.0.1:8080
-        run: |
-          export VELTRIX_TEST_SHOTS="$GITHUB_WORKSPACE/evidence/web-converter"
-          export VELTRIX_SPOT_SCREENSHOT="$GITHUB_WORKSPACE/evidence/web-spot.png"
-          export VELTRIX_WEB_DIST="$RUNNER_TEMP/candidate-web"
-          node tools/web-site/converter-amount-e2e.mjs
-          node tools/web-site/independent-spot-e2e.mjs
-          export VELTRIX_SPOT_SCREENSHOT="$GITHUB_WORKSPACE/evidence/web-spot-account.png"
-          node tools/web-site/independent-spot-account-e2e.mjs
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules

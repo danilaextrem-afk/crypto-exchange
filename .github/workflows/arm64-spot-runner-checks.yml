@@ -1,0 +1,31 @@
+name: ARM64 Spot test runner checks
+on:
+  pull_request:
+    branches: [integration/veltrix-2.0-rc3]
+    paths:
+      - 'tools/android-e2e/independent-spot/run-arm64-device.sh'
+      - '.github/workflows/arm64-spot-runner-checks.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Check shell syntax and reject an altered APK before connecting to ADB
+        shell: bash
+        run: |
+          runner=tools/android-e2e/independent-spot/run-arm64-device.sh
+          bash -n "$runner"
+          bash "$runner" --help
+          artifact=$(mktemp -d)
+          printf 'changed' > "$artifact/VeltriX-e2e.apk"
+          printf 'commit=%s\nabi=arm64-v8a\n%064d  VeltriX-e2e.apk\n' "$(git rev-parse HEAD)" 0 > "$artifact/build-info.txt"
+          if bash "$runner" "$artifact" unused "$artifact/evidence" > "$artifact/result" 2>&1; then
+            echo 'An altered APK was accepted'
+            exit 1
+          fi
+          grep -Fx 'APK checksum does not match build-info.txt.' "$artifact/result"
+          test ! -e "$artifact/evidence"

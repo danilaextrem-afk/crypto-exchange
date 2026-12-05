@@ -3,6 +3,7 @@ import { useCallback, useRef, useState } from 'react';
 
 import type { ExchangeAvailability, ExchangeCapability } from '../api/client';
 import { api } from '../api/runtime';
+import { getSpotAccess } from './spotAvailability';
 
 type Status = { state: 'loading' } | { state: 'unconfirmed' } | { state: 'ready'; availability: ExchangeAvailability };
 
@@ -37,6 +38,7 @@ export function exchangeStatusLabel(status: Status, capability: ExchangeCapabili
   if (status.state === 'loading') return 'Проверяем статус…';
   if (status.state === 'unconfirmed') return 'Статус недоступен';
   const entry = status.availability[capability];
+  if (capability === 'spot' && getSpotAccess(entry) === 'maintenance') return 'Технические работы';
   if (entry?.state === 'AVAILABLE') return capability === 'spot' ? 'Тестовый спот доступен' : 'Требуется обновление клиента';
   return entry?.state === 'CLOSED' ? 'Закрыто' : 'Статус недоступен';
 }

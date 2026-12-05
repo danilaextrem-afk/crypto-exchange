@@ -238,7 +238,7 @@ try {
   await form.getByLabel('Лимитная цена', { exact: true }).fill('2000');
   await form.getByLabel('Количество в заявке', { exact: true }).fill('0.02');
   await form.getByRole('button', { name: 'Отправить тестовую заявку' }).click();
-  await form.getByText(/Тестовая заявка № .* обработана/).waitFor();
+  await form.getByText(/№ .*: Неисполненный остаток размещён в стакане/).waitFor();
   // Successful placement refreshes all public reads without switching the pair.
   await book.getByText('2000', { exact: true }).waitFor();
   await page.getByTestId('independent-spot-orders').getByText('ETHUSDT · Покупка', { exact: true }).waitFor();
@@ -251,6 +251,20 @@ try {
   await ethTab.click();
   await book.getByText('2100.01', { exact: true }).waitFor();
   await page.screenshot({ path: screenshot.replace(/\.png$/, '-multi-market.png') });
+  const desktop = await browser.newContext({ viewport: { width: 1440, height: 900 }, storageState: await context.storageState() });
+  try {
+    const wide = await desktop.newPage();
+    wide.on('pageerror', (error) => errors.push(error.message));
+    await wide.goto(base + '/trade');
+    await wide.waitForFunction(() => {
+      const chart = document.querySelector('[data-testid="spot-hour-candles"]')?.getBoundingClientRect();
+      const ticket = document.querySelector('[data-testid="sandbox-limit-form"]')?.getBoundingClientRect();
+      return chart && ticket && chart.right <= ticket.left && Math.abs(chart.top - ticket.top) <= 1;
+    }, undefined, { timeout: 15_000 });
+    await wide.screenshot({ path: screenshot.replace(/\.png$/, '-desktop.png') });
+  } finally {
+    await desktop.close();
+  }
 
   // A transport failure on ETH never displays cached BTC data or silently switches markets.
   const ethBookUrl = base + '/v1/exchange/markets/ETHUSDT/book';
@@ -263,7 +277,22 @@ try {
   await page.getByRole('button', { name: 'Обновить рынок VeltriX' }).click();
   await book.getByText('2100.01', { exact: true }).waitFor();
 
-  await page.route(base + '/v1/exchange/availability', (route) => route.fulfill({ status: 200,
+  const availabilityUrl = base + '/v1/exchange/availability';
+  // During maintenance, the UI keeps server-backed reads and hides placement.
+  await page.route(availabilityUrl, (route) => route.fulfill({ status: 200,
+    json: { ok: true, data: { version: 1, capabilities: { spot: { state: 'CLOSED', reason: 'MAINTENANCE' } } } } }));
+  await page.getByRole('button', { name: 'Обновить рынок VeltriX' }).click();
+  await page.getByText('Технические работы', { exact: true }).waitFor();
+  await book.waitFor();
+  await page.getByTestId('independent-spot-orders').waitFor();
+  assert.equal(await form.count(), 0, 'Maintenance exposed placement');
+  await page.getByRole('tab', { name: 'Активы' }).click();
+  await page.getByRole('button', { name: 'Открыть тестовый спотовый счёт' }).click();
+  await page.getByTestId('independent-spot-balances').waitFor();
+  assert.equal(await form.count(), 0, 'Assets entry bypassed maintenance');
+  await page.unroute(availabilityUrl);
+
+  await page.route(availabilityUrl, (route) => route.fulfill({ status: 200,
     json: { ok: true, data: { version: 1, capabilities: { spot: { state: 'CLOSED', reason: 'ENGINE_NOT_ENABLED' } } } } }));
   requests.length = 0;
   await page.getByRole('button', { name: 'Обновить рынок VeltriX' }).click();

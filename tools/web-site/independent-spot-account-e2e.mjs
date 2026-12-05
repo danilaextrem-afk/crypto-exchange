@@ -117,9 +117,10 @@ try {
   const ledger = await responseJson(await fetch(base + accountsPath, { headers: { authorization: `Bearer ${aliceToken}` } }), 200);
   const btc = ledger.balances.find((item) => item.asset === 'BTC');
   assert.equal(btc.locked, '0.072');
-  await balances.getByText('BTC', { exact: true }).waitFor();
-  await balances.getByText(btc.locked.replace('.', ','), { exact: true }).waitFor();
-  await balances.getByText(btc.available.replace('.', ','), { exact: true }).waitFor();
+  const btcBalance = balances.getByTestId('spot-balance-BTC');
+  await btcBalance.getByText('BTC', { exact: true }).waitFor();
+  await btcBalance.getByText(btc.locked.replace('.', ','), { exact: true }).waitFor();
+  await btcBalance.getByText(btc.available.replace('.', ','), { exact: true }).waitFor();
 
   const pagination = a.page.waitForRequest((req) => new URL(req.url()).pathname === ordersPath &&
     new URL(req.url()).searchParams.has('before'));
@@ -204,7 +205,7 @@ try {
   await form.getByRole('button', { name: 'Отправить тестовую заявку' }).click();
   await form.getByText(/Результат не подтверждён/).waitFor();
   await form.getByRole('button', { name: 'Проверить результат' }).click();
-  await form.getByText(/Тестовая заявка № .* обработана/).waitFor();
+  await form.getByText(/№ .*: Неисполненный остаток размещён в стакане/).waitFor();
   assert.equal(requests.length, 2);
   assert.deepEqual(requests[0], requests[1]);
   assert.equal(requests[0].limitPrice, '42000.01');
@@ -272,6 +273,8 @@ try {
   // No refresh button: the other account's trade must update Bob's private history and locked balance.
   await bobOrders.getByRole('button', { name: /42000.01.*Исполнена/ }).waitFor();
   await bobBalances.getByText('0,989998', { exact: true }).waitFor();
+  await b.page.getByTestId('spot-recent-trades').getByText('42000.01 USDT', { exact: true }).waitFor();
+  await b.page.getByTestId('spot-hour-candles').getByText(/Закрытие 42000\.01 USDT/).waitFor();
   console.log('PASS: another account filled Bob’s resting order; private history and balance updated automatically.');
 
   await signOut(b.page);
