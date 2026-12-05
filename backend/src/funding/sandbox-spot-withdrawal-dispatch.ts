@@ -6,7 +6,7 @@ import type { Database } from '../db/database.ts';
 import { checkSpotIntegrity } from '../exchange/spot-integrity.ts';
 import { SpotLedger } from '../exchange/spot-ledger.ts';
 import { broadcastWithdrawal, reviewUnknownWithdrawal } from './processing.ts';
-import type { SandboxWithdrawalApproval, WithdrawalOperation } from './processing.ts';
+import type { WithdrawalOperation } from './processing.ts';
 import { SandboxChain } from './sandbox-chain.ts';
 import { SandboxSpotWithdrawals } from './sandbox-spot-withdrawals.ts';
 import { SandboxWithdrawalEvidenceReader, SandboxWithdrawalSimulator } from './sandbox-withdrawal-simulator.ts';
@@ -63,16 +63,23 @@ export class SandboxSpotWithdrawalDispatch {
     return new SandboxSpotWithdrawalDispatch(db, evidence, null);
   }
 
-  recordApproval(approval: SandboxWithdrawalApproval): void {
-    if (this.fresh === null) throw new Error('Restored Spot withdrawal lab is review-only');
-    if (this.fresh.admission.recordApproval(approval) && approval.decision === 'ALLOW') {
+  recordApproval(...args: Parameters<SandboxSpotWithdrawals['recordApproval']>): void {
+    const [approval] = args;
+    if (this.freshLab().admission.recordApproval(...args) && approval.decision === 'ALLOW') {
       this.freshApprovals.add(approval.operationId);
     }
   }
 
+  recordDestinationDecision(...args: Parameters<SandboxSpotWithdrawals['recordDestinationDecision']>): void {
+    this.freshLab().admission.recordDestinationDecision(...args);
+  }
+
+  recordReview(...args: Parameters<SandboxSpotWithdrawals['recordReview']>): void {
+    this.freshLab().admission.recordReview(...args);
+  }
+
   admit(...args: Parameters<SandboxSpotWithdrawals['admit']>) {
-    const lab = this.fresh;
-    if (lab === null) throw new Error('Restored Spot withdrawal lab is review-only');
+    const lab = this.freshLab();
     const operationId = args[1].operationId;
     const { hadHold, held } = this.db.transaction(() => {
       const hadHold = this.get(operationId) !== undefined;
@@ -87,8 +94,7 @@ export class SandboxSpotWithdrawalDispatch {
   }
 
   send(operationId: string): State | null {
-    const lab = this.fresh;
-    if (lab === null) throw new Error('Restored Spot withdrawal lab is review-only');
+    const lab = this.freshLab();
     if (!this.sendable.delete(operationId)) return this.status(operationId);
     const claimed = this.db.transaction(() => {
       const row = this.get(operationId);
@@ -115,6 +121,11 @@ export class SandboxSpotWithdrawalDispatch {
 
   review(operationId: string): State | null {
     return this.reviewWithTx(operationId, null);
+  }
+
+  private freshLab(): FreshLab {
+    if (this.fresh === null) throw new Error('Restored Spot withdrawal lab is review-only');
+    return this.fresh;
   }
 
   private reviewWithTx(operationId: string, acknowledgedTx: string | null): State | null {

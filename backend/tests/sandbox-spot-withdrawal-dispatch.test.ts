@@ -14,7 +14,9 @@ import {
 import { SandboxSpotWithdrawalDispatch } from '../src/funding/sandbox-spot-withdrawal-dispatch.ts';
 import { SandboxWithdrawalEvidenceReader, SandboxWithdrawalSimulator } from '../src/funding/sandbox-withdrawal-simulator.ts';
 import { backupDatabase, verifyBackup } from '../src/ops/backup.ts';
-import { gross, operationId, prepareLab, rules, wallet } from './fixtures/spot-withdrawal-dispatch-child.ts';
+import {
+  allowDestination, approve, gross, operationId, prepareLab, primaryOperator, reviewOperator, rules, wallet,
+} from './fixtures/spot-withdrawal-dispatch-child.ts';
 
 const balance = (ledger: SpotLedger, accountId: string) => ledger.balance({ accountId, bucket: 'AVAILABLE' }, 'BTC');
 const settlementRows = (db: ReturnType<typeof openDatabase>, id = operationId) =>
@@ -27,6 +29,26 @@ test('fresh dispatch pays once and atomically posts exact payout and fee after f
   const { db, dispatch, simulator, permit } = prepareLab(join(directory, 'lab'));
   try {
     const ledger = new SpotLedger(db);
+    dispatch.recordApproval(permit, primaryOperator);
+    assert.throws(() => dispatch.recordReview(permit, primaryOperator), /independent approval/);
+    assert.equal(dispatch.admit(wallet, permit, rules), null, 'one operator cannot reserve funds');
+    assert.equal(dispatch.send(operationId), null);
+    dispatch.recordReview(permit, reviewOperator);
+    assert.equal(dispatch.admit(wallet, permit, rules), null, 'the destination must be approved independently');
+    assert.equal(dispatch.send(operationId), null);
+    allowDestination(dispatch, permit);
+    assert.equal(dispatch.admit(wallet, permit, { ...rules, globalDailyLimit: Decimal.ZERO }), null, 'the shared limit blocks a reserve');
+    assert.equal(dispatch.send(operationId), null);
+    const denied = { ...permit, operationId: 'offline-dispatch-denied' };
+    dispatch.recordApproval(denied, primaryOperator);
+    dispatch.recordReview({ ...denied, decision: 'DENY' }, reviewOperator);
+    assert.equal(dispatch.admit(wallet, denied, rules), null);
+    assert.equal(dispatch.send(denied.operationId), null);
+    assert.equal(simulator.lookup(operationId), null);
+    assert.equal(simulator.lookup(denied.operationId), null);
+    assert.equal(balance(ledger, wallet), '1');
+    assert.equal(balance(ledger, SPOT_WITHDRAWAL_RESERVE), '0');
+
     assert.equal(dispatch.admit(wallet, permit, rules)?.status, 'HELD');
     assert.equal(dispatch.send(operationId), 'BROADCAST');
     const proof = simulator.lookup(operationId);
@@ -66,7 +88,7 @@ test('fresh dispatch pays once and atomically posts exact payout and fee after f
     assert.throws(() => ledger.issueSandbox('manual', SPOT_WITHDRAWAL_PAYOUT, 'BTC', '1'), /held operation/);
 
     const noFee = { ...permit, operationId: 'offline-dispatch-zero-fee', gross: '0.25' };
-    dispatch.recordApproval(noFee);
+    approve(dispatch, noFee);
     assert.equal(dispatch.admit(wallet, noFee, { ...rules, fee: Decimal.ZERO })?.status, 'HELD');
     assert.equal(dispatch.send(noFee.operationId), 'BROADCAST');
     simulator.confirm(noFee.operationId, 2);
@@ -90,6 +112,8 @@ test('an uncertain send with no durable acceptance is quarantined without retran
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const { db, dispatch, simulator, permit } = prepareLab(join(directory, 'lab'));
   try {
+    allowDestination(dispatch, permit);
+    approve(dispatch, permit);
     assert.equal(dispatch.admit(wallet, permit, rules)?.status, 'HELD');
     let attempts = 0;
     simulator.accept = () => { attempts++; throw new Error('acknowledgement lost'); };
@@ -148,7 +172,10 @@ test('restart and pre-claim restore settle once from paired durable evidence aft
     const restored = SandboxSpotWithdrawalDispatch.reviewCopy(early, evidence);
     assert.equal(restored.review(operationId), null);
     const permit = evidence.lookup(operationId)!;
-    assert.throws(() => restored.recordApproval({ ...permit, decision: 'ALLOW', expiresAtMs: 2000 }), /review-only/);
+    const approval = { ...permit, decision: 'ALLOW', expiresAtMs: 2000 };
+    assert.throws(() => restored.recordApproval(approval, primaryOperator), /review-only/);
+    assert.throws(() => restored.recordReview(approval, reviewOperator), /review-only/);
+    assert.throws(() => allowDestination(restored, approval), /review-only/);
     assert.throws(() => restored.admit(wallet, permit, rules), /review-only/);
     assert.throws(() => restored.send(operationId), /review-only/);
     assert.equal(balance(new SpotLedger(early), wallet), '1');

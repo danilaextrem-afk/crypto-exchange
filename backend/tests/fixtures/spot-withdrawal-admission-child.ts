@@ -14,7 +14,7 @@ const db = new Database(join(directory, 'spot.sqlite'));
 const service = new SandboxSpotWithdrawals(db, new SandboxChain(), () => 1);
 const admit = () => service.admit(wallet, intent, {
   minAmount: Decimal.parse(rules.minAmount), maxAmount: Decimal.parse(rules.maxAmount),
-  dailyLimit: Decimal.parse(rules.dailyLimit), fee: Decimal.parse(rules.fee),
+  dailyLimit: Decimal.parse(rules.dailyLimit), globalDailyLimit: Decimal.parse(rules.globalDailyLimit), fee: Decimal.parse(rules.fee),
 });
 
 const barrier = new Int32Array(new SharedArrayBuffer(4));
