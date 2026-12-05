@@ -67,6 +67,14 @@ export class FuturesCollateral {
     this.post(`reduction:${operationId}`, postings);
   }
 
+  fund(epochId: string, postings: readonly FuturesPosting[]): void {
+    if (postings.some(({ from, to }) => from.bucket !== 'AVAILABLE' || to.bucket !== 'AVAILABLE' ||
+        !isFuturesWallet(from.accountId) || !isFuturesWallet(to.accountId))) {
+      throw new RangeError('Funding must transfer existing available collateral');
+    }
+    this.post(`funding:${epochId}`, postings);
+  }
+
   reconcile(): string[] {
     const errors: string[] = [];
     const expected = new Map<string, Decimal>();
