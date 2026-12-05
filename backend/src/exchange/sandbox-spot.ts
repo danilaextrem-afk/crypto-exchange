@@ -1,7 +1,7 @@
 import { AppError, ErrorCodes } from '../common/errors.ts';
 import type { Database } from '../db/database.ts';
 import type { CandleInterval } from '../contracts/api-types.ts';
-import { isSpotSequence, SpotCommandConflict, SpotCommandQueue, SpotQueueFull } from './spot-command-queue.ts';
+import { isSpotSequence, SPOT_PENDING_LIMITS, SpotCommandConflict, SpotCommandQueue, SpotQueueFull } from './spot-command-queue.ts';
 import type { SpotCommand } from './spot-command-queue.ts';
 import { SpotLedger } from './spot-ledger.ts';
 import { SpotSettlement } from './spot-settlement.ts';
@@ -33,30 +33,82 @@ interface SpotOrder {
 /** Entry point for the local sandbox app. Its ledger and matching engine have no external venue. */
 export class SandboxSpot {
   readonly settlement: SpotSettlement;
+  private readonly settlements: readonly SpotSettlement[];
+  private readonly bySymbol: ReadonlyMap<string, SpotSettlement>;
+  private readonly symbols: readonly string[];
+  private readonly slots: string;
+  private nextMarket = 0;
   private readonly db: Database;
   private readonly now: () => number;
   private readonly queue: SpotCommandQueue;
   private readonly ledger: SpotLedger;
 
-  constructor(db: Database, instrument: SpotInstrument, now: () => number) {
+  constructor(db: Database, instrument: SpotInstrument | readonly SpotInstrument[], now: () => number) {
     this.db = db;
     this.now = now;
-    this.settlement = new SpotSettlement(db, instrument, now);
+    const instruments = Array.isArray(instrument) ? instrument : [instrument as SpotInstrument];
+    const quote = instruments[0]?.quote;
+    if (instruments.length < 1 || instruments.length > 8 ||
+        instruments.some((i) => i.quote !== quote) ||
+        new Set(instruments.map((i) => i.symbol)).size !== instruments.length ||
+        new Set(instruments.map((i) => i.base)).size !== instruments.length) {
+      throw new RangeError('Sandbox requires 1–8 unique base assets sharing one quote asset');
+    }
+    // Persist either every configured instrument or none if one is invalid.
+    this.settlements = db.transaction(() => instruments.map((i) => new SpotSettlement(db, i, now)));
+    this.settlement = this.settlements[0]!;
+    this.bySymbol = new Map(this.settlements.map((s) => [s.market().symbol, s]));
+    this.symbols = [...this.bySymbol.keys()];
+    this.slots = this.symbols.map(() => '?').join(', ');
     this.queue = new SpotCommandQueue(db, now);
     this.ledger = new SpotLedger(db);
   }
 
+  markets() {
+    return this.settlements.map((s) => s.market());
+  }
+
+  findSettlement(symbol: string): SpotSettlement | undefined {
+    return this.bySymbol.get(symbol);
+  }
+
+  getSettlement(symbol: string): SpotSettlement {
+    const settlement = this.findSettlement(symbol);
+    if (!settlement) throw new AppError(ErrorCodes.UNKNOWN_SYMBOL, 'Unknown independent spot market', 404);
+    return settlement;
+  }
+
+  /** Resolve against the caller's original placement, including commands still pending. */
+  cancelSymbol(userId: string, id: string, key: string): string {
+    const prior = this.db.get<{ symbol: string }>(
+      "SELECT symbol FROM exchange_spot_commands WHERE account_id = ? AND idempotency_key = ? AND payload ->> '$.kind' = 'cancel' AND payload ->> '$.orderId' = ?",
+      userId, key, id,
+    );
+    if (prior && this.bySymbol.has(prior.symbol)) return prior.symbol;
+    const row = this.db.get<{ symbol: string }>(
+      "SELECT symbol FROM exchange_spot_commands WHERE seq = ? AND account_id = ? AND payload ->> '$.kind' = 'place'",
+      id, userId,
+    );
+    return row && this.bySymbol.has(row.symbol) ? row.symbol : this.settlement.market().symbol;
+  }
+
   /** Called in the same transaction that creates the sandbox user's account. */
   fund(userId: string): void {
-    const { symbol, base, quote } = this.settlement.market();
-    this.ledger.issueSandbox(`signup:${userId}:${symbol}:base`, userId, base, '1');
-    this.ledger.issueSandbox(`signup:${userId}:${symbol}:quote`, userId, quote, '10000');
+    const { symbol, quote } = this.settlement.market();
+    this.db.transaction(() => {
+      for (const market of this.markets()) {
+        this.ledger.issueSandbox(`signup:${userId}:${market.symbol}:base`, userId, market.base, '1');
+      }
+      // Registration runs once per user. Shared quote funds are issued only once.
+      this.ledger.issueSandbox(`signup:${userId}:${symbol}:quote`, userId, quote, '10000');
+    });
   }
 
   balances(userId: string) {
-    const { base, quote } = this.settlement.market();
+    const { quote } = this.settlement.market();
+    const assets = [...this.markets().map((m) => m.base), quote];
     return this.db.transaction(() => ({
-      balances: [base, quote].map((asset) => ({
+      balances: assets.map((asset) => ({
         account: 'spot' as const,
         asset,
         available: this.ledger.balance({ accountId: userId, bucket: 'AVAILABLE' }, asset),
@@ -67,15 +119,25 @@ export class SandboxSpot {
   }
 
   enqueue(userId: string, key: string, command: SpotCommand) {
-    if (command.symbol !== this.settlement.market().symbol) {
-      throw new AppError(ErrorCodes.UNKNOWN_SYMBOL, 'Unknown independent spot market', 404);
-    }
+    this.getSettlement(command.symbol);
     try {
       return this.db.transaction(() => {
         // The account could have changed while HTTP was reading the request body.
         const account = this.db.get<{ suspended_at: number | null }>('SELECT suspended_at FROM users WHERE id = ?', userId);
         if (account === undefined) throw new AppError(ErrorCodes.UNAUTHORIZED, 'Account no longer exists', 401);
         if (account.suspended_at !== null) throw new AppError(ErrorCodes.ACCOUNT_SUSPENDED, 'Account is suspended', 403);
+        // Preserve the original per-account admission bound across all active markets.
+        // Replays must still succeed when the queue is full.
+        if (this.symbols.length > 1 && !this.db.get(
+          'SELECT 1 FROM exchange_spot_commands WHERE account_id = ? AND idempotency_key = ?', userId, key,
+        )) {
+          const limit = command.kind === 'cancel' ? SPOT_PENDING_LIMITS.accountWithCancelReserve : SPOT_PENDING_LIMITS.account;
+          if (this.db.get(
+            `SELECT 1 FROM exchange_spot_commands INDEXED BY exchange_spot_commands_pending
+             WHERE symbol IN (${this.slots}) AND result IS NULL AND account_id = ? LIMIT 1 OFFSET ?`,
+            ...this.symbols, userId, limit - 1,
+          )) throw new SpotQueueFull('account');
+        }
         return this.queue.enqueue(userId, key, command, true);
       });
     } catch (error) {
@@ -99,12 +161,12 @@ export class SandboxSpot {
     return readSpotCandles(this.db, symbol, interval, from, until);
   }
 
-  marketEvents(after: string, limit: number) {
-    return readSpotMarketEvents(this.db, this.settlement.market().symbol, after, limit);
+  marketEvents(after: string, limit: number, symbol = this.settlement.market().symbol) {
+    this.getSettlement(symbol);
+    return readSpotMarketEvents(this.db, symbol, after, limit);
   }
 
   orders(userId: string, before: string | null, limit: number, status: SpotOrderStatus | null) {
-    const { symbol } = this.settlement.market();
     const newest = before === null ? 9223372036854775807n : BigInt(before) - 1n;
     const rows = this.db.all<SpotOrder>(
       `SELECT CAST(o.seq AS TEXT) AS id, o.symbol, o.side, 'LIMIT' AS type,
@@ -118,10 +180,10 @@ export class SandboxSpot {
          o.created_at AS createdAt, o.updated_at AS updatedAt
        FROM exchange_spot_orders o
        JOIN exchange_spot_commands c ON c.seq = o.seq
-       WHERE o.account_id = ? AND o.symbol = ? AND o.seq <= ?
+       WHERE o.account_id = ? AND o.symbol IN (${this.slots}) AND o.seq <= ?
          AND (? IS NULL OR status = ?)
        ORDER BY o.seq DESC LIMIT ?`,
-      userId, symbol, newest, status, status, limit + 1,
+      userId, ...this.symbols, newest, status, status, limit + 1,
     );
     const items = rows.slice(0, limit);
     return { items, nextCursor: rows.length > limit ? items.at(-1)!.id : null };
@@ -130,7 +192,6 @@ export class SandboxSpot {
   getOrder(userId: string, id: string): SpotOrder {
     const notFound = () => new AppError(ErrorCodes.NOT_FOUND, 'Order not found', 404);
     if (!isSpotSequence(id)) throw notFound();
-    const { symbol } = this.settlement.market();
     // Keep detail and list fields aligned; the HTTP tests compare their wire records.
     const order = this.db.get<SpotOrder>(
       `SELECT CAST(o.seq AS TEXT) AS id, o.symbol, o.side, 'LIMIT' AS type,
@@ -143,15 +204,14 @@ export class SandboxSpot {
               ELSE 'FILLED' END AS status,
          o.created_at AS createdAt, o.updated_at AS updatedAt
        FROM exchange_spot_orders o
-       JOIN exchange_spot_commands c ON c.seq = o.seq WHERE o.account_id = ? AND o.symbol = ? AND o.seq = ?`,
-      userId, symbol, BigInt(id),
+       JOIN exchange_spot_commands c ON c.seq = o.seq WHERE o.account_id = ? AND o.symbol IN (${this.slots}) AND o.seq = ?`,
+      userId, ...this.symbols, BigInt(id),
     );
     if (order === undefined) throw notFound();
     return order;
   }
 
   executions(userId: string, before: string | null, limit: number) {
-    const { symbol, base, quote } = this.settlement.market();
     const newest = before === null ? 9223372036854775807n : BigInt(before) - 1n;
     const rows = this.db.all<{
       id: string; orderId: string; symbol: string; side: 'BUY' | 'SELL'; role: 'maker' | 'taker';
@@ -160,12 +220,13 @@ export class SandboxSpot {
       `SELECT CAST(t.id AS TEXT) AS id, CAST(o.seq AS TEXT) AS orderId, t.symbol, o.side,
          CASE WHEN t.maker_seq = o.seq THEN 'maker' ELSE 'taker' END AS role,
          t.price, t.quantity, CASE WHEN t.maker_seq = o.seq THEN t.maker_fee ELSE t.taker_fee END AS fee,
-         CASE WHEN o.side = 'BUY' THEN ? ELSE ? END AS feeAsset, t.executed_at AS executedAt
+         CASE WHEN o.side = 'BUY' THEN i.rules ->> '$.base' ELSE i.rules ->> '$.quote' END AS feeAsset, t.executed_at AS executedAt
        FROM exchange_spot_orders o
        JOIN exchange_spot_trades t ON t.maker_seq = o.seq OR t.taker_seq = o.seq
-       WHERE o.account_id = ? AND t.symbol = ? AND t.id <= ?
+       JOIN exchange_spot_instruments i ON i.symbol = t.symbol
+       WHERE o.account_id = ? AND t.symbol IN (${this.slots}) AND t.id <= ?
        ORDER BY t.id DESC LIMIT ?`,
-      base, quote, userId, symbol, newest, limit + 1,
+      userId, ...this.symbols, newest, limit + 1,
     );
     const items = rows.slice(0, limit);
     return { items, nextCursor: rows.length > limit ? items.at(-1)!.id : null };
@@ -183,8 +244,13 @@ export class SandboxSpot {
 
   processBatch(): void {
     // Bound the time spent on synchronous SQLite before yielding to the HTTP server.
-    for (let count = 0; count < 16; count += 1) {
-      if (this.settlement.processNext() === null) break;
+    let processed = 0;
+    let empty = 0;
+    while (processed < 16 && empty < this.settlements.length) {
+      const settlement = this.settlements[this.nextMarket]!;
+      this.nextMarket = (this.nextMarket + 1) % this.settlements.length;
+      if (settlement.processNext() === null) empty++;
+      else { processed++; empty = 0; }
     }
   }
 }

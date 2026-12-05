@@ -43,6 +43,22 @@ test('restore preflight reports backlog, rejects schema and accounting faults, a
     const writer = new DatabaseSync(path);
     try { writer.exec(sql); } finally { writer.close(); }
   };
+  change('DELETE FROM schema_migrations WHERE version = 47');
+  assert.equal(run(1).stages.schema, 'fail', 'review evidence without a marker is refused');
+  change(`DROP TRIGGER exchange_spot_withdrawals_review_required;
+    DROP TABLE exchange_spot_withdrawal_reviews;
+    ALTER TABLE exchange_spot_withdrawal_approvals DROP COLUMN approved_by`);
+  assert.equal(run(0).stages.schema, 'pass', 'a pre-review backup remains readable');
+  change('DELETE FROM schema_migrations WHERE version = 46');
+  assert.equal(run(1).stages.schema, 'fail', 'destination history without a marker is refused');
+  change('DROP TABLE exchange_spot_withdrawal_destinations');
+  assert.equal(run(0).stages.schema, 'pass', 'a pre-allowlist backup remains readable');
+  change('DELETE FROM schema_migrations WHERE version = 45');
+  assert.equal(run(1).stages.schema, 'fail', 'dispatch tables without a marker are refused');
+  change("INSERT INTO schema_migrations VALUES (45, 'independent LIVE high-water schema', 1)");
+  assert.equal(run(1).stages.schema, 'fail', 'an unrelated v45 marker cannot authenticate dispatch tables');
+  change('DROP TABLE exchange_spot_withdrawal_dispatch; DROP TABLE exchange_spot_withdrawal_lab');
+  assert.equal(run(0).stages.schema, 'pass', 'an unrelated marker does not require Spot dispatch tables');
   change('DELETE FROM schema_migrations WHERE version = 43');
   assert.equal(run(1).stages.schema, 'fail', 'withdrawal tables without a marker are refused');
   change(`DROP INDEX exchange_spot_orders_open_account;

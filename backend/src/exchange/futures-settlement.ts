@@ -166,7 +166,17 @@ export class SandboxFuturesSettlement {
       const add = (bucket: Map<string, Decimal>, accountId: string, amount: Decimal) =>
         bucket.set(accountId, (bucket.get(accountId) ?? Decimal.ZERO).add(amount));
       for (const order of this.openOrders()) add(orderMargin, order.accountId, this.reserve(Decimal.parse(order.resting)));
-      for (const fill of this.fills()) {
+      const positions = this.db.iterate<Fill & { remainingMargin: string }>(
+        `SELECT CAST(fill.maker_seq AS TEXT) AS maker, CAST(fill.taker_seq AS TEXT) AS taker,
+          fill.buyer, fill.seller, fill.quantity, fill.price,
+          fill.margin_per_side AS marginPerSide, fill.fee_per_side AS feePerSide,
+          COALESCE(reduction.remaining_margin, fill.margin_per_side) AS remainingMargin
+         FROM exchange_futures_fills fill
+         LEFT JOIN exchange_futures_reductions reduction ON reduction.id = (
+           SELECT id FROM exchange_futures_reductions WHERE fill_id = fill.id ORDER BY id DESC LIMIT 1
+         )`,
+      );
+      for (const fill of positions) {
         const margin = Decimal.parse(fill.marginPerSide);
         const price = Decimal.parse(fill.price);
         const quantity = Decimal.parse(fill.quantity);
@@ -175,8 +185,12 @@ export class SandboxFuturesSettlement {
           errors.push(`Futures fill margin or fee mismatch for ${fill.maker}/${fill.taker}`);
         }
         totalFees = totalFees.add(calculated.fee).add(calculated.fee);
-        add(positionMargin, fill.buyer, margin);
-        add(positionMargin, fill.seller, margin);
+        const remaining = Decimal.parse(fill.remainingMargin);
+        if (remaining.isNegative() || remaining.gt(margin)) errors.push(`Invalid futures remaining margin for ${fill.maker}/${fill.taker}`);
+        if (!remaining.isZero()) {
+          add(positionMargin, fill.buyer, remaining);
+          add(positionMargin, fill.seller, remaining);
+        }
       }
       if (!this.collateral.fees().eq(totalFees)) errors.push('Futures fees differ from committed fills');
       for (const row of this.db.iterate<{ accountId: string; bucket: 'ORDER_LOCK' | 'POSITION_LOCK'; amount: string }>(

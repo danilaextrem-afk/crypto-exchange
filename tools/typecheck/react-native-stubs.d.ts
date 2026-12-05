@@ -217,3 +217,10 @@ declare module 'expo-local-authentication' {
   export function getEnrolledLevelAsync(): Promise<SecurityLevel>;
   export function authenticateAsync(options?: { promptMessage?: string; cancelLabel?: string; disableDeviceFallback?: boolean }): Promise<{ success: boolean; error?: string }>;
 }
+
+// Metro resolves static image assets to an opaque native resource identifier.
+declare function require(asset: `${string}.png`): number;
+declare module 'expo-haptics' {
+  export enum ImpactFeedbackStyle { Light = 'light', Medium = 'medium', Heavy = 'heavy', Rigid = 'rigid', Soft = 'soft' }
+  export function impactAsync(style?: ImpactFeedbackStyle): Promise<void>;
+}

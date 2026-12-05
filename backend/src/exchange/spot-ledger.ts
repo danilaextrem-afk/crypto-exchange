@@ -3,7 +3,16 @@ import type { Database } from '../db/database.ts';
 import { SPOT_FEE_ACCOUNT } from './spot-fees.ts';
 
 export const SPOT_WITHDRAWAL_RESERVE = '@sandbox-withdrawal-reserve';
+export const SPOT_WITHDRAWAL_PAYOUT = '@sandbox-withdrawal-payout';
+export const SPOT_WITHDRAWAL_FEE = '@sandbox-withdrawal-fee';
 export const SPOT_WITHDRAWAL_HOLD_PREFIX = 'sandbox-withdrawal-hold:';
+export const SPOT_WITHDRAWAL_SETTLE_PREFIX = 'sandbox-withdrawal-settle:';
+const WITHDRAWAL_ACCOUNTS: ReadonlySet<string> =
+  new Set([SPOT_WITHDRAWAL_RESERVE, SPOT_WITHDRAWAL_PAYOUT, SPOT_WITHDRAWAL_FEE]);
+
+function isWithdrawalReference(reference: string): boolean {
+  return reference.startsWith(SPOT_WITHDRAWAL_HOLD_PREFIX) || reference.startsWith(SPOT_WITHDRAWAL_SETTLE_PREFIX);
+}
 
 export type SpotBalance = {
   accountId: string;
@@ -43,7 +52,7 @@ export class SpotLedger {
   /** Fixture funding used by tests and the local sandbox registration hook. */
   issueSandbox(reference: string, accountId: string, asset: string, amount: string): void {
     if (accountId === SPOT_FEE_ACCOUNT) throw new RangeError('Spot fees must come from settlement');
-    if (accountId === SPOT_WITHDRAWAL_RESERVE || reference.startsWith(SPOT_WITHDRAWAL_HOLD_PREFIX)) {
+    if (WITHDRAWAL_ACCOUNTS.has(accountId) || isWithdrawalReference(reference)) {
       throw new RangeError('Spot withdrawal reserves require a held operation');
     }
     this.post(reference, [{
@@ -55,13 +64,13 @@ export class SpotLedger {
 
   /** Repeat the same reference and canonical postings to replay a committed batch. */
   postBatch(reference: string, transfers: readonly { asset: string; from: SpotBalance; to: SpotBalance; amount: string }[]): void {
-    if (reference.startsWith(SPOT_WITHDRAWAL_HOLD_PREFIX)) throw new RangeError('Spot withdrawal reserves require a held operation');
+    if (isWithdrawalReference(reference)) throw new RangeError('Spot withdrawal reserves require a held operation');
     for (const { from, to } of transfers) {
       if (!isUserBucket(from.bucket) || !isUserBucket(to.bucket)) {
         throw new RangeError('Issuance requires sandbox funding');
       }
       if (from.accountId === SPOT_FEE_ACCOUNT) throw new RangeError('Spot fee account cannot be debited');
-      if (from.accountId === SPOT_WITHDRAWAL_RESERVE || to.accountId === SPOT_WITHDRAWAL_RESERVE) {
+      if (WITHDRAWAL_ACCOUNTS.has(from.accountId) || WITHDRAWAL_ACCOUNTS.has(to.accountId)) {
         throw new RangeError('Spot withdrawal reserves require a held operation');
       }
     }
@@ -84,6 +93,30 @@ export class SpotLedger {
         from: { accountId: approval.wallet, bucket: 'AVAILABLE' },
         to: { accountId: SPOT_WITHDRAWAL_RESERVE, bucket: 'AVAILABLE' },
       }]);
+    });
+  }
+
+  /** Post a proven settlement in the same transaction that records completion. */
+  settleSandboxWithdrawal(operationId: string): void {
+    this.db.transaction(() => {
+      const completed = this.db.get<{ asset: string; gross: string; fee: string }>(
+        `SELECT a.asset, a.gross, w.fee FROM exchange_spot_withdrawal_dispatch d
+         JOIN exchange_spot_withdrawals w USING (operation_id) JOIN exchange_spot_withdrawal_approvals a USING (operation_id)
+         WHERE d.operation_id = ? AND d.status = 'COMPLETED'`, operationId,
+      );
+      if (completed === undefined) throw new RangeError('Spot settlement requires a completed withdrawal');
+      const gross = Decimal.parse(completed.gross);
+      const fee = Decimal.parse(completed.fee);
+      if (fee.isNegative() || !gross.gt(fee)) throw new RangeError('Invalid Spot withdrawal settlement amounts');
+      const from = { accountId: SPOT_WITHDRAWAL_RESERVE, bucket: 'AVAILABLE' } as const;
+      const transfers: Transfer[] = [{
+        asset: completed.asset, from, to: { accountId: SPOT_WITHDRAWAL_PAYOUT, bucket: 'AVAILABLE' },
+        amount: gross.sub(fee).toString(),
+      }];
+      if (fee.isPositive()) transfers.push({
+        asset: completed.asset, from, to: { accountId: SPOT_WITHDRAWAL_FEE, bucket: 'AVAILABLE' }, amount: fee.toString(),
+      });
+      this.post(SPOT_WITHDRAWAL_SETTLE_PREFIX + operationId, transfers);
     });
   }
 
@@ -182,7 +215,7 @@ export class SpotLedger {
 
 function validAccount(account: LedgerAccount): boolean {
   if (account.bucket === 'ISSUANCE') return account.accountId === '@sandbox';
-  if (account.accountId === SPOT_FEE_ACCOUNT || account.accountId === SPOT_WITHDRAWAL_RESERVE) {
+  if (account.accountId === SPOT_FEE_ACCOUNT || WITHDRAWAL_ACCOUNTS.has(account.accountId)) {
     return account.bucket === 'AVAILABLE';
   }
   return isUserBucket(account.bucket) && isSpotUserAccountId(account.accountId);
