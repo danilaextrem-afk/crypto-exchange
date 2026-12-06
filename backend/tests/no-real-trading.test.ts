@@ -158,11 +158,20 @@ describe('Guard 2: closed by default, nothing sent', () => {
       h.flags.live_trading = true;
       h.gateFile.text = null;
       assert.ok(h.live.gates.global().reasons.some((r) => r.code === 'GATES_FILE_MISSING'));
-      for (const broken of [{ legal: { status: 'PENDING', evidence: ['x'], signedBy: 'A B', signedAt: '2026-01-01T00:00:00Z' } }, { security: { status: 'PASSED', evidence: [], signedBy: 'A B', signedAt: '2026-01-01T00:00:00Z' } }, { financial: { status: 'PASSED', evidence: ['doc'], signedBy: 'A B', signedAt: '2999-01-01T00:00:00Z' } }]) {
-        h.gateFile.text = JSON.stringify({ ...JSON.parse((await import('./live-support.ts')).gatesDoc()), gates: { ...JSON.parse((await import('./live-support.ts')).gatesDoc()).gates, ...broken } });
-        assert.equal(h.live.gates.global().open, false, JSON.stringify(broken));
+      const { gatesDoc } = await import('./live-support.ts');
+      const rejected = [
+        { gate: 'legal', change: { status: 'PENDING' } },
+        { gate: 'security', change: { evidence: [] } },
+        { gate: 'financial', change: { signedAt: '2999-01-01T00:00:00Z' } },
+      ];
+      for (const [index, { gate, change }] of rejected.entries()) {
+        const file = JSON.parse(gatesDoc());
+        file.sequence = index + 2;
+        Object.assign(file.gates[gate], change);
+        h.gateFile.text = JSON.stringify(file);
+        assert.deepEqual(h.live.gates.global().reasons, [{ code: 'GATE_NOT_PASSED', gate }]);
       }
-      h.gateFile.text = (await import('./live-support.ts')).gatesDoc({}, 'mainnet');
+      h.gateFile.text = gatesDoc({}, 'mainnet');
       assert.deepEqual(h.live.gates.global().reasons, [{ code: 'GATES_ENV_MISMATCH' }]);
     } finally {
       await h.close();
@@ -224,7 +233,8 @@ describe('Guard 3: no deposit, withdrawal, transfer or custody endpoint', () => 
   it('"withdraw" / "transfer(" appear only in offline sandbox funding and in the LIVE key-permission check', () => {
     const allowed = [
       'funding/chain-adapter.ts', 'funding/processing.ts', 'funding/sandbox-chain.ts',
-      'funding/sandbox-spot-withdrawals.ts', 'db/migrations.ts', 'exchange/spot-ledger.ts',
+      'funding/sandbox-spot-withdrawals.ts', 'funding/sandbox-spot-withdrawal-dispatch.ts',
+      'funding/sandbox-withdrawal-simulator.ts', 'funding/synthetic-custody-network.ts', 'db/migrations.ts', 'exchange/spot-ledger.ts',
       'exchange/spot-integrity.ts', 'ops/spot-restore-schema.ts', 'live-trading/access.ts',
     ];
     // The public capability response names a closed flag. An expression or call is still forbidden.
@@ -233,9 +243,13 @@ describe('Guard 3: no deposit, withdrawal, transfer or custody endpoint', () => 
       if (s.path === 'db/database.ts') return s.code.replace("name: 'offline synthetic spot withdrawal reserves'", '');
       return s.code;
     };
-    assert.deepEqual(sources.filter((s) => /withdraw|transfer\s*\(/i.test(withoutMetadata(s)) && !allowed.includes(s.path)).map((s) => s.path), []);
+    assert.deepEqual(sources.filter((s) => /withdraw|transfer\s*\(/i.test(withoutMetadata(s)) && !allowed.includes(s.path) && !s.path.startsWith('custody/')).map((s) => s.path), []);
+    // `custody/` is the isolated-controls library. It may NAME these operations to guard them; what it may contain is
+    // restricted separately by tests/custody/custody-guards.test.ts (no network, no routes, no key material, no child processes).
     assert.deepEqual(sources.filter((s) => /wallet-balance/.test(s.code) && !s.path.startsWith('live-trading/bybit/')).map((s) => s.path), []);
-    assert.deepEqual(sources.filter((s) => /['"][^'"]*\/sandbox-spot-withdrawals\.ts['"]/.test(s.code)).map((s) => s.path), []);
+    assert.deepEqual(sources.filter((s) =>
+      /['"][^'"]*\/sandbox-(?:spot-withdrawal(?:s|-dispatch)|withdrawal-simulator)\.ts['"]/.test(s.code)).map((s) => s.path),
+    ['funding/sandbox-spot-withdrawal-dispatch.ts']);
   });
 
   it('every DEMO money object is still labelled DEMO by type; LIVE types are separate', () => {
