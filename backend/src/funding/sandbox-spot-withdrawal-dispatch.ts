@@ -1,6 +1,8 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { Decimal } from '../common/decimal.ts';
+import { isBlocked } from '../custody/operation-gate.ts';
+import type { OperationGate } from '../custody/operation-gate.ts';
 import { openDatabase } from '../db/database.ts';
 import type { Database } from '../db/database.ts';
 import { checkSpotIntegrity } from '../exchange/spot-integrity.ts';
@@ -22,18 +24,20 @@ export class SandboxSpotWithdrawalDispatch {
   private readonly evidence: SandboxSendEvidence | null;
   private readonly fresh: FreshLab | null;
   private readonly ledger: SpotLedger;
+  private readonly gate: OperationGate | null;
   private readonly freshApprovals = new Set<string>();
   private readonly sendable = new Set<string>();
 
-  private constructor(db: Database, evidence: SandboxSendEvidence | null, fresh: FreshLab | null) {
+  private constructor(db: Database, evidence: SandboxSendEvidence | null, fresh: FreshLab | null, gate: OperationGate | null = null) {
     this.db = db;
+    this.gate = gate;
     this.evidence = evidence;
     this.fresh = fresh;
     this.ledger = new SpotLedger(db);
   }
 
   /** A send-capable lab starts with two newly created, separately durable SQLite files. */
-  static createLab(directory: string, finality: number, now: () => number = Date.now) {
+  static createLab(directory: string, finality: number, now: () => number = Date.now, gate: OperationGate | null = null) {
     mkdirSync(directory, { mode: 0o700 });
     const simulator = new SandboxWithdrawalSimulator(join(directory, 'simulator.sqlite'), finality);
     try {
@@ -43,8 +47,8 @@ export class SandboxSpotWithdrawalDispatch {
           simulator.id, simulator.finality);
         const addresses = new SandboxChain(finality);
         const dispatch = new SandboxSpotWithdrawalDispatch(db, simulator, {
-          admission: new SandboxSpotWithdrawals(db, addresses, now), sender: simulator,
-        });
+          admission: new SandboxSpotWithdrawals(db, addresses, now, gate), sender: simulator,
+        }, gate);
         return { db, simulator, addresses, dispatch };
       } catch (error) {
         db.close();
@@ -95,6 +99,13 @@ export class SandboxSpotWithdrawalDispatch {
 
   send(operationId: string): State | null {
     const lab = this.freshLab();
+    // Signing is frozen separately from admission: a reserve admitted before the freeze must not be sent during it.
+    // The send right is NOT consumed, so lifting the freeze (by quorum) lets this same process continue.
+    // Settling an already-sent withdrawal from evidence (review) is deliberately not gated: it only records what happened.
+    const pending = this.get(operationId);
+    if (pending !== undefined && isBlocked(this.gate, 'SIGNING', { asset: pending.asset, walletId: pending.wallet, network: 'sandbox' })) {
+      return this.status(operationId);
+    }
     if (!this.sendable.delete(operationId)) return this.status(operationId);
     const claimed = this.db.transaction(() => {
       const row = this.get(operationId);

@@ -1,6 +1,8 @@
 import { Decimal } from '../common/decimal.ts';
 import type { Database } from '../db/database.ts';
 import { isSpotUserAccountId, SpotLedger } from '../exchange/spot-ledger.ts';
+import { isBlocked } from '../custody/operation-gate.ts';
+import type { OperationGate } from '../custody/operation-gate.ts';
 import type { ChainAdapter } from './chain-adapter.ts';
 import { admitsSandboxWithdrawal, requestWithdrawal } from './processing.ts';
 import type { SandboxWithdrawalApproval, WithdrawalRules } from './processing.ts';
@@ -35,14 +37,17 @@ export class SandboxSpotWithdrawals {
   private readonly chain: AddressRules;
   private readonly now: () => number;
   private readonly ledger: SpotLedger;
+  private readonly gate: OperationGate | null;
 
-  constructor(db: Database, chain: AddressRules, now: () => number = Date.now) {
+  /** `gate` is the custody emergency control: while it blocks WITHDRAWAL no new reserve is admitted. */
+  constructor(db: Database, chain: AddressRules, now: () => number = Date.now, gate: OperationGate | null = null) {
     if (chain.sandbox !== true || chain.network !== 'sandbox') {
       throw new RangeError('Spot withdrawals require offline sandbox address rules');
     }
     this.db = db;
     this.chain = chain;
     this.now = now;
+    this.gate = gate;
     this.ledger = new SpotLedger(db);
   }
 
@@ -127,6 +132,8 @@ export class SandboxSpotWithdrawals {
   admit(wallet: string, intent: Intent, rules: Rules): Held | null {
     const amount = Decimal.tryParse(intent.gross);
     if (!isSpotUserAccountId(wallet) || amount === null) return null;
+    // Fails closed: a frozen or unreadable custody gate admits nothing, including a retry of an earlier admission.
+    if (isBlocked(this.gate, 'WITHDRAWAL', { asset: intent.asset, walletId: wallet, network: this.chain.network })) return null;
     return this.db.transaction(() => {
       const approval = this.getApproval(intent.operationId);
       if (approval === undefined) return null;

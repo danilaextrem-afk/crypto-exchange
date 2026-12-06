@@ -243,7 +243,9 @@ describe('Guard 3: no deposit, withdrawal, transfer or custody endpoint', () => 
       if (s.path === 'db/database.ts') return s.code.replace("name: 'offline synthetic spot withdrawal reserves'", '');
       return s.code;
     };
-    assert.deepEqual(sources.filter((s) => /withdraw|transfer\s*\(/i.test(withoutMetadata(s)) && !allowed.includes(s.path)).map((s) => s.path), []);
+    assert.deepEqual(sources.filter((s) => /withdraw|transfer\s*\(/i.test(withoutMetadata(s)) && !allowed.includes(s.path) && !s.path.startsWith('custody/')).map((s) => s.path), []);
+    // `custody/` is the isolated-controls library. It may NAME these operations to guard them; what it may contain is
+    // restricted separately by tests/custody/custody-guards.test.ts (no network, no routes, no key material, no child processes).
     assert.deepEqual(sources.filter((s) => /wallet-balance/.test(s.code) && !s.path.startsWith('live-trading/bybit/')).map((s) => s.path), []);
     assert.deepEqual(sources.filter((s) =>
       /['"][^'"]*\/sandbox-(?:spot-withdrawal(?:s|-dispatch)|withdrawal-simulator)\.ts['"]/.test(s.code)).map((s) => s.path),
