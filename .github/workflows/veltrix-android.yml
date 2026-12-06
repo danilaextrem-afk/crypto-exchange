@@ -360,10 +360,13 @@ jobs:
           MANIFEST_SHA: ${{ needs.android-build.outputs.manifest-sha }}
         run: |
           bash tools/android-release/check-integrity.sh unsigned-android "$MANIFEST_SHA"
-          keytool -genkeypair -alias emulator -keyalg RSA -keysize 2048 -validity 1 -dname CN=VeltriX-Emulator -keystore "$RUNNER_TEMP/emulator.p12" -storepass android
+          export EMULATOR_SIGNING_PASSWORD=$(openssl rand -hex 32)
+          echo "::add-mask::$EMULATOR_SIGNING_PASSWORD"
+          trap 'rm -f -- "$RUNNER_TEMP/emulator.p12"' EXIT
+          keytool -genkeypair -alias emulator -keyalg RSA -keysize 2048 -validity 1 -dname CN=VeltriX-Emulator -keystore "$RUNNER_TEMP/emulator.p12" -storepass:env EMULATOR_SIGNING_PASSWORD
           BT="$ANDROID_HOME/build-tools/35.0.0"
           "$BT/zipalign" -f -P 16 4 unsigned-android/unsigned.apk "$RUNNER_TEMP/aligned.apk"
-          "$BT/apksigner" sign --ks "$RUNNER_TEMP/emulator.p12" --ks-pass pass:android --out VeltriX.apk "$RUNNER_TEMP/aligned.apk"
+          "$BT/apksigner" sign --ks "$RUNNER_TEMP/emulator.p12" --ks-pass env:EMULATOR_SIGNING_PASSWORD --out VeltriX.apk "$RUNNER_TEMP/aligned.apk"
           "$BT/apksigner" verify VeltriX.apk
       - name: Free disk space
         run: |

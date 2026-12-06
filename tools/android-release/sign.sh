@@ -27,6 +27,8 @@ apk_cert=$("$tools/apksigner" verify --print-certs "$scratch/VeltriX.apk" | sed 
 [[ "$apk_cert" == "$fingerprint" ]] || { echo 'APK signer mismatch' >&2; exit 1; }
 "$tools/zipalign" -c -P 16 4 "$scratch/VeltriX.apk"
 
+# JDK :env takes an environment variable NAME, never its secret value.
+# Production signing passwords are injected by the protected release environment.
 jarsigner -keystore "$scratch/keystore" -storepass:env KEYSTORE_PASSWORD -keypass:env KEYSTORE_PASSWORD \
   -signedjar "$scratch/VeltriX.aab" "$input/unsigned.aab" "$KEY_ALIAS"
 jarsigner -verify -strict -keystore "$scratch/keystore" -storepass:env KEYSTORE_PASSWORD "$scratch/VeltriX.aab" "$KEY_ALIAS"

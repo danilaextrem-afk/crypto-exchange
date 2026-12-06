@@ -37,7 +37,11 @@ fi
 printf 'test runtime graph\n' > input/android-runtime.txt
 bash "$scripts/check-integrity.sh" input "$digest"
 
-export KEYSTORE_PASSWORD=synthetic-ci-password KEY_ALIAS=veltrix-ci
+export KEYSTORE_PASSWORD=$(openssl rand -hex 32)
+export KEY_ALIAS=veltrix-ci
+if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+  echo "::add-mask::$KEYSTORE_PASSWORD"
+fi
 keytool -genkeypair -alias "$KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 30 -dname CN=VeltriX-CI -keystore test.p12 -storepass:env KEYSTORE_PASSWORD
 export KEYSTORE_BASE64=$(base64 -w0 test.p12)
 pin=$(keytool -exportcert -alias "$KEY_ALIAS" -keystore test.p12 -storepass:env KEYSTORE_PASSWORD | sha256sum)
