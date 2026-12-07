@@ -1432,4 +1432,17 @@ CREATE TABLE exchange_futures_reductions (
 CREATE INDEX exchange_futures_reductions_lot ON exchange_futures_reductions(fill_id, id);
 `,
   },
+  {
+    version: 50,
+    name: 'offline synthetic futures funding epochs',
+    sql: `
+CREATE TABLE exchange_futures_funding_epochs (
+  epoch_id TEXT PRIMARY KEY NOT NULL,
+  rate_percent TEXT NOT NULL,
+  reference_fill_id INTEGER NOT NULL REFERENCES exchange_futures_fills(id),
+  reference_price TEXT NOT NULL,
+  net_payments TEXT NOT NULL CHECK(json_valid(net_payments) AND json_type(net_payments) = 'array')
+) STRICT;
+`,
+  },
 ];
