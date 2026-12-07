@@ -135,3 +135,27 @@ test('operator backup syncs the file before linking and the archive directory be
     }
   }
 });
+
+test('a clock rollback preserves the latest backup and does not rotate existing snapshots', async t => {
+  const { source, archive, stamp, addBalance } = fixture(t);
+  const old = await backupDatabase(source, archive, 2, stamp);
+  addBalance('newer', '2');
+  const latest = await backupDatabase(source, archive, 2, new Date(stamp.getTime() + 2000));
+  const names = readdirSync(archive).sort();
+  const oldBytes = readFileSync(old.file);
+  const latestBytes = readFileSync(latest.file);
+  addBalance('rollback', '3');
+
+  await assert.rejects(
+    backupDatabase(source, archive, 1, new Date(stamp.getTime() + 1000)),
+    /Backup timestamp predates an existing archive; nothing published or rotated/,
+  );
+  assert.deepEqual(readdirSync(archive).sort(), names);
+  assert.deepEqual(readFileSync(old.file), oldBytes);
+  assert.deepEqual(readFileSync(latest.file), latestBytes);
+  assert.equal(verifyBackup(latest.file, { requireSpot: true }).integrity, 'ok');
+
+  const recovered = await backupDatabase(source, archive, 1, new Date(stamp.getTime() + 3000));
+  assert.deepEqual(readdirSync(archive), [recovered.file.split('/').at(-1)]);
+  assert.equal(verifyBackup(recovered.file, { requireSpot: true }).integrity, 'ok');
+});
