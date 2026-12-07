@@ -116,6 +116,12 @@ export async function backupDatabase(databasePath: string, outDir: string, keep 
         if (parent === lastParent) break;
       }
     }
+    // A clock rollback or late completion must not publish a snapshot that retention
+    // immediately deletes. Check after the async copy, as close to publication as possible.
+    const targetName = basename(target);
+    if (readdirSync(outDir).some(name => NAME_RE.test(name) && name > targetName)) {
+      throw new Error('Backup timestamp predates an existing archive; nothing published or rotated');
+    }
     // Staging is on the same filesystem. Unlike rename, link fails atomically on EEXIST.
     try {
       linkSync(temp, target);
