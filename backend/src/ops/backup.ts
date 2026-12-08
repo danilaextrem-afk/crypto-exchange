@@ -30,7 +30,7 @@ export interface VerifyReport {
   readonly orders: number;
 }
 
-const NAME_RE = /^veltrix-\d{8}-\d{6}\.db$/;
+export const BACKUP_NAME = /^veltrix-\d{8}-\d{6}\.db$/;
 
 function stamp(date: Date): string {
   const p = (n: number) => String(n).padStart(2, '0');
@@ -119,7 +119,7 @@ export async function backupDatabase(databasePath: string, outDir: string, keep 
     // A clock rollback or late completion must not publish a snapshot that retention
     // immediately deletes. Check after the async copy, as close to publication as possible.
     const targetName = basename(target);
-    if (readdirSync(outDir).some(name => NAME_RE.test(name) && name > targetName)) {
+    if (readdirSync(outDir).some(name => BACKUP_NAME.test(name) && name > targetName)) {
       throw new Error('Backup timestamp predates an existing archive; nothing published or rotated');
     }
     // Staging is on the same filesystem. Unlike rename, link fails atomically on EEXIST.
@@ -137,7 +137,7 @@ export async function backupDatabase(databasePath: string, outDir: string, keep 
     rmSync(staging, { recursive: true, force: true });
   }
   const backups = readdirSync(outDir)
-    .filter((name) => NAME_RE.test(name))
+    .filter((name) => BACKUP_NAME.test(name))
     .sort();
   const removed = backups.slice(0, Math.max(0, backups.length - keep));
   for (const name of removed) rmSync(join(outDir, name), { force: true });
