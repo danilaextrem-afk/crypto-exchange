@@ -3,6 +3,7 @@ import { Tabs } from 'expo-router';
 import { Platform, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { useAuth } from '../../src/auth/AuthProvider';
 import { useNotificationsBadge } from '../../src/notifications/NotificationsProvider';
 
 import { colors, radius } from '../../src/theme';
@@ -28,9 +29,16 @@ const tabStyles = StyleSheet.create({
 
 /** Bottom navigation: lime marks the active tab (accent = action/state, never P&L). */
 export default function TabsLayout() {
+  const { state } = useAuth();
   const { unreadCount } = useNotificationsBadge();
   const insets = useSafeAreaInsets();
   const { desktop } = useLayout();
+
+  // A cold Android launch resolves the tab route before the root auth redirect.
+  // Do not mount that native view tree while the session is being resolved.
+  // AuthGate still owns the loading/offline UI and routing.
+  if (Platform.OS === 'android' && state.status !== 'signedIn') return null;
+
   return (
     <Tabs
       // Wide screens (the website on a computer): the sidebar of DesktopShell replaces the bottom tabs.
