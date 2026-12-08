@@ -3,8 +3,9 @@ on:
   push:
     branches: ['integration/veltrix-2.0-rc*']
   pull_request:
-    branches: [dev2/dot-frontend/spot-account-design, dev2/dot-frontend/native-spot-account-e2e, dev2/dot-frontend/sandbox-limit-form, dev2/dot-frontend/sandbox-cancel-order, dev2/dot-frontend/spot-sandbox-arm64, dev2/dot-frontend/services-search-controls, dev2/dot-frontend/watchlist-return-all, integration/veltrix-2.0-rc2, integration/veltrix-2.0-rc3, feature/rc3-spot-accounting-ui]
+    branches: [dev2/dot-frontend/spot-account-design, dev2/dot-frontend/native-spot-account-e2e, dev2/dot-frontend/sandbox-limit-form, dev2/dot-frontend/sandbox-cancel-order, dev2/dot-frontend/spot-sandbox-arm64, dev2/dot-frontend/services-search-controls, dev2/dot-frontend/watchlist-return-all, integration/veltrix-2.0-rc2, integration/veltrix-2.0-rc3, feature/rc3-spot-accounting-ui, sol2/rc3-spot-client]
     paths:
+      - 'mobile/app/_layout.tsx'
       - 'mobile/src/features/converter/**'
       - 'mobile/src/admin/**'
       - 'mobile/src/api/client.ts'
@@ -124,7 +125,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
   web:
-    if: github.event_name == 'push' || contains(fromJSON('["integration/veltrix-2.0-rc3","feature/rc3-spot-accounting-ui"]'), github.base_ref) || github.head_ref == 'dev2/dot-frontend/rc2-converter-acceptance'
+    if: github.event_name == 'push' || contains(fromJSON('["integration/veltrix-2.0-rc3","feature/rc3-spot-accounting-ui","sol2/rc3-spot-client"]'), github.base_ref) || github.head_ref == 'dev2/dot-frontend/rc2-converter-acceptance'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -193,7 +194,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      VERIFY_CANDIDATE: ${{ github.event_name == 'push' || contains(fromJSON('["integration/veltrix-2.0-rc3","feature/rc3-spot-accounting-ui"]'), github.base_ref) || github.head_ref == 'dev2/dot-frontend/rc2-converter-acceptance' }}
+      VERIFY_CANDIDATE: ${{ github.event_name == 'push' || contains(fromJSON('["integration/veltrix-2.0-rc3","feature/rc3-spot-accounting-ui","sol2/rc3-spot-client"]'), github.base_ref) || github.head_ref == 'dev2/dot-frontend/rc2-converter-acceptance' }}
     steps:
       - uses: actions/checkout@v4
         with:
