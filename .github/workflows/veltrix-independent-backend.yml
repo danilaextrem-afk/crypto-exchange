@@ -48,6 +48,7 @@ jobs:
           fi
       - run: npm run verify --prefix backend
       - run: node --test tools/deploy-check/rc-package-smoke.test.mjs
+      - run: node --test tools/deploy-check/spot-backup-health-built.test.mjs
       - name: Mixed-level Spot correctness benchmark (sandbox, no timing threshold)
         working-directory: backend
         run: node --experimental-strip-types --no-warnings scripts/bench-independent-spot.ts 1000 mixed
