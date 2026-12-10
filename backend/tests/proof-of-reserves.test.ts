@@ -249,6 +249,12 @@ describe('reserve assessment', () => {
     assert.equal(reason({ ...base, ledgerLiability: liabilities.sub(d('0.000001')) }), 'TREE_LEDGER_MISMATCH');
   });
 
+  it('refuses a root with a modified digest or malformed amount even when the ledger claim matches', () => {
+    for (const root of [{ ...tree.root, digest: '0'.repeat(64) }, { ...tree.root, totalLiabilities: 'invalid' }]) {
+      assert.deepEqual(assessReserves(root, base), { state: 'UNVERIFIED', reason: 'INVALID_ROOT', limitations: PROOF_LIMITATIONS });
+    }
+  });
+
   it('always carries the limitations, including on UNVERIFIED', () => {
     for (const e of [base, { ...base, asset: 'USDC' }, { ...base, reserves: Decimal.ZERO }]) {
       assert.deepEqual(assessReserves(tree.root, e).limitations, PROOF_LIMITATIONS);

@@ -19,7 +19,8 @@ import { createHash, createPublicKey, verify as edVerify } from 'node:crypto';
 
 const VERSION = 'VXFEC/1';
 const HEX_64 = /^[0-9a-f]{64}$/;
-const MAX_KIND = 64;
+const HEX_SIGNATURE = /^[0-9a-f]{128}$/;
+const KIND = /^[a-z][a-z0-9_.]{0,63}$/;
 const MAX_EVENT_ID = 128;
 const MAX_PAYLOAD_BYTES = 16 * 1024;
 const MAX_DEPTH = 8;
@@ -102,7 +103,7 @@ function canonical(value: JsonValue, depth = 0): string {
     if (!Number.isSafeInteger(value)) throw new FinancialEventChainError('INVALID_EVENT', 'only safe integers are allowed as numbers');
     return String(value);
   }
-  if (Array.isArray(value)) return `[${value.map((v) => canonical(v as JsonValue, depth + 1)).join(',')}]`;
+  if (Array.isArray(value)) return `[${Array.from(value, (v: JsonValue) => canonical(v, depth + 1)).join(',')}]`;
   if (typeof value === 'object') {
     const record = value as { readonly [key: string]: JsonValue };
     const keys = Object.keys(record).sort();
@@ -194,7 +195,7 @@ export class FinancialEventChain {
     if (typeof eventId !== 'string' || eventId.length === 0 || eventId.length > MAX_EVENT_ID) {
       throw new FinancialEventChainError('INVALID_EVENT', 'bad event id');
     }
-    if (typeof kind !== 'string' || !/^[a-z][a-z0-9_.]{0,63}$/.test(kind) || kind.length > MAX_KIND) {
+    if (typeof kind !== 'string' || !KIND.test(kind)) {
       throw new FinancialEventChainError('INVALID_EVENT', 'bad event kind');
     }
     const text = canonical(payload);
@@ -270,7 +271,8 @@ export function verifyChain(chainId: string, entries: readonly ChainEntry[], opt
     const e = entries[i] as ChainEntry;
     const expectedSeq = i + 1;
     if (
-      typeof e !== 'object' || e === null || typeof e.eventId !== 'string' || typeof e.kind !== 'string' || typeof e.payload !== 'string' ||
+      typeof e !== 'object' || e === null || typeof e.eventId !== 'string' || e.eventId.length === 0 || e.eventId.length > MAX_EVENT_ID ||
+      typeof e.kind !== 'string' || !KIND.test(e.kind) || typeof e.payload !== 'string' || Buffer.byteLength(e.payload, 'utf8') > MAX_PAYLOAD_BYTES ||
       !Number.isSafeInteger(e.at) || !HEX_64.test(String(e.hash)) || !HEX_64.test(String(e.prevHash))
     ) {
       return fail(expectedSeq, 'MALFORMED');
@@ -278,6 +280,11 @@ export function verifyChain(chainId: string, entries: readonly ChainEntry[], opt
     if (e.seq !== expectedSeq) return fail(expectedSeq, 'BAD_SEQUENCE');
     if (e.prevHash !== prev) return fail(expectedSeq, 'BAD_PREV_HASH');
     if (entryHash(chainId, e) !== e.hash) return fail(expectedSeq, 'BAD_HASH');
+    try {
+      if (canonical(JSON.parse(e.payload) as JsonValue) !== e.payload) return fail(expectedSeq, 'MALFORMED');
+    } catch {
+      return fail(expectedSeq, 'MALFORMED');
+    }
     if (ids.has(e.eventId)) return fail(expectedSeq, 'DUPLICATE_EVENT_ID');
     ids.add(e.eventId);
     if (e.at < lastAt) return fail(expectedSeq, 'TIME_REGRESSION');
@@ -294,11 +301,13 @@ export function verifyChain(chainId: string, entries: readonly ChainEntry[], opt
     } catch {
       return fail(0, 'BAD_CHECKPOINT_SIGNATURE');
     }
+    if (key.asymmetricKeyType !== 'ed25519') return fail(0, 'BAD_CHECKPOINT_SIGNATURE');
     for (const cp of options.checkpoints) {
       if (cp.chainId !== chainId) return fail(cp.seq, 'CHECKPOINT_CHAIN_MISMATCH');
       let valid = false;
       try {
-        valid = HEX_64.test(cp.head) && Number.isSafeInteger(cp.seq) && cp.seq >= 0 && edVerify(null, checkpointMessage(cp.chainId, cp.seq, cp.head), key, Buffer.from(cp.signature, 'hex'));
+        valid = HEX_64.test(cp.head) && HEX_SIGNATURE.test(cp.signature) && Number.isSafeInteger(cp.seq) &&
+          cp.seq >= 0 && edVerify(null, checkpointMessage(cp.chainId, cp.seq, cp.head), key, Buffer.from(cp.signature, 'hex'));
       } catch {
         valid = false;
       }

@@ -179,6 +179,19 @@ describe('verification detects tampering', () => {
     }
   });
 
+  it('rejects a correctly hashed invalid payload and applies no events during replay', () => {
+    const { store } = filled(2);
+    const entries = copy(store);
+    for (const payload of ['{', '{"amount":1.5}', '{"z":1,"a":2}']) {
+      const unsigned = { ...entries[1]!, payload };
+      entries[1] = { ...unsigned, hash: entryHash(CHAIN, unsigned) };
+      assert.equal(reason(verifyChain(CHAIN, entries)), 'MALFORMED@2');
+      let applied = 0;
+      assert.equal(code(() => replay(CHAIN, entries, null, () => { applied += 1; return null; })), 'STORE_INCONSISTENT');
+      assert.equal(applied, 0);
+    }
+  });
+
   it('detects a duplicate event id even when every hash is recomputed correctly', () => {
     // An attacker with write access appends a second credit under an id that was already used, and
     // computes valid hashes, so only the event-id rule can expose it.

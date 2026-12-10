@@ -308,8 +308,10 @@ function expectedDepth(leafCount: number): number {
 export function verifyInclusion(root: PublishedRoot, accountId: string, balance: Decimal, proof: InclusionProof): InclusionResult {
   const fail = (reason: Extract<InclusionResult, { ok: false }>['reason']): InclusionResult => ({ ok: false, reason });
   try {
+    if (!root || !proof || !Array.isArray(proof.path)) return fail('MALFORMED');
     assertContext(root);
-    if (typeof accountId !== 'string' || accountId.length === 0 || !HEX_64.test(root.rootHash) || !/^(?:[0-9a-f]{2}){16,}$/.test(proof.nonce)) {
+    if (typeof accountId !== 'string' || accountId.length === 0 || !HEX_64.test(root.rootHash) ||
+        typeof proof.nonce !== 'string' || !/^(?:[0-9a-f]{2}){16,}$/.test(proof.nonce)) {
       return fail('MALFORMED');
     }
     if (!Number.isInteger(root.leafCount) || root.leafCount < 1 || root.leafCount > MAX_LEAVES) return fail('MALFORMED');
@@ -323,7 +325,7 @@ export function verifyInclusion(root: PublishedRoot, accountId: string, balance:
     const own = toAtomic(balance, root.decimals);
     let current: Hashed = { hash: leafHash(leafId(accountId, Buffer.from(proof.nonce, 'hex'), ctxHash), own, ctxHash), sum: own };
     for (const step of proof.path) {
-      if (!HEX_64.test(step.hash) || !/^\d{1,40}$/.test(step.sum) || (step.side !== 'L' && step.side !== 'R')) return fail('MALFORMED');
+      if (!step || !HEX_64.test(step.hash) || !/^\d{1,40}$/.test(step.sum) || (step.side !== 'L' && step.side !== 'R')) return fail('MALFORMED');
       const sum = BigInt(step.sum);
       // A negative sibling could cancel other customers' balances; the width bound stops wrap-around.
       if (sum < 0n || sum > MAX_SUM) return fail('INVALID_SUM');
@@ -378,7 +380,7 @@ export interface ReserveEvidence {
 export type ReserveAssessment =
   | {
       readonly state: 'UNVERIFIED';
-      readonly reason: 'ASSET_MISMATCH' | 'CHECKPOINT_MISMATCH' | 'INVALID_AMOUNT' | 'TREE_LEDGER_MISMATCH';
+      readonly reason: 'ASSET_MISMATCH' | 'CHECKPOINT_MISMATCH' | 'INVALID_ROOT' | 'INVALID_AMOUNT' | 'TREE_LEDGER_MISMATCH';
       readonly limitations: readonly string[];
     }
   | {
@@ -400,10 +402,22 @@ export function assessReserves(root: PublishedRoot, evidence: ReserveEvidence): 
     reason,
     limitations: PROOF_LIMITATIONS,
   });
+  let liabilities: Decimal;
+  try {
+    assertContext(root);
+    if (!HEX_64.test(root.rootHash) || !Number.isInteger(root.leafCount) || root.leafCount < 0 ||
+        root.leafCount > MAX_LEAVES || digestOf(root) !== root.digest) return unverified('INVALID_ROOT');
+    liabilities = Decimal.parse(root.totalLiabilities);
+    toAtomic(liabilities, root.decimals);
+    if (root.leafCount === 0 && (!liabilities.isZero() || root.rootHash !== emptyNode(contextHash(root)).hash.toString('hex'))) {
+      return unverified('INVALID_ROOT');
+    }
+  } catch {
+    return unverified('INVALID_ROOT');
+  }
   if (evidence.asset !== root.asset) return unverified('ASSET_MISMATCH');
   if (evidence.checkpoint !== root.checkpoint) return unverified('CHECKPOINT_MISMATCH');
   if (evidence.reserves.isNegative() || evidence.ledgerLiability.isNegative()) return unverified('INVALID_AMOUNT');
-  const liabilities = Decimal.parse(root.totalLiabilities);
   if (!liabilities.eq(evidence.ledgerLiability)) return unverified('TREE_LEDGER_MISMATCH');
   const margin = evidence.reserves.sub(liabilities);
   return {
