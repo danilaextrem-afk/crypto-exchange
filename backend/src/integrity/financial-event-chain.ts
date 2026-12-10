@@ -158,7 +158,7 @@ export class FinancialEventChain {
   /** Event id -> seq. Rebuilt from the store on construction, so a restart cannot re-admit an event. */
   private readonly byEventId = new Map<string, number>();
 
-  constructor(options: { chainId: string; store: ChainStore; now: () => number }) {
+  constructor(options: { chainId: string; store: ChainStore; now: () => number; verify?: VerifyOptions }) {
     if (typeof options.chainId !== 'string' || options.chainId.length === 0 || options.chainId.length > 128) {
       throw new FinancialEventChainError('INVALID_EVENT', 'chain id must be set');
     }
@@ -166,9 +166,10 @@ export class FinancialEventChain {
     this.store = options.store;
     this.now = options.now;
     // Refuse to continue on top of a store that is already broken: appending would hide the damage.
-    const existing = verifyChain(this.chainId, this.entries());
+    const entries = this.entries();
+    const existing = verifyChain(this.chainId, entries, options.verify);
     if (!existing.ok) throw new FinancialEventChainError('STORE_INCONSISTENT', `store fails verification at seq ${existing.seq}: ${existing.reason}`);
-    for (const e of this.entries()) this.byEventId.set(e.eventId, e.seq);
+    for (const e of entries) this.byEventId.set(e.eventId, e.seq);
   }
 
   private entries(): ChainEntry[] {

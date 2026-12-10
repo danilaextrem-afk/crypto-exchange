@@ -1,7 +1,9 @@
 import type { Database } from '../db/database.ts';
-import { FinancialEventChain, type ChainEntry, type ChainStore, type JsonValue } from '../integrity/financial-event-chain.ts';
+import { FinancialEventChain, type ChainEntry, type ChainStore, type Checkpoint, type CheckpointSigner, type JsonValue } from '../integrity/financial-event-chain.ts';
 import { EmergencyHalt, type HaltConfig, type HaltEvent, type HaltSnapshot } from './emergency-halt.ts';
 import type { SandboxHaltSource } from './sandbox-halt.ts';
+
+type TrustedAnchor = () => { checkpoint: Checkpoint; publicKeyPem: string } | null;
 
 /**
  * Persist sandbox control decisions in an operator database separate from the trading ledger.
@@ -12,15 +14,18 @@ export class SandboxHaltStore {
   private readonly config: Omit<HaltConfig, 'onEvent'>;
   private readonly trustedSequence: () => number;
   private readonly chainId: string;
+  private readonly trustedAnchor: TrustedAnchor | undefined;
   private highWater = 0;
   private headHash: string | null = null;
   private readonly store: ChainStore;
 
-  constructor(db: Database, chainId: string, config: Omit<HaltConfig, 'onEvent'>, trustedSequence: () => number) {
+  constructor(db: Database, chainId: string, config: Omit<HaltConfig, 'onEvent'>, trustedSequence: () => number,
+    trustedAnchor?: TrustedAnchor) {
     this.db = db;
     this.config = config;
     this.trustedSequence = trustedSequence;
     this.chainId = chainId;
+    this.trustedAnchor = trustedAnchor;
     this.store = {
       length: () => db.get<{ seq: number }>('SELECT COALESCE(MAX(seq), 0) AS seq FROM sandbox_halt_log')!.seq,
       at: (seq) => db.get<ChainEntry>(
@@ -48,7 +53,7 @@ export class SandboxHaltStore {
         BEGIN SELECT RAISE(ABORT, 'Sandbox halt log is append-only'); END;
       CREATE TRIGGER sandbox_halt_no_delete BEFORE DELETE ON sandbox_halt_log
         BEGIN SELECT RAISE(ABORT, 'Sandbox halt log is append-only'); END;`);
-      if (this.minimum() !== 0) throw new Error('Cannot initialize a sandbox with prior halt history');
+      if (this.minimum() !== 0 || this.trustedAnchor !== undefined) throw new Error('Cannot initialize an anchored sandbox');
       const events: HaltEvent[] = [];
       const policy = new EmergencyHalt({ ...this.config, onEvent: (event) => events.push(event) });
       policy.halt({ id: 'sandbox-bootstrap', role: 'SYSTEM' }, ['DEPOSITS', 'PAYOUTS', 'TRADING'], 'sandbox bootstrap');
@@ -59,6 +64,14 @@ export class SandboxHaltStore {
   /** A failed lookup, rollback or invalid record leaves the consuming scopes closed. */
   source(): SandboxHaltSource {
     return () => this.db.transaction(() => this.restore(this.chain()), 'deferred');
+  }
+
+  checkpoint(signer: CheckpointSigner): Checkpoint {
+    return this.db.transaction(() => {
+      const chain = this.chain();
+      this.restore(chain);
+      return chain.checkpoint(signer);
+    }, 'deferred');
   }
 
   change(apply: (halt: EmergencyHalt) => void): HaltSnapshot {
@@ -76,7 +89,14 @@ export class SandboxHaltStore {
   }
 
   private chain(): FinancialEventChain {
-    return new FinancialEventChain({ chainId: this.chainId, store: this.store, now: this.config.clock });
+    const trust = this.trustedAnchor?.();
+    if (this.trustedAnchor !== undefined && (!trust || trust.checkpoint.seq <= 0)) {
+      throw new Error('Missing independent halt checkpoint');
+    }
+    return new FinancialEventChain({
+      chainId: this.chainId, store: this.store, now: this.config.clock,
+      ...(trust && { verify: { checkpoints: [trust.checkpoint], publicKeyPem: trust.publicKeyPem } }),
+    });
   }
 
   private minimum(): number {
