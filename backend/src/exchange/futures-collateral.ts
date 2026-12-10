@@ -7,6 +7,7 @@ type Address = { accountId: string; bucket: Bucket };
 export type FuturesPosting = { from: Address; to: Address; amount: Decimal };
 type BalanceRow = { accountId: string; bucket: Bucket; amount: string };
 type JournalRow = { fromAccount: string; fromBucket: Bucket; toAccount: string; toBucket: Bucket; amount: string };
+const INSURANCE = { accountId: '@insurance', bucket: 'AVAILABLE' } as const;
 
 export function isFuturesWallet(value: string): boolean {
   return typeof value === 'string' && value.length > 0 && value.length <= 128 &&
@@ -55,16 +56,47 @@ export class FuturesCollateral {
   }
 
   settle(sequence: string, postings: readonly FuturesPosting[]): void {
-    if (postings.some(({ from }) => from.bucket === 'ISSUANCE')) throw new RangeError('Settlement cannot issue collateral');
+    if (postings.some(({ from, to }) => from.bucket === 'ISSUANCE' || from.accountId === INSURANCE.accountId ||
+        to.accountId === INSURANCE.accountId)) throw new RangeError('Settlement cannot issue collateral or use the insurance reserve');
     this.post(`command:${sequence}`, postings);
   }
 
-  reduce(operationId: string, postings: readonly FuturesPosting[]): void {
+  insuranceBalance(): Decimal {
+    return this.read(INSURANCE);
+  }
+
+  contributeInsurance(reference: string, accountId: string, amount: Decimal): void {
+    if (!isFuturesWallet(reference) || !isFuturesWallet(accountId) || !amount.isPositive() || amount.scale > this.quoteScale) {
+      throw new RangeError('Invalid synthetic insurance contribution');
+    }
+    this.db.transaction(() => {
+      const key = 'insurance:' + reference;
+      const prior = this.db.get<{ accountId: string; amount: string }>(
+        'SELECT from_account AS accountId, amount FROM exchange_futures_journal WHERE reference = ? AND line = 0', key,
+      );
+      if (prior !== undefined) {
+        if (prior.accountId !== accountId || prior.amount !== amount.toString()) throw new Error('Insurance contribution reference conflict');
+        return;
+      }
+      this.post(key, [{ from: { accountId, bucket: 'AVAILABLE' }, to: INSURANCE, amount }]);
+    });
+  }
+
+  reduce(operationId: string, postings: readonly FuturesPosting[], insurance?: { wallet: string; amount: Decimal }): void {
     if (postings.some(({ from, to }) => from.bucket !== 'POSITION_LOCK' || to.bucket !== 'AVAILABLE' ||
         !isFuturesWallet(from.accountId) || !isFuturesWallet(to.accountId))) {
       throw new RangeError('Reduction must release existing isolated collateral');
     }
-    this.post(`reduction:${operationId}`, postings);
+    if (insurance === undefined) {
+      this.post(`reduction:${operationId}`, postings);
+      return;
+    }
+    if (!operationId.startsWith('@risk:liquidation:') || !isFuturesWallet(insurance.wallet)) {
+      throw new RangeError('Synthetic insurance requires a liquidation');
+    }
+    this.post(`reduction:${operationId}`, [...postings,
+      { from: INSURANCE, to: { accountId: insurance.wallet, bucket: 'AVAILABLE' }, amount: insurance.amount },
+    ]);
   }
 
   fund(epochId: string, postings: readonly FuturesPosting[]): void {
@@ -99,6 +131,32 @@ export class FuturesCollateral {
       add(row.accountId, row.bucket, amount.neg());
     }
     for (const [key, difference] of expected) if (!difference.isZero()) errors.push(`Futures journal mismatch for ${key}`);
+    if (this.db.get("SELECT 1 FROM pragma_table_xinfo('exchange_futures_risk_exits') WHERE name = 'insurance_paid'")) {
+      if (this.db.get(`SELECT 1 FROM exchange_futures_risk_exits e
+        LEFT JOIN exchange_futures_journal j ON j.reference = 'reduction:' || e.operation_id AND j.from_account = '@insurance'
+        GROUP BY e.operation_id HAVING COUNT(j.line) <> (e.insurance_paid <> '0')
+          OR (e.insurance_paid <> '0' AND (e.trigger <> 'LIQUIDATION' OR MAX(j.amount) IS NOT e.insurance_paid))
+        LIMIT 1`)) errors.push('Futures insurance receipts differ from the journal');
+      if (this.db.get(`SELECT 1 FROM exchange_futures_journal j
+        LEFT JOIN exchange_futures_risk_exits e ON j.reference = 'reduction:' || e.operation_id AND e.trigger = 'LIQUIDATION'
+        LEFT JOIN exchange_futures_reductions r ON r.operation_id = e.operation_id
+        LEFT JOIN exchange_futures_fills fill ON fill.id = r.fill_id
+        WHERE j.from_account = '@insurance' AND (e.operation_id IS NULL OR j.from_bucket <> 'AVAILABLE'
+          OR j.to_bucket <> 'AVAILABLE' OR j.to_account IS NOT
+            CASE WHEN r.long_pnl LIKE '-%' THEN fill.seller ELSE fill.buyer END) LIMIT 1`)) {
+        errors.push('Futures insurance posting has no authorized liquidation');
+      }
+      if (this.db.get(`SELECT 1 FROM exchange_futures_schedule s
+        LEFT JOIN exchange_futures_funding_epochs e ON e.epoch_id = '@schedule:' || s.last_funded_slot
+        WHERE s.last_funded_slot IS NOT NULL AND (s.last_funded_slot % s.funding_interval_ms <> 0 OR e.rate_percent IS NOT s.funding_rate)
+        LIMIT 1`)) errors.push('Futures scheduled funding receipt is missing or inconsistent');
+      if (this.db.get(`SELECT 1 FROM exchange_futures_funding_epochs e
+        LEFT JOIN exchange_futures_schedule s ON s.slot = 1
+        WHERE e.epoch_id GLOB '@schedule:*' AND (s.slot IS NULL OR e.scheduled_observed_at IS NULL
+          OR e.scheduled_trade_sequences IS NULL OR json_array_length(e.scheduled_trade_sequences) NOT BETWEEN 3 AND 15
+          OR e.epoch_id <> ('@schedule:' || (e.scheduled_observed_at - e.scheduled_observed_at % s.funding_interval_ms)))
+        LIMIT 1`)) errors.push('Futures scheduled funding observation is missing or inconsistent');
+    }
     return errors;
   }
 

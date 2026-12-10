@@ -4,6 +4,7 @@ import { sandboxScopeOpen, type SandboxHaltSource } from '../safety/sandbox-halt
 import { FuturesCollateral, isFuturesWallet } from './futures-collateral.ts';
 import type { FuturesPosting } from './futures-collateral.ts';
 import { iterateOfflineOpenFuturesLots } from './futures-open-lots.ts';
+import { readOfflineFuturesReferenceMark, type OfflineFuturesReferenceMark } from './futures-reference-mark.ts';
 
 type WalletPayment = { accountId: string; amount: string };
 type Reference = { fillId: string; price: string };
@@ -11,7 +12,7 @@ type FundingRow = Reference & { ratePercent: string; payments: string };
 type WalletDelta = { accountId: string; amount: Decimal };
 
 export type OfflineFundingResult =
-  | { state: 'UNAVAILABLE'; reason: 'NO_COMMITTED_FILL' | 'HALTED' }
+  | { state: 'UNAVAILABLE'; reason: 'NO_COMMITTED_FILL' | 'NO_FRESH_SPOT_MARK' | 'HALTED' }
   | {
     state: 'SETTLED';
     epochId: string;
@@ -21,8 +22,15 @@ export type OfflineFundingResult =
     replayed: boolean;
   };
 
-// The trusted offline caller supplies an explicit rate in percentage points.
-const MAX_ABSOLUTE_RATE_PERCENT = Decimal.ONE;
+export function parseOfflineFundingRate(ratePercent: string): Decimal {
+  const rate = Decimal.tryParse(ratePercent);
+  if (rate === null || rate.abs().gt(Decimal.ONE)) throw new RangeError('Invalid offline futures funding epoch or rate');
+  return rate;
+}
+
+export class OfflineFundingInsufficientCollateral extends Error {}
+
+const SCHEDULED_EPOCH_PREFIX = '@schedule:';
 
 /** Explicitly invoked offline epoch runner. Rates are never inferred and epochs are unscheduled. */
 export class SandboxFuturesFunding {
@@ -45,10 +53,27 @@ export class SandboxFuturesFunding {
   }
 
   settle(epochId: string, ratePercent: string): OfflineFundingResult {
-    const rate = Decimal.tryParse(ratePercent);
-    if (!isFuturesWallet(epochId) || rate === null || rate.abs().gt(MAX_ABSOLUTE_RATE_PERCENT)) {
-      throw new RangeError('Invalid offline futures funding epoch or rate');
-    }
+    if (!isFuturesWallet(epochId)) throw new RangeError('Invalid offline futures funding epoch or rate');
+    return this.settleEpoch(epochId, parseOfflineFundingRate(ratePercent));
+  }
+
+  settleScheduledSlot(): OfflineFundingResult {
+    return this.db.transaction(() => {
+      const state = this.db.get<{ interval: number; rate: string; observedAt: number | null }>(
+        'SELECT funding_interval_ms AS interval, funding_rate AS rate, observed_at AS observedAt FROM exchange_futures_schedule WHERE slot = 1',
+      );
+      if (state === undefined || state.observedAt === null) throw new Error('Synthetic funding has no observed slot');
+      if (!sandboxScopeOpen(this.haltSource, 'TRADING')) return { state: 'UNAVAILABLE', reason: 'HALTED' };
+      const mark = readOfflineFuturesReferenceMark(this.db, state.observedAt);
+      if (mark.state === 'UNAVAILABLE') {
+        return { state: 'UNAVAILABLE', reason: 'NO_FRESH_SPOT_MARK' };
+      }
+      const slot = state.observedAt - state.observedAt % state.interval;
+      return this.settleEpoch(SCHEDULED_EPOCH_PREFIX + slot, parseOfflineFundingRate(state.rate), mark);
+    });
+  }
+
+  private settleEpoch(epochId: string, rate: Decimal, mark?: Extract<OfflineFuturesReferenceMark, { state: 'AVAILABLE' }>): OfflineFundingResult {
     return this.db.transaction(() => {
       const prior = this.db.get<FundingRow>(
         `SELECT CAST(reference_fill_id AS TEXT) AS fillId, reference_price AS price,
@@ -75,8 +100,11 @@ export class SandboxFuturesFunding {
       const payments = deltas.map(({ accountId, amount }) => ({ accountId, amount: amount.toString() }));
       this.collateral.fund(epochId, postings);
       this.db.run(
-        'INSERT INTO exchange_futures_funding_epochs VALUES (?, ?, ?, ?, ?)',
+        `INSERT INTO exchange_futures_funding_epochs
+         (epoch_id, rate_percent, reference_fill_id, reference_price, net_payments, scheduled_observed_at, scheduled_trade_sequences)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
         epochId, rate.toString(), observedReference.fillId, price.toString(), JSON.stringify(payments),
+        mark?.asOf ?? null, mark === undefined ? null : JSON.stringify(mark.tradeSequences),
       );
       return {
         state: 'SETTLED', epochId, ratePercent: rate.toString(), replayed: false,
@@ -106,7 +134,7 @@ export class SandboxFuturesFunding {
     const recipients = deltas.filter(({ amount }) => amount.isPositive());
     for (const payer of payers) {
       if (this.collateral.balance(payer.accountId, 'AVAILABLE').lt(payer.amount.abs())) {
-        throw new Error('Insufficient available collateral for offline futures funding');
+        throw new OfflineFundingInsufficientCollateral('Insufficient available collateral for offline futures funding');
       }
     }
     // Settle wallet nets directly, without introducing a temporary account or drawing from position margin.

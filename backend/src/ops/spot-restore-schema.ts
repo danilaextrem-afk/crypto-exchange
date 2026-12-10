@@ -102,13 +102,14 @@ export function verifyFuturesBackupSchema(archive: DatabaseSync): 'ABSENT' | 'LE
   const applied = archive.prepare('SELECT name FROM schema_migrations WHERE version = ?');
   const pattern = 'exchange_futures_*';
   const objects = schemaObjects(archive, pattern);
-  const supported = new Set([44, 49, 50, 52, 53]);
+  const required = [44, 49, 50, 52, 53];
+  const supported = new Set([...required, 54]);
   const installed = MIGRATIONS.filter(({ version, name }) => supported.has(version) && applied.get(version)?.name === name);
   if (objects.length === 0 && installed.length === 0) return 'ABSENT';
   const invalid = (detail: string): never => { throw new Error('Incompatible independent Futures backup schema: ' + detail); };
   if (installed[0]?.version !== 44) invalid('missing initial migration');
   verifyObjects(archive, installed, pattern, invalid, true);
-  return installed.length === supported.size ? 'CURRENT' : 'LEGACY';
+  return required.every(version => installed.some(migration => migration.version === version)) ? 'CURRENT' : 'LEGACY';
 }
 
 function verifyObjects(archive: DatabaseSync, migrations: readonly { sql: string }[], pattern: string,

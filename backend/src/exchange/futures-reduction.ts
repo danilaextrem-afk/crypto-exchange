@@ -25,7 +25,7 @@ type Mark = Extract<OfflineFuturesReferenceMark, { state: 'AVAILABLE' }>;
 type RiskResult =
   | Extract<OfflineFuturesReferenceMark, { state: 'UNAVAILABLE' }>
   | { state: 'DEFERRED'; reason: 'LOT_CLOSED' | 'NO_TRIGGER' | 'NOT_AUTHORIZED' | 'DEFICIT' | 'OFF_TICK' | 'HALTED' }
-  | { state: 'SETTLED'; trigger: Trigger; closePrice: string; receipt: Receipt; replayed: boolean };
+  | { state: 'SETTLED'; trigger: Trigger; closePrice: string; receipt: Receipt; replayed: boolean; insurancePaid?: string };
 
 /** Reduces the two legs of a synthetic isolated lot together. */
 export class SandboxFuturesReductions {
@@ -37,8 +37,9 @@ export class SandboxFuturesReductions {
   private readonly min: Decimal;
   private readonly max: Decimal;
   private readonly haltSource: SandboxHaltSource | undefined;
+  private readonly insuranceLimit: Decimal;
 
-  constructor(db: Database, haltSource?: SandboxHaltSource) {
+  constructor(db: Database, haltSource?: SandboxHaltSource, insuranceLimit = '0') {
     const stored = db.get<{ rules: string }>('SELECT rules FROM exchange_futures_rules WHERE id = 1');
     if (stored === undefined) throw new Error('Offline futures contract is not configured');
     const rules = JSON.parse(stored.rules) as Rules;
@@ -50,8 +51,20 @@ export class SandboxFuturesReductions {
     this.min = Decimal.parse(rules.minPrice);
     this.max = Decimal.parse(rules.maxPrice);
     this.collateral = new FuturesCollateral(db, this.quoteScale);
+    this.insuranceLimit = Decimal.parse(insuranceLimit);
+    if (this.insuranceLimit.isNegative() || this.insuranceLimit.scale > this.quoteScale ||
+        (this.insuranceLimit.isPositive() && typeof haltSource !== 'function')) {
+      throw new RangeError('Invalid synthetic insurance limit or halt source');
+    }
   }
 
+  /** Transfer already-issued synthetic collateral from the consenting fixture wallet. */
+  contributeInsurance(accountId: string, reference: string, amount: string): void {
+    this.db.transaction(() => {
+      if (this.haltSource === undefined || !sandboxScopeOpen(this.haltSource, 'TRADING')) throw new Error('Sandbox trading is halted');
+      this.collateral.contributeInsurance(reference, accountId, Decimal.parse(amount));
+    });
+  }
   propose(accountId: string, operationId: string, terms: ReductionTerms): 'PROPOSED' | 'CANCELLED' | 'SETTLED' {
     this.validateIdentity(accountId, operationId);
     const canonical = this.canonicalTerms(terms);
@@ -191,42 +204,53 @@ export class SandboxFuturesReductions {
       else if (protection.takeProfit !== null && isTakeProfitHit(side, price, Decimal.parse(protection.takeProfit))) trigger = 'TAKE_PROFIT';
       else return { state: 'DEFERRED', reason: 'NO_TRIGGER' };
     }
-    if (long.equity.isNegative() || short.equity.isNegative()) return { state: 'DEFERRED', reason: 'DEFICIT' };
+    const rawLoss = price.sub(entry).abs().mul(quantity);
+    let insurance = Decimal.ZERO;
+    if (rawLoss.gt(margin)) {
+      const shortfall = rawLoss.sub(margin);
+      if (shortfall.gt(this.insuranceLimit) || shortfall.gt(this.collateral.insuranceBalance())) {
+        return { state: 'DEFERRED', reason: 'DEFICIT' };
+      }
+      insurance = shortfall.roundToScale(this.quoteScale, 'floor');
+    }
     if (!price.isMultipleOf(this.tick)) return { state: 'DEFERRED', reason: 'OFF_TICK' };
     const key = protectionId === null ? '@risk:liquidation:' + fillId : '@risk:protection:' + protectionId;
-    return this.recordRiskExit(key, { fillId, quantity: quantity.toString(), closePrice: mark.price }, lot, mark, trigger, protectionId);
+    return this.recordRiskExit(key, { fillId, quantity: quantity.toString(), closePrice: mark.price }, lot, mark, trigger, protectionId, insurance);
   }
 
-  private recordRiskExit(key: string, terms: ReductionTerms, lot: Lot, mark: Mark, trigger: Trigger, protectionId: string | null): RiskResult {
+  private recordRiskExit(key: string, terms: ReductionTerms, lot: Lot, mark: Mark, trigger: Trigger, protectionId: string | null, insurance: Decimal): RiskResult {
     this.db.run(
       'INSERT INTO exchange_futures_reduction_offers(operation_id, fill_id, offered_by, quantity, close_price) VALUES (?, ?, ?, ?, ?)',
       key, terms.fillId, '@risk', terms.quantity, terms.closePrice,
     );
-    const receipt = this.settle(key, terms, lot);
-    this.db.run('INSERT INTO exchange_futures_risk_exits VALUES (?, ?, ?, ?, ?)',
-      key, protectionId, trigger, mark.asOf, JSON.stringify(mark.tradeSequences));
-    return { state: 'SETTLED', trigger, closePrice: mark.price, receipt, replayed: false };
+    const receipt = this.settle(key, terms, lot, insurance);
+    this.db.run('INSERT INTO exchange_futures_risk_exits VALUES (?, ?, ?, ?, ?, ?)',
+      key, protectionId, trigger, mark.asOf, JSON.stringify(mark.tradeSequences), insurance.toString());
+    return { state: 'SETTLED', trigger, closePrice: mark.price, receipt, replayed: false,
+      ...(insurance.isPositive() ? { insurancePaid: insurance.toString() } : {}) };
   }
 
   private riskReceipt(key: string): RiskResult | undefined {
-    const exit = this.db.get<{ trigger: Trigger; closePrice: string }>(
-      `SELECT e.trigger, o.close_price AS closePrice FROM exchange_futures_risk_exits e
+    const exit = this.db.get<{ trigger: Trigger; closePrice: string; insurancePaid: string }>(
+      `SELECT e.trigger, o.close_price AS closePrice, e.insurance_paid AS insurancePaid FROM exchange_futures_risk_exits e
        JOIN exchange_futures_reduction_offers o USING (operation_id) WHERE e.operation_id = ?`, key,
     );
     if (exit === undefined) return undefined;
     const receipt = this.receipt(key);
     if (receipt === undefined) throw new Error('Missing futures risk exit receipt');
-    return { state: 'SETTLED', ...exit, receipt, replayed: true };
+    const { insurancePaid, ...details } = exit;
+    return { state: 'SETTLED', ...details, receipt, replayed: true,
+      ...(insurancePaid !== '0' ? { insurancePaid } : {}) };
   }
 
-  private settle(operationId: string, terms: ReductionTerms, lot: Lot): Receipt {
+  private settle(operationId: string, terms: ReductionTerms, lot: Lot, insurance?: Decimal): Receipt {
     const remaining = Decimal.parse(lot.remainingQuantity);
     const remainingMargin = Decimal.parse(lot.remainingMargin);
     const size = Decimal.parse(terms.quantity);
     if (size.gt(remaining)) throw new Error('Futures reduction exceeds remaining quantity');
     const released = marginShare(remainingMargin, size, remaining, this.quoteScale);
     const rawPnl = Decimal.parse(terms.closePrice).sub(Decimal.parse(lot.entryPrice)).mul(size);
-    if (rawPnl.abs().gt(released)) throw new Error('Futures reduction loss exceeds released isolated margin');
+    if (insurance === undefined && rawPnl.abs().gt(released)) throw new Error('Futures reduction loss exceeds released isolated margin');
     for (const owner of [lot.buyer, lot.seller]) {
       if (this.collateral.balance(owner, 'POSITION_LOCK').lt(remainingMargin)) {
         throw new Error('Missing isolated futures collateral');
@@ -234,6 +258,10 @@ export class SandboxFuturesReductions {
     }
     // Exactly one transfer pays PnL. Rounding toward zero keeps both legs symmetric.
     const transfer = rawPnl.abs().roundToScale(this.quoteScale, 'floor');
+    const fromMargin = transfer.sub(insurance ?? Decimal.ZERO);
+    if (fromMargin.isNegative() || fromMargin.gt(released)) {
+      throw new Error('Futures reduction exceeds released isolated margin after insurance');
+    }
     const [winner, loser] = rawPnl.isNegative() ? [lot.seller, lot.buyer] : [lot.buyer, lot.seller];
     const postings: FuturesPosting[] = [];
     const pay = (from: string, to: string, amount: Decimal) => {
@@ -241,10 +269,10 @@ export class SandboxFuturesReductions {
         from: { accountId: from, bucket: 'POSITION_LOCK' }, to: { accountId: to, bucket: 'AVAILABLE' }, amount,
       });
     };
-    pay(loser, winner, transfer);
+    pay(loser, winner, fromMargin);
     pay(winner, winner, released);
-    pay(loser, loser, released.sub(transfer));
-    this.collateral.reduce(operationId, postings);
+    pay(loser, loser, released.sub(fromMargin));
+    this.collateral.reduce(operationId, postings, insurance?.isPositive() ? { wallet: winner, amount: insurance } : undefined);
 
     const receipt: Receipt = {
       releasedMarginPerSide: released.toString(),

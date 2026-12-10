@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { ManualClock } from '../src/common/clock.ts';
 import { withSandboxHalt } from '../src/custody/operation-gate.ts';
 import { Database } from '../src/db/database.ts';
+import type { FuturesCycle } from '../src/exchange/futures-scheduler.ts';
 import type { Scope } from '../src/safety/emergency-halt.ts';
 import { SandboxHaltStore } from '../src/safety/sandbox-halt-store.ts';
 import { http, jsonPost, register, startStack } from './e2e-support.ts';
@@ -18,10 +19,18 @@ test('durable sandbox halt stops new work and pending settlement until an indepe
   let trusted = 0;
   let db = new Database(controlPath);
   let store = new SandboxHaltStore(db, 'test-funds-halt', config, () => trusted);
+  const futuresCycles: FuturesCycle[] = [];
   const stack = await startStack('ws://127.0.0.1:1', { MARKET_DATA_MODE: 'simulated' }, undefined, {
     clock,
     sandboxSpot: { symbol: 'BTCUSDT', base: 'BTC', quote: 'USDT', tickSize: '0.01', quantityStep: '0.001', minNotional: '1' },
     sandboxHalt: () => store.source()(),
+    sandboxFutures: {
+      instrument: { symbol: 'BTCUSDT-PERP', tickSize: '0.01', lotSize: '1', minPrice: '1',
+        maxPrice: '1000', leverage: 5, feePercent: '0.05', quoteScale: 2 },
+      intervalMs: 1000,
+      ratePercent: '0.1',
+      report: cycle => futuresCycles.push(cycle),
+    },
   });
   t.after(async () => {
     await stack.app.stop();
@@ -71,6 +80,12 @@ test('durable sandbox halt stops new work and pending settlement until an indepe
   release('PAYOUTS');
   assert.equal(gate.blocks('SIGNING', {}), false);
   assert.equal(withSandboxHalt(store.source(), { blocks: () => true }).blocks('SIGNING', {}), true);
+  assert.equal((await http(stack, '/v1/exchange/availability')).body.data.capabilities.futures.state, 'CLOSED');
+  clock.advance(1000);
+  assert.deepEqual(futuresCycles.at(-1), { state: 'CHECKED', funding: 'NO_FRESH_SPOT_MARK', inspected: 0,
+    exits: 0, unavailableMarks: 0, deficits: [] });
   trusted += 1;
   assert.deepEqual(await availability(), { state: 'CLOSED', reason: 'UPSTREAM_UNAVAILABLE' });
+  clock.advance(1000);
+  assert.deepEqual(futuresCycles.at(-1), { state: 'PAUSED', reason: 'HALTED' });
 });

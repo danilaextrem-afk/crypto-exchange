@@ -1480,4 +1480,31 @@ CREATE TABLE exchange_futures_risk_exits (
 ) STRICT;
 `,
   },
+  {
+    version: 54,
+    name: 'offline synthetic futures schedule and insured exits',
+    sql: `
+CREATE TABLE exchange_futures_schedule (
+  slot INTEGER PRIMARY KEY CHECK(slot = 1),
+  funding_interval_ms INTEGER NOT NULL CHECK(funding_interval_ms BETWEEN 1000 AND 86400000),
+  funding_rate TEXT NOT NULL,
+  insurance_limit TEXT NOT NULL,
+  observed_at INTEGER CHECK(observed_at BETWEEN 0 AND 9007199254740991),
+  last_funded_slot INTEGER CHECK(last_funded_slot IS NULL OR (observed_at IS NOT NULL AND last_funded_slot BETWEEN 0 AND observed_at)),
+  fill_cursor INTEGER NOT NULL DEFAULT 0,
+  fill_ceiling INTEGER NOT NULL DEFAULT 0,
+  protection_cursor INTEGER NOT NULL DEFAULT 0,
+  protection_ceiling INTEGER NOT NULL DEFAULT 0,
+  CHECK(fill_cursor BETWEEN 0 AND fill_ceiling),
+  CHECK(protection_cursor BETWEEN 0 AND protection_ceiling)
+) STRICT;
+CREATE TRIGGER exchange_futures_schedule_fixed_plan
+BEFORE UPDATE OF funding_interval_ms, funding_rate, insurance_limit ON exchange_futures_schedule
+BEGIN SELECT RAISE(ABORT, 'Synthetic futures plan is fixed'); END;
+ALTER TABLE exchange_futures_risk_exits ADD COLUMN insurance_paid TEXT NOT NULL DEFAULT '0';
+ALTER TABLE exchange_futures_funding_epochs ADD COLUMN scheduled_observed_at INTEGER CHECK(scheduled_observed_at >= 0);
+ALTER TABLE exchange_futures_funding_epochs ADD COLUMN scheduled_trade_sequences TEXT
+  CHECK(scheduled_trade_sequences IS NULL OR (json_valid(scheduled_trade_sequences) AND json_type(scheduled_trade_sequences) = 'array'));
+`,
+  },
 ];
