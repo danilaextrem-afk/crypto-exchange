@@ -144,3 +144,5 @@ docker exec veltrix node --disable-warning=ExperimentalWarning dist/ops/backup-c
 ## Чего здесь нет намеренно
 - Реальных денег, депозитов, выводов и ключей кошельков. Вся торговля — демо.
 - Подписи APK постоянным ключом. Без секретов `VELTRIX_KEYSTORE_*` в репозитории APK подписан тестовым ключом Expo.
+
+The package smoke workflow also runs the compiled Spot backup health CLI inside the built image with networking disabled. It creates a synthetic SQLite archive in temporary storage and checks acceptance of a fresh archive and rejection of an invalid one. It does not read a deployed backup or verify custody.
