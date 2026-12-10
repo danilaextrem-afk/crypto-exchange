@@ -1,0 +1,9 @@
+appId: com.veltrix.app
+---
+- extendedWaitUntil:
+    visible: "Поток подключён"
+    timeout: 75000
+- assertVisible:
+    id: spot-depth-5
+- assertNotVisible: "Связь потеряна. Восстанавливаем стакан…"
+- takeScreenshot: spot-stream-recovered
