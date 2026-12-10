@@ -45,7 +45,7 @@ export default function TabsLayout() {
       // Wide screens (the website on a computer): the sidebar of DesktopShell replaces the bottom tabs.
       tabBar={desktop ? () => null : undefined}
       backBehavior={Platform.OS === 'android' ? 'history' : undefined}
-      screenListeners={({ navigation }) => ({
+      screenListeners={({ navigation }: { navigation: { isFocused(): boolean } }) => ({
         tabPress: () => { if (Platform.OS === 'android' && !navigation.isFocused()) tapHaptic(); },
       })}
       screenOptions={{
@@ -68,7 +68,13 @@ export default function TabsLayout() {
       <Tabs.Screen name="assets" options={{ title: 'Активы', tabBarIcon: icon('account-balance-wallet') }} />
       <Tabs.Screen name="portfolio" options={{ href: null }} />
       <Tabs.Screen name="profile" options={{ href: null }} />
-      <Tabs.Screen name="services" options={{ title: 'Сервисы', tabBarButtonTestID: 'bottom-tab-services', tabBarIcon: icon('apps'), tabBarBadge: unreadCount > 0 ? unreadCount : undefined }} />
+      <Tabs.Screen name="services" options={{
+        title: 'Сервисы',
+        tabBarAccessibilityLabel: unreadCount > 0 ? `Сервисы, непрочитанных уведомлений: ${unreadCount}` : 'Сервисы',
+        tabBarButtonTestID: 'bottom-tab-services',
+        tabBarIcon: icon('apps'),
+        tabBarBadge: unreadCount > 0 ? unreadCount : undefined,
+      }} />
     </Tabs>
   );
 }

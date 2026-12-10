@@ -31,6 +31,22 @@ appId: com.veltrix.app
     timeout: 60000
 - assertNotVisible: "У меня есть аккаунт"
 - tapOn:
+    id: bottom-tab-markets
+- extendedWaitUntil:
+    visible: "Поиск монет"
+    timeout: 30000
+- takeScreenshot: shell-markets
+- tapOn:
+    text: "Активы"
+    index: 0
+- extendedWaitUntil:
+    visible: "Активы VeltriX"
+    timeout: 30000
+- pressKey: Back
+- extendedWaitUntil:
+    visible: "Поиск монет"
+    timeout: 30000
+- tapOn:
     text: "Активы"
     index: 0
 - extendedWaitUntil:
