@@ -8,7 +8,7 @@ import {
   type PairedRecoveryManifest,
 } from '../src/ops/paired-recovery-manifest.ts';
 import { SCOPES } from '../src/safety/emergency-halt.ts';
-import { readSandboxHaltSnapshot, SANDBOX_HALT_ENTRY_FIELDS, SANDBOX_HALT_SCHEMA } from '../src/safety/sandbox-halt-store.ts';
+import { readSandboxHaltSnapshot, SANDBOX_HALT_READ_SQL, SANDBOX_HALT_SCHEMA } from '../src/safety/sandbox-halt-store.ts';
 import { inspectSpotOfflineRestore } from './spot-offline-restore-preflight.ts';
 import { offlinePath } from './spot-reconcile-report.ts';
 
@@ -29,7 +29,7 @@ function inspectControlCopy(path: string, checkpoint: Checkpoint, publicKeyPem: 
     ).all();
     if (JSON.stringify(schema(db)) !== JSON.stringify(schema(reference))) throw new PairedRecoveryError('CONTROL_SCHEMA_MISMATCH');
 
-    const entries = db.prepare(`SELECT ${SANDBOX_HALT_ENTRY_FIELDS} FROM sandbox_halt_log ORDER BY seq`).all() as unknown as ChainEntry[];
+    const entries = db.prepare(SANDBOX_HALT_READ_SQL).all(null, null) as unknown as ChainEntry[];
     const verified = verifyChain(checkpoint.chainId, entries, { checkpoints: [checkpoint], publicKeyPem });
     const last = entries.at(-1);
     if (!verified.ok || !last || last.seq !== checkpoint.seq || last.hash !== checkpoint.head) {

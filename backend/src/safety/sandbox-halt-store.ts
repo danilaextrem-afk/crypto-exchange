@@ -5,8 +5,10 @@ import type { SandboxHaltSource } from './sandbox-halt.ts';
 
 type TrustedAnchor = () => { checkpoint: Checkpoint; publicKeyPem: string } | null;
 
-export const SANDBOX_HALT_ENTRY_FIELDS =
-  'seq, at, event_id AS eventId, kind, payload, prev_hash AS prevHash, hash';
+export const SANDBOX_HALT_READ_SQL =
+  `SELECT seq, at, event_id AS eventId, kind, payload, prev_hash AS prevHash, hash
+   FROM sandbox_halt_log WHERE seq BETWEEN COALESCE(?, -9223372036854775808) AND COALESCE(?, 9223372036854775807)
+   ORDER BY seq`;
 
 export const SANDBOX_HALT_SCHEMA = `CREATE TABLE sandbox_halt_log (
         seq INTEGER PRIMARY KEY, at INTEGER NOT NULL, event_id TEXT NOT NULL UNIQUE,
@@ -52,9 +54,7 @@ export class SandboxHaltStore {
     this.trustedAnchor = trustedAnchor;
     this.store = {
       length: () => db.get<{ seq: number }>('SELECT COALESCE(MAX(seq), 0) AS seq FROM sandbox_halt_log')!.seq,
-      at: (seq) => db.get<ChainEntry>(
-        `SELECT ${SANDBOX_HALT_ENTRY_FIELDS} FROM sandbox_halt_log WHERE seq = ?`, seq,
-      ),
+      at: (seq) => db.get<ChainEntry>(SANDBOX_HALT_READ_SQL, seq, seq),
       append: (entry) => {
         db.run('INSERT INTO sandbox_halt_log VALUES (?, ?, ?, ?, ?, ?, ?)',
           entry.seq, entry.at, entry.eventId, entry.kind, entry.payload, entry.prevHash, entry.hash);
