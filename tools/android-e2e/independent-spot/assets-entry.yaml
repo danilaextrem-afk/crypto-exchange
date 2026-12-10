@@ -2,11 +2,18 @@
 # Use the x86_64 QA APK (com.veltrix.app). This flow makes no orders or money movements.
 appId: com.veltrix.app
 ---
-- launchApp:
-    clearState: true
-- extendedWaitUntil:
-    visible: "У меня есть аккаунт"
-    timeout: 90000
+- stopApp
+- clearState
+- waitForAnimationToEnd:
+    timeout: 5000
+- retry:
+    maxRetries: 1
+    commands:
+      - launchApp:
+          stopApp: false
+      - extendedWaitUntil:
+          visible: "У меня есть аккаунт"
+          timeout: 30000
 - tapOn: "У меня есть аккаунт"
 - tapOn: "Почта"
 - inputText: "alice@example.com"

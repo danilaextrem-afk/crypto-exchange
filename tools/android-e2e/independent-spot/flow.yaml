@@ -1,10 +1,19 @@
 appId: com.veltrix.app
 ---
-- launchApp:
-    clearState: true
-- extendedWaitUntil:
-    visible: "У меня есть аккаунт"
-    timeout: 90000
+# Android can finish removing the previous task after pm clear returns. Give the launcher
+# time to settle, and retry the launch without clearing state or skipping the signed-out check.
+- stopApp
+- clearState
+- waitForAnimationToEnd:
+    timeout: 5000
+- retry:
+    maxRetries: 1
+    commands:
+      - launchApp:
+          stopApp: false
+      - extendedWaitUntil:
+          visible: "У меня есть аккаунт"
+          timeout: 30000
 - tapOn: "У меня есть аккаунт"
 - tapOn: "Почта"
 - inputText: "alice@example.com"
