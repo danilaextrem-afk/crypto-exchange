@@ -1,6 +1,7 @@
 import { Decimal } from '../common/decimal.ts';
 import type { Database } from '../db/database.ts';
 import { SpotLedger } from '../exchange/spot-ledger.ts';
+import { sandboxScopeOpen, type SandboxHaltSource } from '../safety/sandbox-halt.ts';
 import type { ChainAdapter, ChainTransfer } from './chain-adapter.ts';
 import { advanceDeposit, detectDeposit } from './processing.ts';
 import type { DepositStatus } from './processing.ts';
@@ -18,14 +19,16 @@ export class SandboxSpotDeposits {
   private readonly db: Database;
   private readonly chain: DepositSource;
   private readonly ledger: SpotLedger;
+  private readonly haltSource: SandboxHaltSource | undefined;
 
-  constructor(db: Database, chain: DepositSource) {
+  constructor(db: Database, chain: DepositSource, haltSource?: SandboxHaltSource) {
     if (chain.sandbox !== true || chain.network !== 'sandbox' ||
         !Number.isSafeInteger(chain.finality) || chain.finality <= 0) {
       throw new RangeError('Spot deposits require an offline sandbox source with valid finality');
     }
     this.db = db;
     this.chain = chain;
+    this.haltSource = haltSource;
     this.ledger = new SpotLedger(db);
   }
 
@@ -69,6 +72,9 @@ export class SandboxSpotDeposits {
         status: deposit.status, confirmations: deposit.confirmations,
       }, evidence, this.chain);
       const credit = next.effects.find(effect => effect.kind === 'CREDIT');
+      if (credit && !sandboxScopeOpen(this.haltSource, 'DEPOSITS')) {
+        return stored?.status ?? null;
+      }
       if (credit) this.ledger.issueSandbox(`sandbox-deposit:${txId}`, deposit.accountId, credit.asset, credit.amount.toString());
       this.db.run(
         `INSERT INTO exchange_spot_deposits (tx_id, address, amount, status, confirmations, credited)

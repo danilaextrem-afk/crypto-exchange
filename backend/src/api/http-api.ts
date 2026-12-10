@@ -474,7 +474,8 @@ function symbolFilter(url: URL): string | null {
         const closed = { state: 'CLOSED', reason: INDEPENDENT_ENGINE_DISABLED };
         const spot = options.sandboxSpot === undefined ? closed
           : options.flags?.isOn('maintenance') ? { state: 'CLOSED', reason: ErrorCodes.MAINTENANCE }
-            : { state: 'AVAILABLE', reason: null };
+            : options.sandboxSpot.tradingOpen() ? { state: 'AVAILABLE', reason: null }
+              : { state: 'CLOSED', reason: ErrorCodes.UPSTREAM_UNAVAILABLE };
         return ok({ version: 1, capabilities: {
           spot, futures: closed, funding: closed, deposits: closed, withdrawals: closed, transfers: closed,
         } });

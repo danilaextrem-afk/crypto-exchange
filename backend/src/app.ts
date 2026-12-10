@@ -70,6 +70,7 @@ import { createLiveMode } from './api/mode-router.ts';
 import type { LiveTradingDeps, LiveTradingModule } from './api/mode-router.ts';
 import { SandboxSpot } from './exchange/sandbox-spot.ts';
 import type { SpotInstrument } from './exchange/spot-settlement.ts';
+import type { SandboxHaltSource } from './safety/sandbox-halt.ts';
 
 export interface AppDeps {
   readonly clock?: Clock;
@@ -91,6 +92,7 @@ export interface AppDeps {
   readonly complianceProviders?: Partial<ComplianceProviders>;
   /** One local sandbox instrument, supplied only by the development runner or tests. */
   readonly sandboxSpot?: SpotInstrument | readonly SpotInstrument[];
+  readonly sandboxHalt?: SandboxHaltSource;
 }
 
 export interface App {
@@ -193,7 +195,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
   const ids = deps.idFactory ? { idFactory: deps.idFactory } : {};
   const http = new OutboundHttp({ rules: outboundRules(config), timeoutMs: 10_000, maxBytes: 5 * 1024 * 1024, ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) });
   const db = openDatabase(config.databasePath);
-  const sandboxSpot = deps.sandboxSpot ? new SandboxSpot(db, deps.sandboxSpot, () => clock.now()) : undefined;
+  const sandboxSpot = deps.sandboxSpot ? new SandboxSpot(db, deps.sandboxSpot, () => clock.now(), deps.sandboxHalt) : undefined;
   const remoteBackup = createRemoteBackup(config, logger, http, deps.snapshotStore);
 
   const hub = new MarketHub({ config, clock, logger, http, ...(deps.wsFactory ? { wsFactory: deps.wsFactory } : {}) });

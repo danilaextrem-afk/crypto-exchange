@@ -8,6 +8,7 @@ import { SpotSettlement } from './spot-settlement.ts';
 import type { SpotInstrument } from './spot-settlement.ts';
 import type { SpotSide, SpotTif } from './spot-match.ts';
 import { readSpotCandles, readSpotMarketEvents, readSpotTrades } from './spot-market-history.ts';
+import { sandboxScopeOpen, type SandboxHaltSource } from '../safety/sandbox-halt.ts';
 
 export type SpotOrderStatus = 'OPEN' | 'PARTIALLY_FILLED' | 'FILLED' | 'CANCELLED';
 export function isSpotOrderStatus(value: string): value is SpotOrderStatus {
@@ -42,10 +43,13 @@ export class SandboxSpot {
   private readonly now: () => number;
   private readonly queue: SpotCommandQueue;
   private readonly ledger: SpotLedger;
+  private readonly haltSource: SandboxHaltSource | undefined;
 
-  constructor(db: Database, instrument: SpotInstrument | readonly SpotInstrument[], now: () => number) {
+  constructor(db: Database, instrument: SpotInstrument | readonly SpotInstrument[], now: () => number,
+    haltSource?: SandboxHaltSource) {
     this.db = db;
     this.now = now;
+    this.haltSource = haltSource;
     const instruments = Array.isArray(instrument) ? instrument : [instrument as SpotInstrument];
     const quote = instruments[0]?.quote;
     if (instruments.length < 1 || instruments.length > 8 ||
@@ -66,6 +70,10 @@ export class SandboxSpot {
 
   markets() {
     return this.settlements.map((s) => s.market());
+  }
+
+  tradingOpen(): boolean {
+    return sandboxScopeOpen(this.haltSource, 'TRADING');
   }
 
   findSettlement(symbol: string): SpotSettlement | undefined {
@@ -96,6 +104,9 @@ export class SandboxSpot {
   fund(userId: string): void {
     const { symbol, quote } = this.settlement.market();
     this.db.transaction(() => {
+      if (!sandboxScopeOpen(this.haltSource, 'DEPOSITS')) {
+        throw new AppError(ErrorCodes.UPSTREAM_UNAVAILABLE, 'Sandbox deposits are halted', 503);
+      }
       for (const market of this.markets()) {
         this.ledger.issueSandbox(`signup:${userId}:${market.symbol}:base`, userId, market.base, '1');
       }
@@ -126,11 +137,16 @@ export class SandboxSpot {
         const account = this.db.get<{ suspended_at: number | null }>('SELECT suspended_at FROM users WHERE id = ?', userId);
         if (account === undefined) throw new AppError(ErrorCodes.UNAUTHORIZED, 'Account no longer exists', 401);
         if (account.suspended_at !== null) throw new AppError(ErrorCodes.ACCOUNT_SUSPENDED, 'Account is suspended', 403);
+        const tradingOpen = this.tradingOpen();
+        const prior = (!tradingOpen || this.symbols.length > 1) && this.db.get(
+          'SELECT 1 FROM exchange_spot_commands WHERE account_id = ? AND idempotency_key = ?', userId, key,
+        );
+        if (!tradingOpen && !prior) {
+          throw new AppError(ErrorCodes.UPSTREAM_UNAVAILABLE, 'Sandbox trading is halted', 503);
+        }
         // Preserve the original per-account admission bound across all active markets.
         // Replays must still succeed when the queue is full.
-        if (this.symbols.length > 1 && !this.db.get(
-          'SELECT 1 FROM exchange_spot_commands WHERE account_id = ? AND idempotency_key = ?', userId, key,
-        )) {
+        if (this.symbols.length > 1 && !prior) {
           const limit = command.kind === 'cancel' ? SPOT_PENDING_LIMITS.accountWithCancelReserve : SPOT_PENDING_LIMITS.account;
           if (this.db.get(
             `SELECT 1 FROM exchange_spot_commands INDEXED BY exchange_spot_commands_pending
@@ -247,6 +263,7 @@ export class SandboxSpot {
     let processed = 0;
     let empty = 0;
     while (processed < 16 && empty < this.settlements.length) {
+      if (!this.tradingOpen()) return;
       const settlement = this.settlements[this.nextMarket]!;
       this.nextMarket = (this.nextMarket + 1) % this.settlements.length;
       if (settlement.processNext() === null) empty++;

@@ -1,3 +1,6 @@
+import { sandboxScopeOpen, type SandboxHaltSource } from '../safety/sandbox-halt.ts';
+import type { Scope } from '../safety/emergency-halt.ts';
+
 /** What an emergency control can stop. Reading and observing the chain is never gated. */
 export type GuardedOperation = 'WITHDRAWAL' | 'SIGNING' | 'INTERNAL_TRANSFER' | 'CREDIT';
 
@@ -29,4 +32,20 @@ export function isBlocked(gate: OperationGate | null | undefined, operation: Gua
   } catch {
     return true;
   }
+}
+
+const scopes: Partial<Record<GuardedOperation, Scope>> = {
+  CREDIT: 'DEPOSITS',
+  WITHDRAWAL: 'PAYOUTS',
+  SIGNING: 'PAYOUTS',
+};
+
+/** Require both the existing custody decision and the sandbox halt decision. */
+export function withSandboxHalt(source: SandboxHaltSource, custody: OperationGate): OperationGate {
+  return {
+    blocks(operation, context) {
+      const scope = scopes[operation];
+      return isBlocked(custody, operation, context) || (scope !== undefined && !sandboxScopeOpen(source, scope));
+    },
+  };
 }
