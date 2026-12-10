@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { reconcile } from '../scripts/spot-reconcile-report.ts';
 import { ManualClock } from '../src/common/clock.ts';
 import { Database, openDatabase } from '../src/db/database.ts';
@@ -18,6 +20,8 @@ import { SandboxHaltStore } from '../src/safety/sandbox-halt-store.ts';
 async function copyOperatorDb(file: string, target: string): Promise<void> {
   const reader = new DatabaseSync(file, { readOnly: true });
   try { await backup(reader, target); } finally { reader.close(); }
+  const copy = new DatabaseSync(target);
+  try { copy.exec('PRAGMA journal_mode = DELETE'); } finally { copy.close(); }
 }
 
 test('paired recovery rejects a rolled-back operator archive and resumes synthetic work only after quorum', async t => {
@@ -46,6 +50,9 @@ test('paired recovery rejects a rolled-back operator archive and resumes synthet
   const previous = join(dir, 'older.sqlite');
   const recoveredControlPath = join(dir, 'recovered-control.sqlite');
   const anchorPath = join(dir, 'independent-halt-checkpoint.json');
+  const previousAnchorPath = join(dir, 'previous-checkpoint.json');
+  const publicKeyPath = join(dir, 'operator.pem');
+  writeFileSync(publicKeyPath, publicKeyPem);
   let order: string;
   let recoveredLedgerPath: string;
   try {
@@ -57,12 +64,13 @@ test('paired recovery rejects a rolled-back operator archive and resumes synthet
     });
     release(store);
     await copyOperatorDb(controlPath, previous);
+    writeFileSync(previousAnchorPath, JSON.stringify(store.checkpoint({ sign: message => sign(null, message, privateKey) })));
 
     const worker = new SandboxFuturesSettlement(ledger, contract, { haltSource: store.source() });
     worker.issueSandbox('owner-seed', 'owner', '500');
     order = worker.enqueue('owner', 'pending', { kind: 'place', side: 'BUY', quantity: '1', limitPrice: '100' }).sequence;
     new SandboxFuturesScheduler(ledger, store.source(), clock, plan).tick();
-    store.change(halt => { halt.halt(actor, ['TRADING'], 'sandbox restoration drill'); });
+    store.change(halt => { halt.halt(actor, ['TRADING', 'DEPOSITS'], 'sandbox restoration drill'); });
     const checkpoint = store.checkpoint({ sign: message => sign(null, message, privateKey) });
     writeFileSync(anchorPath, JSON.stringify(checkpoint), { mode: 0o600 });
     await copyOperatorDb(controlPath, recoveredControlPath);
@@ -77,6 +85,47 @@ test('paired recovery rejects a rolled-back operator archive and resumes synthet
     control.close();
     ledger.close();
   }
+
+  const preflight = fileURLToPath(new URL('../scripts/sandbox-paired-restore-preflight.ts', import.meta.url));
+  const run = (status: number, ...args: string[]) => {
+    const result = spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', preflight, ...args],
+      { encoding: 'utf8', timeout: 10_000 });
+    assert.ifError(result.error);
+    assert.equal(result.status, status, result.stdout + result.stderr);
+    assert.doesNotMatch(result.stdout, /ops-one|risk-one|sandbox restoration drill|\.sqlite/);
+    return JSON.parse(result.stdout);
+  };
+  const prepared = run(0, 'prepare', recoveredLedgerPath, recoveredControlPath, anchorPath, publicKeyPath);
+  const seal = (bundle: typeof prepared, target: string) => {
+    const signature = sign(null, Buffer.from(bundle.signingMessageBase64, 'base64'), privateKey).toString('hex');
+    writeFileSync(target, JSON.stringify({ manifest: bundle.manifest, signature }));
+  };
+  const sealed = join(dir, 'sealed.json');
+  seal(prepared, sealed);
+  const verify = (status: number, trading = recoveredLedgerPath, operator = recoveredControlPath,
+    manifest = sealed, pin = prepared.manifestSha256) =>
+    run(status, 'verify', trading, operator, manifest, publicKeyPath, pin);
+
+  const archiveBefore = [readFileSync(recoveredLedgerPath), readFileSync(recoveredControlPath)];
+  assert.deepEqual(verify(0), { decision: 'GO', manifestSha256: prepared.manifestSha256, haltSequence: prepared.manifest.haltCheckpoint.seq });
+  assert.deepEqual(verify(1, recoveredLedgerPath, previous), { decision: 'NO-GO', reason: 'ARCHIVE_DIGEST_MISMATCH' });
+  assert.deepEqual(verify(1, recoveredControlPath, recoveredLedgerPath), { decision: 'NO-GO', reason: 'ARCHIVE_DIGEST_MISMATCH' });
+  assert.deepEqual(run(1, 'prepare', recoveredLedgerPath, previous, previousAnchorPath, publicKeyPath),
+    { decision: 'NO-GO', reason: 'CONTROL_NOT_QUIESCENT' });
+  const changedLedger = join(dir, 'changed-ledger.sqlite');
+  writeFileSync(changedLedger, archiveBefore[0]!);
+  const editable = new DatabaseSync(changedLedger);
+  try { editable.exec('PRAGMA user_version = 1'); } finally { editable.close(); }
+  assert.equal(verify(1, changedLedger).reason, 'ARCHIVE_DIGEST_MISMATCH');
+  const otherPair = run(0, 'prepare', changedLedger, recoveredControlPath, anchorPath, publicKeyPath);
+  const otherManifest = join(dir, 'other-sealed.json');
+  seal(otherPair, otherManifest);
+  assert.equal(verify(0, changedLedger, recoveredControlPath, otherManifest, otherPair.manifestSha256).decision, 'GO');
+  assert.equal(verify(1, changedLedger, recoveredControlPath, otherManifest).reason, 'MANIFEST_PIN_MISMATCH');
+  const invalidSeal = join(dir, 'invalid-seal.json');
+  writeFileSync(invalidSeal, JSON.stringify({ manifest: prepared.manifest, signature: '00'.repeat(64) }));
+  assert.equal(verify(1, recoveredLedgerPath, recoveredControlPath, invalidSeal).reason, 'INVALID_MANIFEST_SIGNATURE');
+  assert.deepEqual([readFileSync(recoveredLedgerPath), readFileSync(recoveredControlPath)], archiveBefore);
 
   const trusted = () => ({ publicKeyPem, checkpoint: JSON.parse(readFileSync(anchorPath, 'utf8')) as Checkpoint });
   const old = new Database(previous);
