@@ -1,9 +1,9 @@
 name: VeltriX independent backend verification
 on:
   push:
-    branches: [dev1/independent-spot-matching, dev1/independent-spot-ledger, dev1/independent-spot-settlement, dev1/independent-combined-qa, dev1/spot-durability-intake, dev1/sandbox-spot-market-reads, dev1/sandbox-spot-order-entry, dev1/sandbox-spot-market-history, dev1/sandbox-spot-fees, 'dev1/dot-backend/**', 'integration/veltrix-2.0-rc*']
+    branches: [dev1/independent-spot-matching, dev1/independent-spot-ledger, dev1/independent-spot-settlement, dev1/independent-combined-qa, dev1/spot-durability-intake, dev1/sandbox-spot-market-reads, dev1/sandbox-spot-order-entry, dev1/sandbox-spot-market-history, dev1/sandbox-spot-fees, 'dev1/dot-backend/**', 'integration/veltrix-2.0-rc*', 'sol1/**']
   pull_request:
-    branches: [dev1/independent-spot-settlement, dev1/independent-spot-ledger, dev1/independent-api-contract, dev1/release-integration-audit, veltrix-final-release, veltrix, dev2/market-watchlist, dev1/spot-durability-intake, dev1/sandbox-spot-market-reads, dev1/sandbox-spot-order-entry, dev1/sandbox-spot-market-history]
+    branches: [dev1/independent-spot-settlement, dev1/independent-spot-ledger, dev1/independent-api-contract, dev1/release-integration-audit, veltrix-final-release, veltrix, dev2/market-watchlist, dev1/spot-durability-intake, dev1/sandbox-spot-market-reads, dev1/sandbox-spot-order-entry, dev1/sandbox-spot-market-history, 'integration/veltrix-2.0-rc*']
   workflow_dispatch:
 permissions:
   contents: read
@@ -12,8 +12,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
           cache: npm
@@ -45,13 +47,24 @@ jobs:
             exit "$install_status"
           fi
       - run: npm run verify --prefix backend
+      - run: node --test tools/deploy-check/rc-package-smoke.test.mjs
+      - run: node --test tools/deploy-check/spot-backup-health-built.test.mjs
+      - name: Mixed-level Spot correctness benchmark (sandbox, no timing threshold)
+        working-directory: backend
+        run: node --experimental-strip-types --no-warnings scripts/bench-independent-spot.ts 1000 mixed
+      - name: Multi-market Spot book correctness benchmark (sandbox)
+        working-directory: backend
+        run: node --experimental-strip-types --no-warnings scripts/bench-spot-books.ts 500 50
 
   package-smoke:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/integration/veltrix-2.0-rc')
+    if: >-
+      (github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/integration/veltrix-2.0-rc') || startsWith(github.ref, 'refs/heads/sol1/'))) ||
+      (github.event_name == 'pull_request' && startsWith(github.base_ref, 'integration/veltrix-2.0-rc')) ||
+      (github.event_name == 'workflow_dispatch' && (startsWith(github.ref, 'refs/heads/integration/veltrix-2.0-rc') || startsWith(github.ref, 'refs/heads/sol1/')))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - run: docker build -t veltrix:rc .
@@ -61,16 +74,12 @@ jobs:
           docker run --detach --name veltrix-rc --publish 127.0.0.1:8080:8080 \
             --read-only --tmpfs /tmp --mount type=volume,source=veltrix-rc-data,target=/data \
             --env SERVER_SECRET --env LIVE_TRADING_ENABLED=false veltrix:rc
-          base=http://127.0.0.1:8080
-          health="$(curl -fsS --retry 20 --retry-all-errors --retry-delay 1 --max-time 2 "$base/health")"
-          jq -e '.ok == true and .data.status == "ok"' <<< "$health"
-          curl -fsS "$base/v1/exchange/availability" |
-            jq -e '.data.capabilities | length == 6 and all(.[]; .state == "CLOSED")'
-          curl -fsS "$base/manifest.webmanifest" | jq -e '.display == "standalone"'
-          html="$(curl -fsS "$base/")"
-          bundle="$(sed -nE 's|.*src="(/?_expo/static/js/web/[^"]+\.js)".*|\1|p' <<< "$html")"
-          test -n "$bundle"
-          curl -fsS -o /dev/null "$base/${bundle#/}"
+          bash tools/deploy-check/rc-package-smoke.sh http://127.0.0.1:8080
       - name: Print local container logs on failure
         if: failure()
         run: docker logs veltrix-rc
+      - name: Clean up the isolated smoke container
+        if: always()
+        run: |
+          docker rm -f veltrix-rc || true
+          docker volume rm veltrix-rc-data || true

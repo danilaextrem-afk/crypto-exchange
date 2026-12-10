@@ -1,3 +1,4 @@
+import { REMOTE_SNAPSHOT_NAME_RE } from '../ops/remote-backup.ts';
 import type { RemoteBackupConfig } from '../ops/remote-backup.ts';
 import type { JitterMode } from '../common/backoff.ts';
 import { Decimal } from '../common/decimal.ts';
@@ -380,6 +381,8 @@ export interface LiveConfig {
   readonly gatesPublicKey: string | undefined;
   /** Detached signature of the gates file (base64). Default: the gates file path + ".sig". */
   readonly gatesSignatureFile: string | undefined;
+  /** Read-only external approval trust policy. Required for mainnet. */
+  readonly gatesAuthorityFile: string | undefined;
   /** Optional SHA-256 (hex) the gates file must match. */
   readonly gatesFileSha256: string | undefined;
   /** Symbols LIVE orders may use; empty = none. */
@@ -820,7 +823,9 @@ export function loadConfig(env: Env): AppConfig {
     tag: r.str('REMOTE_BACKUP_TAG', 'veltrix-db', /^[A-Za-z0-9._-]{1,100}$/),
     intervalMin: r.int('REMOTE_BACKUP_INTERVAL_MIN', 5, 1, 1_440),
     keep: r.int('REMOTE_BACKUP_KEEP', 48, 1, 500),
+    minSnapshot: r.optionalStr('REMOTE_BACKUP_MIN_SNAPSHOT'),
   };
+  if (remoteBackup.minSnapshot !== undefined && (remoteBackup.provider !== 'github' || !REMOTE_SNAPSHOT_NAME_RE.test(remoteBackup.minSnapshot))) r.problems.push('REMOTE_BACKUP_MIN_SNAPSHOT requires REMOTE_BACKUP=github and a name veltrix-YYYYMMDD-HHMMSS.vxs');
   if (remoteBackup.provider === 'github') {
     if (remoteBackup.repo === undefined || !/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/.test(remoteBackup.repo)) r.problems.push('REMOTE_BACKUP_REPO must be "owner/repository" (a PRIVATE repository used only for snapshots)');
     if (remoteBackup.token === undefined || remoteBackup.token.length < 20 || remoteBackup.token.length > 512 || /\s/.test(remoteBackup.token)) r.problems.push('REMOTE_BACKUP_TOKEN must be a GitHub token with "Contents: read and write" on REMOTE_BACKUP_REPO');
@@ -881,6 +886,7 @@ export function loadConfig(env: Env): AppConfig {
     gatesFileSha256: gatesSha,
     gatesPublicKey: r.optionalStr('LIVE_GATES_PUBLIC_KEY'),
     gatesSignatureFile: r.optionalStr('LIVE_GATES_SIGNATURE_FILE'),
+    gatesAuthorityFile: r.optionalStr('LIVE_GATES_AUTHORITY_FILE'),
     allowedSymbols: liveSymbols,
     derivativesEnabled: r.bool('LIVE_DERIVATIVES_ENABLED', false),
     maxOrderNotional: r.dec('LIVE_MAX_ORDER_NOTIONAL', '100', '0', '10000000', { exclusiveMin: true }),

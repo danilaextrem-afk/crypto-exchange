@@ -23,6 +23,7 @@ import type { VenueTransport } from './bybit/transport.ts';
 import { DenyAllGate } from './compliance.ts';
 import type { ComplianceGate } from './compliance.ts';
 import type { ExecutionVenue, PrivateStream } from './execution-venue.ts';
+import { acceptLiveReleaseSequence } from './release-sequence.ts';
 import { gatedVenue, LiveClosedError } from './gated-venue.ts';
 import { LiveGates } from './gates.ts';
 import { LiveOrderService } from './orders.ts';
@@ -40,6 +41,7 @@ export const CLOSED_LIVE_CONFIG: LiveConfig = {
   gatesFileSha256: undefined,
   gatesPublicKey: undefined,
   gatesSignatureFile: undefined,
+  gatesAuthorityFile: undefined,
   allowedSymbols: [],
   derivativesEnabled: false,
   maxOrderNotional: Decimal.parse('100'),
@@ -75,7 +77,7 @@ export interface LiveTradingDeps {
   readonly venue?: ExecutionVenue;
   readonly readFile?: (path: string) => string | null;
   readonly idFactory?: () => string;
-  readonly audit?: (event: 'live.reconciliation_issue', context: { userId?: string | null; details?: Record<string, string | number | boolean | null> }) => void;
+  readonly audit?: (event: 'live.reconciliation_issue' | 'live.release_gate_changed', context: { userId?: string | null; details?: Record<string, string | number | boolean | null> }) => void;
   readonly sleep?: (ms: number) => Promise<void>;
   /** Tests: shorter venue timeouts and stream timing. */
   readonly venueTimeoutMs?: number;
@@ -99,6 +101,7 @@ export class LiveTradingModule {
   private running = false;
   private recovered = false;
   private lastReconcileAt = 0;
+  private lastGateState: string | null = null;
 
   constructor(deps: LiveTradingDeps) {
     this.d = deps;
@@ -115,6 +118,7 @@ export class LiveTradingModule {
       strongAuth: deps.strongAuth,
       compliance,
       now: () => deps.clock.now(),
+      acceptSequence: (environment, sequence, digest) => acceptLiveReleaseSequence(deps.db, environment, sequence, digest),
       ...(deps.readFile ? { readFile: deps.readFile } : {}),
     });
     const logger = deps.logger.child({ component: 'live-trading' });
@@ -211,11 +215,13 @@ export class LiveTradingModule {
     if (this.running) return;
     this.running = true;
     try {
-      if (!this.gates.global().open) {
+      const global = this.gates.global();
+      if (!global.open) {
         this.stopStreams();
         this.recovered = false;
-        return;
       }
+      if (this.config.enabled) this.observeReleaseGate(global);
+      if (!global.open) return;
       if (!this.recovered) {
         const result = await this.orders.recover();
         this.recovered = true;
@@ -231,6 +237,18 @@ export class LiveTradingModule {
     } finally {
       this.running = false;
     }
+  }
+
+  private observeReleaseGate(global: ReturnType<LiveGates['global']>): void {
+    const reasons = global.reasons.map(({ code, gate }) => gate === undefined ? code : `${code}:${gate}`).join(',');
+    const state = `${global.open}:${reasons}`;
+    if (this.lastGateState === state) return;
+    const event = 'live.release_gate_changed';
+    const details = { venueEnv: this.config.venueEnv, open: global.open, reasons };
+    this.d.audit?.(event, { details });
+    this.lastGateState = state;
+    if (global.open) this.d.logger.info('LIVE release gate changed', { event, ...details });
+    else this.d.logger.warn('LIVE release gate changed', { event, ...details });
   }
 
   /** A stream per active link; streams of unlinked accounts are stopped. */

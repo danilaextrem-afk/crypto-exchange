@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { openDatabase } from '../src/db/database.ts';
 import { SpotCommandQueue } from '../src/exchange/spot-command-queue.ts';
 import { SpotInsufficientFunds, SpotLedger } from '../src/exchange/spot-ledger.ts';
+import { checkIntegrity } from '../src/ops/integrity.ts';
 
 const available = { accountId: 'alice', bucket: 'AVAILABLE' } as const;
 const locked = { accountId: 'alice', bucket: 'LOCKED' } as const;
@@ -59,4 +60,38 @@ test('spot reconciliation identifies projection drift and funding stays isolated
   db.run('UPDATE exchange_spot_balances SET amount = ? WHERE account_id = ?', '2', 'alice');
   assert.deepEqual(ledger.reconcile(), [{ accountId: 'alice', asset: 'USDT', bucket: 'AVAILABLE', expected: '3', actual: '2' }]);
   assert.deepEqual(db.all('SELECT * FROM demo_balances'), []);
+});
+
+
+test('integrity rejects nonpositive journal amounts even when the balance projection agrees', () => {
+  for (const amount of ['0', '-1']) {
+    const db = openDatabase(':memory:');
+    try {
+      db.run('INSERT INTO exchange_spot_journal VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        'damaged-credit', 0, 'USDT', '@sandbox', 'ISSUANCE', 'alice', 'AVAILABLE', amount);
+      db.run('INSERT INTO exchange_spot_balances VALUES (?, ?, ?, ?)',
+        '@sandbox', 'USDT', 'ISSUANCE', amount === '0' ? '0' : '1');
+      db.run('INSERT INTO exchange_spot_balances VALUES (?, ?, ?, ?)',
+        'alice', 'USDT', 'AVAILABLE', amount);
+      assert.equal(db.get<{ integrity_check: string }>('PRAGMA integrity_check')?.integrity_check, 'ok');
+      const report = checkIntegrity(db, Date.now, true);
+      assert.equal(report.ok, false, amount);
+      assert.ok(report.violations.some((v) => v.check === 'spot_invalid_amount'));
+    } finally { db.close(); }
+  }
+});
+
+test('integrity rejects a balanced journal with an overdrawn customer while allowing negative issuance', (t) => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  const ledger = new SpotLedger(db);
+  ledger.issueSandbox('seed', 'alice', 'USDT', '1');
+  assert.equal(checkIntegrity(db, Date.now, true).ok, true);
+  db.run('INSERT INTO exchange_spot_journal VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    'damaged-transfer', 0, 'USDT', 'alice', 'AVAILABLE', 'bob', 'AVAILABLE', '2');
+  db.run('UPDATE exchange_spot_balances SET amount = ? WHERE account_id = ?', '-1', 'alice');
+  db.run('INSERT INTO exchange_spot_balances VALUES (?, ?, ?, ?)', 'bob', 'USDT', 'AVAILABLE', '2');
+  const report = checkIntegrity(db, Date.now, true);
+  assert.equal(report.ok, false);
+  assert.ok(report.violations.some((v) => v.check === 'spot_invalid_amount'));
 });
