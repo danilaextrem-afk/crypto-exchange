@@ -2,7 +2,7 @@ import { SpotCandleChart } from './SpotCandleChart';
 import { useAuth } from '../auth/AuthProvider';
 import { SpotLimitForm } from './SpotLimitForm';
 import { useFocusEffect } from 'expo-router';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { selectIndependentSpotMarket } from '../api/independentSpot';
@@ -120,7 +120,7 @@ function OrderBook({ market, onHistoryChanged, depth, onDepthChange }: {
 }) {
   const [book, setBook] = useState<Load<IndependentSpotBook>>({ kind: 'loading' });
   const [stream, setStream] = useState<SpotStreamState | null>(null);
-  const [attempt, setAttempt] = useState(0);
+  const retryBook = useRef<(() => void) | null>(null);
 
   useFocusEffect(useCallback(() => {
     let stop: (() => void) | undefined;
@@ -168,13 +168,15 @@ function OrderBook({ market, onHistoryChanged, depth, onDepthChange }: {
         () => { if (!controller.signal.aborted) setBook({ kind: 'error' }); },
       );
     };
+    const pause = () => { stop?.(); stop = undefined; };
     if (AppState.currentState === 'active' || AppState.currentState == null) start();
     const subscription = AppState.addEventListener('change', state => {
       if (state === 'active') start();
-      else { stop?.(); stop = undefined; }
+      else pause();
     });
-    return () => { subscription.remove(); stop?.(); };
-  }, [market.symbol, onHistoryChanged, attempt]));
+    retryBook.current = () => { pause(); start(); };
+    return () => { subscription.remove(); retryBook.current = null; pause(); };
+  }, [market.symbol, onHistoryChanged]));
   const displayed = stream?.status === 'live' ? stream.book
     : (!stream || stream.status === 'connecting') && book.kind === 'ready' ? book.value : null;
   const metrics = displayed ? spotDepthView(displayed, depth) : null;
@@ -189,7 +191,7 @@ function OrderBook({ market, onHistoryChanged, depth, onDepthChange }: {
       {stream?.status === 'reconnecting' ? <Text accessibilityLiveRegion="polite" style={styles.body}>Связь потеряна. Восстанавливаем стакан…</Text> : null}
       {stream?.status === 'unavailable' ? <Text accessibilityLiveRegion="polite" style={styles.body}>Поток VeltriX недоступен.</Text> : null}
       {book.kind === 'error' || stream?.status === 'unavailable' ? (
-        <Button label="Повторить подключение стакана" variant="secondary" onPress={() => setAttempt(n => n + 1)} />
+        <Button label="Повторить подключение стакана" variant="secondary" onPress={() => retryBook.current?.()} />
       ) : null}
       {displayed && metrics ? (
         <View style={styles.card} testID="independent-spot-book">
@@ -302,7 +304,7 @@ function Side({ label, asset, quote, levels, total, available, side }: {
           <View style={styles.row}>
             <Text style={styles.column}>Цена · {quote}</Text>
             <Text style={[styles.column, styles.right]}>Объём · {asset}</Text>
-            <Text style={[styles.column, styles.right]}>Накоплено · {asset}</Text>
+            <Text style={[styles.column, styles.right]}>Накоплено</Text>
           </View>
           {levels.map(level => (
             <View style={[styles.row, styles.depthRow]} key={level.price} accessible

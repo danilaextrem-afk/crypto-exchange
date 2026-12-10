@@ -1,6 +1,6 @@
 import Constants from 'expo-constants';
 import { useFocusEffect } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { describeError } from '../api/client';
@@ -52,10 +52,13 @@ export function ProfileScreen({ nav }: { nav: ProfileNavigation }) {
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const actionPending = useRef(false);
   if (state.status !== 'signedIn') return null;
   const { user } = state;
 
   const run = async (key: string, action: () => Promise<void>) => {
+    if (actionPending.current) return;
+    actionPending.current = true;
     setBusy(key);
     setError(null);
     try {
@@ -63,6 +66,7 @@ export function ProfileScreen({ nav }: { nav: ProfileNavigation }) {
     } catch (e) {
       setError(describeError(e));
     } finally {
+      actionPending.current = false;
       setBusy(null);
     }
   };
@@ -94,27 +98,6 @@ export function ProfileScreen({ nav }: { nav: ProfileNavigation }) {
             <EmailVerificationCard compact />
           </View>
         ) : null}
-        {editing ? (
-          <Card style={styles.gapTop}>
-            <TextField label="Имя" value={name} onChangeText={setName} maxLength={40} autoFocus />
-            <View style={styles.row}>
-              <Button label="Отмена" variant="ghost" compact onPress={() => setEditing(false)} style={styles.flex} />
-              <Button
-                label="Сохранить"
-                compact
-                disabled={name.trim() === ''}
-                loading={busy === 'name'}
-                onPress={() => void run('name', async () => {
-                  await updateProfile(name.trim());
-                  setEditing(false);
-                })}
-                style={styles.flex}
-              />
-            </View>
-          </Card>
-        ) : null}
-        {error !== null ? <View style={styles.gapTop}><Banner tone="error" title={error} /></View> : null}
-
         <SectionLabel>Разделы</SectionLabel>
         <Card style={styles.list}>
           <ListRow icon="notifications-none" title="Уведомления" subtitle={unreadCount > 0 ? `Непрочитанных: ${unreadCount}` : 'Сделки, оповещения, безопасность'} onPress={nav.openNotifications} />
@@ -160,6 +143,7 @@ export function ProfileScreen({ nav }: { nav: ProfileNavigation }) {
 
         <SectionLabel>Аккаунт</SectionLabel>
         <Card style={styles.list}>
+          {error !== null ? <Banner tone="error" title={error} /> : null}
           <ListRow
             icon="edit"
             title="Изменить имя"
@@ -168,6 +152,25 @@ export function ProfileScreen({ nav }: { nav: ProfileNavigation }) {
               setEditing(true);
             }}
           />
+          {editing ? (
+            <View style={styles.inlineForm}>
+              <TextField label="Имя" value={name} onChangeText={setName} maxLength={40} autoFocus />
+              <View style={styles.row}>
+                <Button label="Отмена" variant="ghost" compact disabled={busy !== null} onPress={() => setEditing(false)} style={styles.flex} />
+                <Button
+                  label="Сохранить"
+                  compact
+                  disabled={name.trim() === '' || busy !== null}
+                  loading={busy === 'name'}
+                  onPress={() => void run('name', async () => {
+                    await updateProfile(name.trim());
+                    setEditing(false);
+                  })}
+                  style={styles.flex}
+                />
+              </View>
+            </View>
+          ) : null}
           <Divider />
           <ListRow icon="exit-to-app" title="Выйти" onPress={() => void run('out', signOut)} right={busy === 'out' ? <Text style={styles.muted}>…</Text> : undefined} />
           <Divider />
@@ -340,10 +343,11 @@ const styles = StyleSheet.create({
   text: { color: colors.textPrimary },
   muted: { color: colors.textSecondary },
   faint: { color: colors.textTertiary, marginTop: spacing.lg },
-  identity: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, marginTop: spacing.lg },
+  identity: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, marginTop: spacing.lg, backgroundColor: colors.surfaceSunken },
   avatar: { width: 52, height: 52, borderRadius: radius.pill, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' },
   avatarText: { fontSize: 22, fontWeight: '900', color: colors.textOnAccent },
   list: { paddingVertical: spacing.xs },
+  inlineForm: { gap: spacing.md, paddingHorizontal: spacing.md, paddingBottom: spacing.md },
   row: { flexDirection: 'row', gap: spacing.sm },
   gapTop: { marginTop: spacing.md },
   gapBottom: { marginBottom: spacing.md },

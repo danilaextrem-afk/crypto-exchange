@@ -565,6 +565,22 @@ for (const [label, viewport] of [
       await p.getByText('Обращение передано в поддержку', { exact: true }).waitFor({ timeout: 15_000 });
       await p.screenshot({ path: join(screens, 'VeltriX-Support-Mobile.png') });
       await p.getByRole('button', { name: 'Назад', exact: true }).click();
+      await p.getByRole('tab', { name: 'Активы' }).click();
+      await p.getByRole('heading', { name: 'Активы VeltriX' }).waitFor();
+      await p.screenshot({ path: join(screens, 'VeltriX-Assets-Mobile.png') });
+      await p.getByRole('tab', { name: /^Сервисы/ }).click();
+      await p.getByRole('button', { name: 'Профиль', exact: true }).click();
+      await p.getByRole('heading', { name: 'Профиль', exact: true }).waitFor();
+      await p.screenshot({ path: join(screens, 'VeltriX-Profile-Mobile.png') });
+      await p.getByRole('button', { name: 'Изменить имя', exact: true }).click();
+      const profileName = p.getByLabel('Имя', { exact: true });
+      await profileName.waitFor();
+      if (!(await profileName.evaluate(node => {
+        const bounds = node.getBoundingClientRect();
+        return bounds.top >= 0 && bounds.bottom <= window.innerHeight;
+      }))) throw new Error('Profile editor opened outside the viewport');
+      await p.getByRole('button', { name: 'Отмена', exact: true }).click();
+      await profileName.waitFor({ state: 'hidden' });
     }
     await p.getByRole('tab', { name: 'Торговля' }).click();
     await p.getByRole('heading', { name: 'Спот VeltriX' }).waitFor({ timeout: 15_000 });

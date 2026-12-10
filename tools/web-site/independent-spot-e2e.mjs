@@ -59,6 +59,19 @@ try {
     ? { executablePath: process.env.E2E_BROWSER_PATH, args: ['--no-sandbox'] } : {});
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'ru-RU', deviceScaleFactor: 1, hasTouch: true, isMobile: true });
   const page = await context.newPage();
+  let disconnectBook = false;
+  let closeBook;
+  await page.routeWebSocket('**/ws', (socket) => {
+    const server = socket.connectToServer();
+    socket.onMessage((message) => {
+      const request = typeof message === 'string' ? JSON.parse(message) : null;
+      if (request?.op === 'subscribe' && request.channel === 'spot_market') {
+        closeBook = () => Promise.all([socket.close(), server.close()]);
+        if (disconnectBook) { void closeBook(); return; }
+      }
+      server.send(message);
+    });
+  });
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   // An isolated web account through the app UI, not a localStorage shortcut.
@@ -130,17 +143,14 @@ try {
 
   // Drop the transport itself, then allow real connections again. A new snapshot must
   // recover the book without refreshing the screen or replacing any server responses.
-  let disconnectBook = true;
-  await page.routeWebSocket('**/ws', (socket) => {
-    if (disconnectBook) socket.close();
-    else socket.connectToServer();
-  });
-  await page.getByRole('button', { name: 'Обновить рынок VeltriX' }).click();
+  disconnectBook = true;
+  await closeBook();
   await page.getByText('Связь потеряна. Восстанавливаем стакан…', { exact: true }).waitFor();
   assert.equal(await book.count(), 0, 'Disconnected stream retained a stale book');
   disconnectBook = false;
   await book.getByText('Поток подключён', { exact: true }).waitFor();
   await book.getByText('45000.01', { exact: true }).waitFor();
+  console.log('PASS: reconnect restored the authoritative Spot book without a manual refresh.');
 
   const buyer = await responseJson(await post('/v1/auth/register', {
     email: 'independent-buyer@example.com', password: 'sandbox-test-pass-2026',

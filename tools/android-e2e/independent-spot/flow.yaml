@@ -49,6 +49,19 @@ appId: com.veltrix.app
 - tapOn: "Профиль"
 - takeScreenshot: shell-profile
 - scrollUntilVisible:
+    element: "Изменить имя"
+    centerElement: true
+    timeout: 60000
+- tapOn: "Изменить имя"
+- hideKeyboard
+- scrollUntilVisible:
+    element: "Сохранить"
+    centerElement: true
+    timeout: 30000
+- assertVisible: "Имя"
+- tapOn: "Отмена"
+- assertNotVisible: "Сохранить"
+- scrollUntilVisible:
     element: "Выйти.*"
     centerElement: true
     timeout: 60000
