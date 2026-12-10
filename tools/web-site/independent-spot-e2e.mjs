@@ -124,7 +124,22 @@ try {
   await page.getByText('Не удалось получить стакан VeltriX.', { exact: true }).waitFor();
   assert.equal(await book.count(), 0, 'Unavailable transport retained stale or fake book');
   await page.unroute(base + bookPath);
+  await page.getByRole('button', { name: 'Повторить подключение стакана' }).click();
+  await book.getByText('45000.01', { exact: true }).waitFor();
+  await book.getByText('Поток подключён', { exact: true }).waitFor();
+
+  // Drop the transport itself, then allow real connections again. A new snapshot must
+  // recover the book without refreshing the screen or replacing any server responses.
+  let disconnectBook = true;
+  await page.routeWebSocket('**/ws', (socket) => {
+    if (disconnectBook) socket.close();
+    else socket.connectToServer();
+  });
   await page.getByRole('button', { name: 'Обновить рынок VeltriX' }).click();
+  await page.getByText('Связь потеряна. Восстанавливаем стакан…', { exact: true }).waitFor();
+  assert.equal(await book.count(), 0, 'Disconnected stream retained a stale book');
+  disconnectBook = false;
+  await book.getByText('Поток подключён', { exact: true }).waitFor();
   await book.getByText('45000.01', { exact: true }).waitFor();
 
   const buyer = await responseJson(await post('/v1/auth/register', {

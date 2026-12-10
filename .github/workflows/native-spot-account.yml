@@ -14,6 +14,7 @@ on:
       - 'tools/android-e2e/independent-spot/**'
       - 'tools/web-site/converter-amount-e2e.mjs'
       - 'tools/web-site/staff-mfa-e2e.mjs'
+      - 'tools/web-site/passkeys-e2e.mjs'
       - 'tools/web-site/independent-spot-account-e2e.mjs'
       - '.github/workflows/native-spot-account.yml'
 permissions:
@@ -50,6 +51,7 @@ jobs:
       - name: Install
         run: |
           npm ci --prefix mobile
+          npm audit --prefix mobile --omit=dev --audit-level=high
       - name: Check integrated Expo types and account regressions
         if: matrix.abi == 'x86_64'
         working-directory: mobile
@@ -116,12 +118,28 @@ jobs:
           printf 'commit=%s\nabi=%s\n' "$(git rev-parse HEAD)" "$abis" > ../../build-info.txt
           cd ../..
           sha256sum VeltriX-e2e.apk >> build-info.txt
+      - name: Verify unsigned APK and AAB with the same ARM64 toolchain
+        if: matrix.abi == 'arm64-v8a'
+        working-directory: mobile/android
+        env:
+          EXPO_PUBLIC_VELTRIX_API_URL: http://127.0.0.1:8080
+        run: |
+          # Keep the downloadable QA APK test-signed. Check unsigned packaging separately.
+          sed -i '/^        release {/,/^        }/s/signingConfig signingConfigs.debug/signingConfig null/' app/build.gradle
+          grep -F 'signingConfig null' app/build.gradle
+          ./gradlew --no-daemon -PreactNativeArchitectures=arm64-v8a assembleRelease bundleRelease
+          apk=app/build/outputs/apk/release/app-release-unsigned.apk
+          aab=app/build/outputs/bundle/release/app-release.aab
+          unzip -tq "$apk"
+          unzip -tq "$aab"
+          sha256sum "$apk" "$aab" | tee ../../unsigned-build-info.txt
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
           path: |
             VeltriX-e2e.apk
             build-info.txt
+            unsigned-build-info.txt
           if-no-files-found: error
           retention-days: 7
   web:
@@ -171,6 +189,7 @@ jobs:
           export VELTRIX_SPOT_SCREENSHOT="$GITHUB_WORKSPACE/evidence/web-spot-account.png"
           node tools/web-site/independent-spot-account-e2e.mjs
           node tools/web-site/staff-mfa-e2e.mjs
+          node tools/web-site/passkeys-e2e.mjs
       - name: Check the full website and the browser preview
         env:
           SKIP_BUILD: '1'
@@ -269,10 +288,14 @@ jobs:
             adb install VeltriX-e2e.apk
             adb reverse tcp:8080 tcp:8080
             mkdir -p evidence
+            adb shell am start -W -S -n com.veltrix.app/.MainActivity | tee evidence/cold-launch.txt
+            grep -q '^Status: ok' evidence/cold-launch.txt
             maestro test tools/android-e2e/independent-spot/assets-entry.yaml --format junit --output evidence/assets.xml --test-output-dir "$GITHUB_WORKSPACE/evidence" --debug-output "$GITHUB_WORKSPACE/evidence"
             maestro test tools/android-e2e/tab-keyboard/flow.yaml --format junit --output evidence/tabs.xml --test-output-dir "$GITHUB_WORKSPACE/evidence" --debug-output "$GITHUB_WORKSPACE/evidence"
             maestro test tools/android-e2e/independent-spot/flow.yaml --format junit --output evidence/report.xml --test-output-dir "$GITHUB_WORKSPACE/evidence" --debug-output "$GITHUB_WORKSPACE/evidence"
             if [ "$VERIFY_CANDIDATE" = true ]; then bash tools/android-e2e/converter/run.sh; fi
+            adb logcat -b crash -d > evidence/android-crash.txt
+            if grep -F 'Process: com.veltrix.app,' evidence/android-crash.txt; then exit 1; fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:

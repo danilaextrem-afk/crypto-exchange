@@ -1,8 +1,9 @@
 import { SpotCandleChart } from './SpotCandleChart';
 import { useAuth } from '../auth/AuthProvider';
 import { SpotLimitForm } from './SpotLimitForm';
+import { useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { selectIndependentSpotMarket } from '../api/independentSpot';
 import type { SpotTradePage, IndependentSpotBook, IndependentSpotMarket as Market } from '../api/independentSpot';
@@ -119,35 +120,61 @@ function OrderBook({ market, onHistoryChanged, depth, onDepthChange }: {
 }) {
   const [book, setBook] = useState<Load<IndependentSpotBook>>({ kind: 'loading' });
   const [stream, setStream] = useState<SpotStreamState | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    let stopStream: (() => void) | undefined;
-    let historyTimer: ReturnType<typeof setTimeout> | undefined;
-    void api.independentSpotBook(market.symbol, controller.signal).then(
-      (value) => {
-        if (controller.signal.aborted) return;
-        setBook({ kind: 'ready', value });
-        if (backend) stopStream = subscribeSpotMarket({
-          url: backend.wsUrl, symbol: market.symbol,
-          onState: (value) => { if (!controller.signal.aborted) setStream(value); },
-          onHistoryChanged: () => {
-            if (historyTimer !== undefined) return;
-            historyTimer = setTimeout(() => {
-              historyTimer = undefined;
-              if (!controller.signal.aborted) onHistoryChanged();
-            }, 750);
-          },
-        });
-      },
-      () => { if (!controller.signal.aborted) setBook({ kind: 'error' }); },
-    );
-    return () => {
-      controller.abort();
-      stopStream?.();
-      if (historyTimer !== undefined) clearTimeout(historyTimer);
+  useFocusEffect(useCallback(() => {
+    let stop: (() => void) | undefined;
+    const start = () => {
+      if (stop) return;
+      setBook({ kind: 'loading' });
+      setStream(null);
+      const controller = new AbortController();
+      let stopStream: (() => void) | undefined;
+      let historyTimer: ReturnType<typeof setTimeout> | undefined;
+      let frame: number | undefined;
+      let latest: SpotStreamState;
+      stop = () => {
+        controller.abort();
+        stopStream?.();
+        if (historyTimer !== undefined) clearTimeout(historyTimer);
+        if (frame !== undefined) cancelAnimationFrame(frame);
+      };
+      void api.independentSpotBook(market.symbol, controller.signal).then(
+        (value) => {
+          if (controller.signal.aborted) return;
+          setBook({ kind: 'ready', value });
+          if (backend) stopStream = subscribeSpotMarket({
+            url: backend.wsUrl, symbol: market.symbol,
+            onState: (next) => {
+              if (controller.signal.aborted) return;
+              if (next.status !== 'live') {
+                if (frame !== undefined) cancelAnimationFrame(frame);
+                frame = undefined;
+                setStream(next);
+                return;
+              }
+              latest = next;
+              frame ??= requestAnimationFrame(() => { frame = undefined; setStream(latest); });
+            },
+            onHistoryChanged: () => {
+              if (historyTimer !== undefined) return;
+              historyTimer = setTimeout(() => {
+                historyTimer = undefined;
+                if (!controller.signal.aborted) onHistoryChanged();
+              }, 750);
+            },
+          });
+        },
+        () => { if (!controller.signal.aborted) setBook({ kind: 'error' }); },
+      );
     };
-  }, [market.symbol, onHistoryChanged]);
+    if (AppState.currentState === 'active' || AppState.currentState == null) start();
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === 'active') start();
+      else { stop?.(); stop = undefined; }
+    });
+    return () => { subscription.remove(); stop?.(); };
+  }, [market.symbol, onHistoryChanged, attempt]));
   const displayed = stream?.status === 'live' ? stream.book
     : (!stream || stream.status === 'connecting') && book.kind === 'ready' ? book.value : null;
   const metrics = displayed ? spotDepthView(displayed, depth) : null;
@@ -160,15 +187,21 @@ function OrderBook({ market, onHistoryChanged, depth, onDepthChange }: {
         <Text accessibilityLiveRegion="polite" style={styles.body}>Не удалось получить стакан VeltriX.</Text>
       ) : null}
       {stream?.status === 'reconnecting' ? <Text accessibilityLiveRegion="polite" style={styles.body}>Связь потеряна. Восстанавливаем стакан…</Text> : null}
-      {stream?.status === 'unavailable' ? <Text accessibilityLiveRegion="polite" style={styles.body}>Поток VeltriX недоступен. Обновите рынок.</Text> : null}
+      {stream?.status === 'unavailable' ? <Text accessibilityLiveRegion="polite" style={styles.body}>Поток VeltriX недоступен.</Text> : null}
+      {book.kind === 'error' || stream?.status === 'unavailable' ? (
+        <Button label="Повторить подключение стакана" variant="secondary" onPress={() => setAttempt(n => n + 1)} />
+      ) : null}
       {displayed && metrics ? (
-        <View style={styles.card} testID="independent-spot-book" accessibilityLiveRegion="polite">
-          <Pill label={stream?.status === 'live' ? 'Поток подключён' : 'Снимок · подключение'} tone={stream?.status === 'live' ? 'accent' : 'neutral'} />
-          <Text style={styles.body}>Снимок на {formatTime(new Date(displayed.serverTime))}</Text>
+        <View style={styles.card} testID="independent-spot-book">
+          <View style={styles.head}>
+            <Pill label={stream?.status === 'live' ? 'Поток подключён' : 'Снимок · подключение'} tone={stream?.status === 'live' ? 'accent' : 'neutral'} />
+            <Text style={styles.body}>Снимок на {formatTime(new Date(displayed.serverTime))}</Text>
+          </View>
           <View style={styles.picker} accessibilityRole="tablist" accessibilityLabel="Глубина стакана">
             {SPOT_DEPTH_OPTIONS.map(value => <Pressable key={value} testID={'spot-depth-' + value}
               accessibilityRole="tab" aria-selected={value === depth} accessibilityState={{ selected: value === depth }} accessibilityLabel={value + ' уровней'}
-              onPress={() => onDepthChange(value)} style={[styles.pair, value === depth && styles.pairActive]}>
+              onPress={() => { if (value !== depth) { tapHaptic(); onDepthChange(value); } }}
+              style={({ pressed }) => [styles.pair, value === depth && styles.pairActive, pressed && styles.pairPressed]}>
               <Text style={[styles.pairText, value === depth && styles.pairTextActive]}>{value}</Text>
             </Pressable>)}
           </View>

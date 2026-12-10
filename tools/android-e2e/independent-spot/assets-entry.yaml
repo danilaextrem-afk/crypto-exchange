@@ -17,12 +17,26 @@ appId: com.veltrix.app
 - extendedWaitUntil:
     visible: "Торговля"
     timeout: 60000
+- takeScreenshot: shell-home
+- pressKey: Home
+- launchApp:
+    stopApp: false
+- extendedWaitUntil:
+    visible: "Торговля"
+    timeout: 30000
+- stopApp
+- launchApp
+- extendedWaitUntil:
+    visible: "Торговля"
+    timeout: 60000
+- assertNotVisible: "У меня есть аккаунт"
 - tapOn:
     text: "Активы"
     index: 0
 - extendedWaitUntil:
     visible: "Активы VeltriX"
     timeout: 30000
+- takeScreenshot: shell-assets
 - scrollUntilVisible:
     element: "Открыть тестовый спотовый счёт"
     direction: DOWN

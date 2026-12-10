@@ -8,6 +8,7 @@ import { useNotificationsBadge } from '../../src/notifications/NotificationsProv
 
 import { colors, radius } from '../../src/theme';
 import { useLayout } from '../../src/ui/layout';
+import { tapHaptic } from '../../src/ui/motion';
 
 type IconName = keyof typeof MaterialIcons.glyphMap;
 
@@ -23,8 +24,8 @@ const icon = (name: IconName) =>
 
 const tabStyles = StyleSheet.create({
   pill: { width: 52, height: 30, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center' },
-  pillActive: { backgroundColor: colors.surfaceHigh },
-  chrome: { ...StyleSheet.absoluteFillObject, backgroundColor: Platform.OS === 'web' ? colors.surfaceGlass : colors.surface, ...Platform.select({ web: { backdropFilter: 'blur(14px)' } }) },
+  pillActive: { backgroundColor: Platform.OS === 'android' ? colors.accentMuted : colors.surfaceHigh },
+  chrome: { ...StyleSheet.absoluteFillObject, backgroundColor: Platform.OS === 'web' ? colors.surfaceGlass : colors.surfaceSunken, ...Platform.select({ web: { backdropFilter: 'blur(14px)' } }) },
 });
 
 /** Bottom navigation: lime marks the active tab (accent = action/state, never P&L). */
@@ -43,6 +44,10 @@ export default function TabsLayout() {
     <Tabs
       // Wide screens (the website on a computer): the sidebar of DesktopShell replaces the bottom tabs.
       tabBar={desktop ? () => null : undefined}
+      backBehavior={Platform.OS === 'android' ? 'history' : undefined}
+      screenListeners={({ navigation }) => ({
+        tabPress: () => { if (Platform.OS === 'android' && !navigation.isFocused()) tapHaptic(); },
+      })}
       screenOptions={{
         headerShown: false,
         // Android uses a resized viewport for text input; return this space to the form.
