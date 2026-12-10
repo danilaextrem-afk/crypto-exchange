@@ -1455,4 +1455,29 @@ CREATE INDEX exchange_futures_buyer_fills ON exchange_futures_fills(buyer, id);
 CREATE INDEX exchange_futures_seller_fills ON exchange_futures_fills(seller, id);
 `,
   },
+  {
+    version: 53,
+    name: 'offline synthetic futures protection and risk exit evidence',
+    sql: `
+CREATE TABLE exchange_futures_protection (
+  id TEXT PRIMARY KEY NOT NULL,
+  fill_id INTEGER NOT NULL REFERENCES exchange_futures_fills(id),
+  offered_by TEXT NOT NULL,
+  stop_loss TEXT,
+  take_profit TEXT,
+  accepted_by TEXT,
+  cancelled INTEGER NOT NULL DEFAULT 0 CHECK(cancelled IN (0, 1)),
+  CHECK(stop_loss IS NOT NULL OR take_profit IS NOT NULL),
+  CHECK(accepted_by IS NULL OR accepted_by <> offered_by)
+) STRICT;
+CREATE TABLE exchange_futures_risk_exits (
+  operation_id TEXT PRIMARY KEY NOT NULL REFERENCES exchange_futures_reductions(operation_id),
+  protection_id TEXT REFERENCES exchange_futures_protection(id),
+  trigger TEXT NOT NULL CHECK(trigger IN ('LIQUIDATION', 'STOP_LOSS', 'TAKE_PROFIT')),
+  observed_at INTEGER NOT NULL CHECK(observed_at >= 0),
+  trade_sequences TEXT NOT NULL CHECK(json_valid(trade_sequences) AND json_type(trade_sequences) = 'array'),
+  CHECK((trigger = 'LIQUIDATION') = (protection_id IS NULL))
+) STRICT;
+`,
+  },
 ];

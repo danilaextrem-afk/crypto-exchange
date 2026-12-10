@@ -1,8 +1,11 @@
 import { Decimal } from '../common/decimal.ts';
 import type { Database } from '../db/database.ts';
-import { marginShare } from '../futures/futures-math.ts';
+import { isStopLossHit, isTakeProfitHit, marginShare } from '../futures/futures-math.ts';
+import { sandboxScopeOpen, type SandboxHaltSource } from '../safety/sandbox-halt.ts';
 import { FuturesCollateral, isFuturesWallet } from './futures-collateral.ts';
 import type { FuturesPosting } from './futures-collateral.ts';
+import { assessOfflineFuturesLot } from './futures-liquidation-review.ts';
+import { readOfflineFuturesReferenceMark, type OfflineFuturesReferenceMark } from './futures-reference-mark.ts';
 import { isSpotSequence } from './spot-command-queue.ts';
 
 type ReductionTerms = { fillId: string; quantity: string; closePrice: string };
@@ -15,8 +18,16 @@ type Receipt = {
   remainingQuantity: string;
   remainingMarginPerSide: string;
 };
+type ProtectionTerms = { fillId: string; stopLoss: string | null; takeProfit: string | null };
+type Protection = ProtectionTerms & { offeredBy: string; acceptedBy: string | null; cancelled: number };
+type Trigger = 'LIQUIDATION' | 'STOP_LOSS' | 'TAKE_PROFIT';
+type Mark = Extract<OfflineFuturesReferenceMark, { state: 'AVAILABLE' }>;
+type RiskResult =
+  | Extract<OfflineFuturesReferenceMark, { state: 'UNAVAILABLE' }>
+  | { state: 'DEFERRED'; reason: 'LOT_CLOSED' | 'NO_TRIGGER' | 'NOT_AUTHORIZED' | 'DEFICIT' | 'OFF_TICK' | 'HALTED' }
+  | { state: 'SETTLED'; trigger: Trigger; closePrice: string; receipt: Receipt; replayed: boolean };
 
-/** Voluntary reduction of both legs of one offline lot using separately supplied wallet consent. */
+/** Reduces the two legs of a synthetic isolated lot together. */
 export class SandboxFuturesReductions {
   private readonly db: Database;
   private readonly collateral: FuturesCollateral;
@@ -25,12 +36,14 @@ export class SandboxFuturesReductions {
   private readonly lotSize: Decimal;
   private readonly min: Decimal;
   private readonly max: Decimal;
+  private readonly haltSource: SandboxHaltSource | undefined;
 
-  constructor(db: Database) {
+  constructor(db: Database, haltSource?: SandboxHaltSource) {
     const stored = db.get<{ rules: string }>('SELECT rules FROM exchange_futures_rules WHERE id = 1');
     if (stored === undefined) throw new Error('Offline futures contract is not configured');
     const rules = JSON.parse(stored.rules) as Rules;
     this.db = db;
+    this.haltSource = haltSource;
     this.quoteScale = rules.quoteScale;
     this.tick = Decimal.parse(rules.tickSize);
     this.lotSize = Decimal.parse(rules.lotSize);
@@ -82,48 +95,220 @@ export class SandboxFuturesReductions {
       const lot = this.ownedLot(accountId, offer.fillId);
       const prior = this.receipt(operationId);
       if (prior !== undefined) return prior;
-
-      const remaining = Decimal.parse(lot.remainingQuantity);
-      const remainingMargin = Decimal.parse(lot.remainingMargin);
-      const size = Decimal.parse(offer.quantity);
-      if (size.gt(remaining)) throw new Error('Futures reduction exceeds remaining quantity');
-      const released = marginShare(remainingMargin, size, remaining, this.quoteScale);
-      const rawPnl = Decimal.parse(offer.closePrice).sub(Decimal.parse(lot.entryPrice)).mul(size);
-      if (rawPnl.abs().gt(released)) throw new Error('Futures reduction loss exceeds released isolated margin');
-      for (const owner of [lot.buyer, lot.seller]) {
-        if (this.collateral.balance(owner, 'POSITION_LOCK').lt(remainingMargin)) {
-          throw new Error('Missing isolated futures collateral');
-        }
-      }
-
-      // Exactly one transfer pays PnL. Rounding toward zero keeps both legs symmetric.
-      const transfer = rawPnl.abs().roundToScale(this.quoteScale, 'floor');
-      const [winner, loser] = rawPnl.isNegative() ? [lot.seller, lot.buyer] : [lot.buyer, lot.seller];
-      const postings: FuturesPosting[] = [];
-      const pay = (from: string, to: string, amount: Decimal) => {
-        if (amount.isPositive()) postings.push({
-          from: { accountId: from, bucket: 'POSITION_LOCK' }, to: { accountId: to, bucket: 'AVAILABLE' }, amount,
-        });
-      };
-      pay(loser, winner, transfer);
-      pay(winner, winner, released);
-      pay(loser, loser, released.sub(transfer));
-      this.collateral.reduce(operationId, postings);
-
-      const receipt: Receipt = {
-        releasedMarginPerSide: released.toString(),
-        longPnl: (rawPnl.isNegative() ? transfer.neg() : transfer).toString(),
-        remainingQuantity: remaining.sub(size).toString(),
-        remainingMarginPerSide: remainingMargin.sub(released).toString(),
-      };
-      this.db.run(
-        `INSERT INTO exchange_futures_reductions(operation_id, fill_id, after_fill_id, released_margin, long_pnl, remaining_quantity, remaining_margin)
-         VALUES (?, ?, (SELECT MAX(id) FROM exchange_futures_fills), ?, ?, ?, ?)`,
-        operationId, offer.fillId, receipt.releasedMarginPerSide, receipt.longPnl,
-        receipt.remainingQuantity, receipt.remainingMarginPerSide,
-      );
-      return receipt;
+      if (!sandboxScopeOpen(this.haltSource, 'TRADING')) throw new Error('Sandbox trading is halted');
+      return this.settle(operationId, canonical, lot);
     });
+  }
+
+  proposeProtection(accountId: string, operationId: string, terms: ProtectionTerms, now: number): void {
+    this.validateIdentity(accountId, operationId);
+    const canonical = this.canonicalProtection(terms);
+    this.db.transaction(() => {
+      const prior = this.protection(operationId);
+      if (prior !== undefined) {
+        this.assertProtection(prior, canonical);
+        if (prior.offeredBy !== accountId) throw new Error('Futures protection is owned by a different wallet');
+        return;
+      }
+      const lot = this.ownedLot(accountId, canonical.fillId);
+      this.assertInactiveProtection(lot, accountId, canonical, now);
+      this.db.run(
+        'INSERT INTO exchange_futures_protection(id, fill_id, offered_by, stop_loss, take_profit) VALUES (?, ?, ?, ?, ?)',
+        operationId, canonical.fillId, accountId, canonical.stopLoss, canonical.takeProfit,
+      );
+    });
+  }
+
+  acceptProtection(accountId: string, operationId: string, terms: ProtectionTerms, now: number): void {
+    this.validateIdentity(accountId, operationId);
+    const canonical = this.canonicalProtection(terms);
+    this.db.transaction(() => {
+      const protection = this.protection(operationId);
+      if (protection === undefined || protection.cancelled) throw new Error('No active futures protection proposal');
+      this.assertProtection(protection, canonical);
+      if (protection.offeredBy === accountId) throw new Error('Futures protection requires the opposing wallet');
+      const lot = this.ownedLot(accountId, protection.fillId);
+      if (protection.acceptedBy === accountId) return;
+      this.assertInactiveProtection(lot, protection.offeredBy, canonical, now);
+      this.db.run('UPDATE exchange_futures_protection SET accepted_by = ? WHERE id = ?', accountId, operationId);
+    });
+  }
+
+  cancelProtection(accountId: string, operationId: string): void {
+    this.validateIdentity(accountId, operationId);
+    this.db.transaction(() => {
+      const protection = this.protection(operationId);
+      if (protection === undefined) throw new Error('No futures protection proposal');
+      this.ownedLot(accountId, protection.fillId);
+      this.db.run('UPDATE exchange_futures_protection SET cancelled = 1 WHERE id = ?', operationId);
+    });
+  }
+
+  /** Explicit offline evaluation. Maintenance takes precedence over either protection trigger. */
+  executeProtection(operationId: string, now: number): RiskResult {
+    if (!isFuturesWallet(operationId)) throw new RangeError('Invalid futures protection identity');
+    return this.db.transaction(() => {
+      const protection = this.protection(operationId);
+      if (protection === undefined) return { state: 'DEFERRED', reason: 'NOT_AUTHORIZED' };
+      const lot = this.ownedLot(protection.offeredBy, protection.fillId);
+      const counterparty = lot.buyer === protection.offeredBy ? lot.seller : lot.buyer;
+      const key = '@risk:protection:' + operationId;
+      const prior = this.riskReceipt(key);
+      if (prior !== undefined) return prior;
+      if (protection.cancelled || protection.acceptedBy !== counterparty) return { state: 'DEFERRED', reason: 'NOT_AUTHORIZED' };
+      return this.riskReceipt('@risk:liquidation:' + protection.fillId) ??
+        this.evaluateRiskExit(lot, protection.fillId, operationId, protection, now);
+    });
+  }
+
+  liquidate(accountId: string, fillId: string, now: number): RiskResult {
+    if (!isFuturesWallet(accountId) || !isSpotSequence(fillId)) throw new RangeError('Invalid futures liquidation identity');
+    return this.db.transaction(() => {
+      const lot = this.ownedLot(accountId, fillId);
+      return this.riskReceipt('@risk:liquidation:' + fillId) ?? this.evaluateRiskExit(lot, fillId, null, null, now);
+    });
+  }
+
+  private evaluateRiskExit(lot: Lot, fillId: string, protectionId: string | null, protection: Protection | null, now: number): RiskResult {
+    if (!sandboxScopeOpen(this.haltSource, 'TRADING')) return { state: 'DEFERRED', reason: 'HALTED' };
+    const quantity = Decimal.parse(lot.remainingQuantity);
+    if (quantity.isZero()) return { state: 'DEFERRED', reason: 'LOT_CLOSED' };
+    const mark = readOfflineFuturesReferenceMark(this.db, now);
+    if (mark.state === 'UNAVAILABLE') return mark;
+    const price = Decimal.parse(mark.price);
+    const entry = Decimal.parse(lot.entryPrice);
+    const margin = Decimal.parse(lot.remainingMargin);
+    const long = assessOfflineFuturesLot('LONG', entry, price, quantity, margin, this.quoteScale);
+    const short = assessOfflineFuturesLot('SHORT', entry, price, quantity, margin, this.quoteScale);
+    let trigger: Trigger;
+    if (long.belowMaintenance || short.belowMaintenance) {
+      trigger = 'LIQUIDATION';
+      protectionId = null;
+    } else {
+      if (protection === null) return { state: 'DEFERRED', reason: 'NO_TRIGGER' };
+      const side = protection.offeredBy === lot.buyer ? 'LONG' : 'SHORT';
+      if (protection.stopLoss !== null && isStopLossHit(side, price, Decimal.parse(protection.stopLoss))) trigger = 'STOP_LOSS';
+      else if (protection.takeProfit !== null && isTakeProfitHit(side, price, Decimal.parse(protection.takeProfit))) trigger = 'TAKE_PROFIT';
+      else return { state: 'DEFERRED', reason: 'NO_TRIGGER' };
+    }
+    if (long.equity.isNegative() || short.equity.isNegative()) return { state: 'DEFERRED', reason: 'DEFICIT' };
+    if (!price.isMultipleOf(this.tick)) return { state: 'DEFERRED', reason: 'OFF_TICK' };
+    const key = protectionId === null ? '@risk:liquidation:' + fillId : '@risk:protection:' + protectionId;
+    return this.recordRiskExit(key, { fillId, quantity: quantity.toString(), closePrice: mark.price }, lot, mark, trigger, protectionId);
+  }
+
+  private recordRiskExit(key: string, terms: ReductionTerms, lot: Lot, mark: Mark, trigger: Trigger, protectionId: string | null): RiskResult {
+    this.db.run(
+      'INSERT INTO exchange_futures_reduction_offers(operation_id, fill_id, offered_by, quantity, close_price) VALUES (?, ?, ?, ?, ?)',
+      key, terms.fillId, '@risk', terms.quantity, terms.closePrice,
+    );
+    const receipt = this.settle(key, terms, lot);
+    this.db.run('INSERT INTO exchange_futures_risk_exits VALUES (?, ?, ?, ?, ?)',
+      key, protectionId, trigger, mark.asOf, JSON.stringify(mark.tradeSequences));
+    return { state: 'SETTLED', trigger, closePrice: mark.price, receipt, replayed: false };
+  }
+
+  private riskReceipt(key: string): RiskResult | undefined {
+    const exit = this.db.get<{ trigger: Trigger; closePrice: string }>(
+      `SELECT e.trigger, o.close_price AS closePrice FROM exchange_futures_risk_exits e
+       JOIN exchange_futures_reduction_offers o USING (operation_id) WHERE e.operation_id = ?`, key,
+    );
+    if (exit === undefined) return undefined;
+    const receipt = this.receipt(key);
+    if (receipt === undefined) throw new Error('Missing futures risk exit receipt');
+    return { state: 'SETTLED', ...exit, receipt, replayed: true };
+  }
+
+  private settle(operationId: string, terms: ReductionTerms, lot: Lot): Receipt {
+    const remaining = Decimal.parse(lot.remainingQuantity);
+    const remainingMargin = Decimal.parse(lot.remainingMargin);
+    const size = Decimal.parse(terms.quantity);
+    if (size.gt(remaining)) throw new Error('Futures reduction exceeds remaining quantity');
+    const released = marginShare(remainingMargin, size, remaining, this.quoteScale);
+    const rawPnl = Decimal.parse(terms.closePrice).sub(Decimal.parse(lot.entryPrice)).mul(size);
+    if (rawPnl.abs().gt(released)) throw new Error('Futures reduction loss exceeds released isolated margin');
+    for (const owner of [lot.buyer, lot.seller]) {
+      if (this.collateral.balance(owner, 'POSITION_LOCK').lt(remainingMargin)) {
+        throw new Error('Missing isolated futures collateral');
+      }
+    }
+    // Exactly one transfer pays PnL. Rounding toward zero keeps both legs symmetric.
+    const transfer = rawPnl.abs().roundToScale(this.quoteScale, 'floor');
+    const [winner, loser] = rawPnl.isNegative() ? [lot.seller, lot.buyer] : [lot.buyer, lot.seller];
+    const postings: FuturesPosting[] = [];
+    const pay = (from: string, to: string, amount: Decimal) => {
+      if (amount.isPositive()) postings.push({
+        from: { accountId: from, bucket: 'POSITION_LOCK' }, to: { accountId: to, bucket: 'AVAILABLE' }, amount,
+      });
+    };
+    pay(loser, winner, transfer);
+    pay(winner, winner, released);
+    pay(loser, loser, released.sub(transfer));
+    this.collateral.reduce(operationId, postings);
+
+    const receipt: Receipt = {
+      releasedMarginPerSide: released.toString(),
+      longPnl: (rawPnl.isNegative() ? transfer.neg() : transfer).toString(),
+      remainingQuantity: remaining.sub(size).toString(),
+      remainingMarginPerSide: remainingMargin.sub(released).toString(),
+    };
+    this.db.run(
+      `INSERT INTO exchange_futures_reductions(operation_id, fill_id, after_fill_id, released_margin, long_pnl, remaining_quantity, remaining_margin)
+       VALUES (?, ?, (SELECT MAX(id) FROM exchange_futures_fills), ?, ?, ?, ?)`,
+      operationId, terms.fillId, receipt.releasedMarginPerSide, receipt.longPnl,
+      receipt.remainingQuantity, receipt.remainingMarginPerSide,
+    );
+    return receipt;
+  }
+
+  private protection(operationId: string): Protection | undefined {
+    return this.db.get<Protection>(
+      `SELECT CAST(fill_id AS TEXT) AS fillId, offered_by AS offeredBy, accepted_by AS acceptedBy,
+       stop_loss AS stopLoss, take_profit AS takeProfit, cancelled
+       FROM exchange_futures_protection WHERE id = ?`, operationId,
+    );
+  }
+
+  private canonicalProtection(terms: ProtectionTerms): ProtectionTerms {
+    const price = (value: string | null) => value === null ? null : this.canonicalTerms({
+      fillId: terms.fillId, closePrice: value, quantity: this.lotSize.toString(),
+    }).closePrice;
+    if (terms.stopLoss === null && terms.takeProfit === null) throw new RangeError('Futures protection needs a trigger');
+    return { fillId: terms.fillId, stopLoss: price(terms.stopLoss), takeProfit: price(terms.takeProfit) };
+  }
+
+  private assertProtection(prior: Protection, terms: ProtectionTerms): void {
+    if (prior.fillId !== terms.fillId || prior.stopLoss !== terms.stopLoss || prior.takeProfit !== terms.takeProfit) {
+      throw new Error('Futures protection terms conflict');
+    }
+  }
+
+  private assertInactiveProtection(lot: Lot, proposer: string, terms: ProtectionTerms, now: number): void {
+    const mark = readOfflineFuturesReferenceMark(this.db, now);
+    if (mark.state !== 'AVAILABLE') throw new Error('Fresh futures reference required to consent to protection');
+    const side = lot.buyer === proposer ? 'LONG' : 'SHORT';
+    const price = Decimal.parse(mark.price);
+    const quantity = Decimal.parse(lot.remainingQuantity);
+    const entry = Decimal.parse(lot.entryPrice);
+    const margin = Decimal.parse(lot.remainingMargin);
+    const aboveMaintenance = (at: Decimal) =>
+      !assessOfflineFuturesLot('LONG', entry, at, quantity, margin, this.quoteScale).belowMaintenance &&
+      !assessOfflineFuturesLot('SHORT', entry, at, quantity, margin, this.quoteScale).belowMaintenance;
+    if (!aboveMaintenance(price)) {
+      throw new RangeError('Futures protection requires a position above maintenance');
+    }
+    if (terms.stopLoss !== null) {
+      const stopLoss = Decimal.parse(terms.stopLoss);
+      if (isStopLossHit(side, price, stopLoss) || !aboveMaintenance(stopLoss)) {
+        throw new RangeError('Futures stop loss is outside the safe side of the current mark and maintenance threshold');
+      }
+    }
+    if (terms.takeProfit !== null) {
+      const takeProfit = Decimal.parse(terms.takeProfit);
+      if (isTakeProfitHit(side, price, takeProfit) || !aboveMaintenance(takeProfit)) {
+        throw new RangeError('Futures take profit is outside the safe side of the current mark and maintenance threshold');
+      }
+    }
   }
 
   private validateIdentity(accountId: string, operationId: string): void {

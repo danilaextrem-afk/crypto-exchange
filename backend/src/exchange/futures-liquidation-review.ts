@@ -23,21 +23,26 @@ export function reviewOfflineFuturesLiquidation(db: Database, wallet: string, no
       const quantity = Decimal.parse(lot.quantity);
       const entry = Decimal.parse(lot.entryPrice);
       const margin = Decimal.parse(lot.lockedMargin);
-      if (!entry.isPositive() || !quantity.isPositive() || !margin.isPositive()) {
-        throw new Error('Invalid isolated futures lot');
-      }
       const side = lot.buyer === wallet ? 'LONG' : 'SHORT';
-      const exactScale = Math.max(price.scale, entry.scale) + quantity.scale;
-      const equity = margin.add(pnlOf(side, entry, price, quantity, exactScale));
-      const maintenance = maintenanceMargin(entry.mul(quantity), scale);
+      const { equity, maintenance, belowMaintenance } =
+        assessOfflineFuturesLot(side, entry, price, quantity, margin, scale);
       positions.push({
         fillId: lot.fillId, side, quantity: quantity.toString(),
         equity: equity.toString(), maintenanceMargin: maintenance.toString(),
-        belowMaintenance: equity.cmp(maintenance) <= 0,
+        belowMaintenance,
         shortfall: equity.isNegative() ? equity.neg().toString() : '0',
       });
     }
 
     return { state: 'AVAILABLE' as const, mark, positions };
   }, 'deferred');
+}
+
+export function assessOfflineFuturesLot(side: 'LONG' | 'SHORT', entry: Decimal, mark: Decimal, quantity: Decimal,
+  margin: Decimal, scale: number) {
+  if (!entry.isPositive() || !quantity.isPositive() || !margin.isPositive()) throw new Error('Invalid isolated futures lot');
+  const exactScale = Math.max(mark.scale, entry.scale) + quantity.scale;
+  const equity = margin.add(pnlOf(side, entry, mark, quantity, exactScale));
+  const maintenance = maintenanceMargin(entry.mul(quantity), scale);
+  return { equity, maintenance, belowMaintenance: equity.lte(maintenance) };
 }

@@ -1,5 +1,6 @@
 import { Decimal, minDecimal } from '../common/decimal.ts';
 import type { Database } from '../db/database.ts';
+import { sandboxScopeOpen, type SandboxHaltSource } from '../safety/sandbox-halt.ts';
 import { FuturesCollateral, isFuturesWallet } from './futures-collateral.ts';
 import type { FuturesPosting } from './futures-collateral.ts';
 import { iterateOfflineOpenFuturesLots } from './futures-open-lots.ts';
@@ -10,7 +11,7 @@ type FundingRow = Reference & { ratePercent: string; payments: string };
 type WalletDelta = { accountId: string; amount: Decimal };
 
 export type OfflineFundingResult =
-  | { state: 'UNAVAILABLE'; reason: 'NO_COMMITTED_FILL' }
+  | { state: 'UNAVAILABLE'; reason: 'NO_COMMITTED_FILL' | 'HALTED' }
   | {
     state: 'SETTLED';
     epochId: string;
@@ -28,8 +29,9 @@ export class SandboxFuturesFunding {
   private readonly db: Database;
   private readonly collateral: FuturesCollateral;
   private readonly quoteScale: number;
+  private readonly haltSource: SandboxHaltSource | undefined;
 
-  constructor(db: Database) {
+  constructor(db: Database, haltSource?: SandboxHaltSource) {
     const stored = db.get<{ quoteScale: number }>(
       "SELECT json_extract(rules, '$.quoteScale') AS quoteScale FROM exchange_futures_rules WHERE id = 1",
     );
@@ -37,6 +39,7 @@ export class SandboxFuturesFunding {
       throw new Error('Offline futures contract is not configured');
     }
     this.db = db;
+    this.haltSource = haltSource;
     this.quoteScale = stored.quoteScale;
     this.collateral = new FuturesCollateral(db, this.quoteScale);
   }
@@ -59,6 +62,7 @@ export class SandboxFuturesFunding {
         };
       }
 
+      if (!sandboxScopeOpen(this.haltSource, 'TRADING')) return { state: 'UNAVAILABLE', reason: 'HALTED' };
       const observedReference = this.db.get<Reference>(
         'SELECT CAST(id AS TEXT) AS fillId, price FROM exchange_futures_fills ORDER BY id DESC LIMIT 1',
       );

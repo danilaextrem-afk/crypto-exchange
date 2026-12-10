@@ -1,6 +1,7 @@
 import { Decimal } from '../common/decimal.ts';
 import type { Database } from '../db/database.ts';
 import { feeOf } from '../futures/futures-math.ts';
+import { sandboxScopeOpen, type SandboxHaltSource } from '../safety/sandbox-halt.ts';
 import { FuturesCollateral, isFuturesWallet } from './futures-collateral.ts';
 import type { FuturesPosting } from './futures-collateral.ts';
 import { isSpotSequence } from './spot-command-queue.ts';
@@ -68,10 +69,12 @@ export class SandboxFuturesSettlement {
   private readonly feePercent: Decimal;
   private readonly quoteScale: number;
   private readonly reservePerLot: Decimal;
+  private readonly haltSource: SandboxHaltSource | undefined;
 
-  constructor(db: Database, instrument: FuturesInstrument) {
+  constructor(db: Database, instrument: FuturesInstrument, options: { haltSource?: SandboxHaltSource; readOnly?: boolean } = {}) {
     const { symbol, tickSize, lotSize, minPrice, maxPrice, leverage, feePercent, quoteScale } = instrument;
     this.db = db;
+    this.haltSource = options.haltSource;
     this.tick = Decimal.parse(tickSize);
     this.lot = Decimal.parse(lotSize);
     this.min = Decimal.parse(minPrice);
@@ -96,16 +99,19 @@ export class SandboxFuturesSettlement {
       minPrice: this.min.toString(), maxPrice: this.max.toString(), leverage,
       feePercent: this.feePercent.toString(), quoteScale });
     this.db.transaction(() => {
-      this.db.run('INSERT INTO exchange_futures_rules VALUES (1, ?) ON CONFLICT(id) DO NOTHING', rules);
+      if (!options.readOnly) this.db.run('INSERT INTO exchange_futures_rules VALUES (1, ?) ON CONFLICT(id) DO NOTHING', rules);
       if (this.db.get<{ rules: string }>('SELECT rules FROM exchange_futures_rules WHERE id = 1')?.rules !== rules) {
         throw new Error('Stored offline futures contract rules differ');
       }
-    });
+    }, options.readOnly ? 'deferred' : 'immediate');
     this.collateral = new FuturesCollateral(db, quoteScale);
   }
 
   issueSandbox(reference: string, accountId: string, amount: string): void {
-    this.collateral.issue(reference, accountId, amount);
+    this.db.transaction(() => {
+      if (!sandboxScopeOpen(this.haltSource, 'DEPOSITS')) throw new Error('Sandbox deposits are halted');
+      this.collateral.issue(reference, accountId, amount);
+    });
   }
 
   balance(accountId: string) {
@@ -135,6 +141,7 @@ export class SandboxFuturesSettlement {
       const prior = find();
       if (prior !== undefined && prior.payload !== payload) throw new Error('Futures command idempotency conflict');
       if (prior === undefined) {
+        if (!sandboxScopeOpen(this.haltSource, 'TRADING')) throw new Error('Sandbox trading is halted');
         this.db.run('INSERT INTO exchange_futures_commands(account_id, request_id, payload) VALUES (?, ?, ?)', accountId, requestId, payload);
       }
       const { sequence, result } = prior ?? find()!;
@@ -144,6 +151,7 @@ export class SandboxFuturesSettlement {
 
   processNext(): string | null {
     return this.db.transaction(() => {
+      if (!sandboxScopeOpen(this.haltSource, 'TRADING')) return null;
       const row = this.db.get<CommandRow>(
         `SELECT CAST(seq AS TEXT) AS sequence, account_id AS accountId, payload, result
          FROM exchange_futures_commands WHERE result IS NULL ORDER BY seq LIMIT 1`,
