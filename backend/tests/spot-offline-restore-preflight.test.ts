@@ -8,6 +8,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { openDatabase } from '../src/db/database.ts';
+import { SandboxFuturesSettlement } from '../src/exchange/futures-settlement.ts';
+import { backupDatabase } from '../src/ops/backup.ts';
 import { SpotLedger } from '../src/exchange/spot-ledger.ts';
 
 test('restore preflight reports backlog, rejects schema and accounting faults, and preserves standalone copies', t => {
@@ -137,4 +139,48 @@ test('preflight rejects a different healthy backup when the operator pins its fi
   assert.deepEqual(readFileSync(expected), expectedBytes);
   assert.deepEqual(readFileSync(unrelated), unrelatedBytes);
   assert.deepEqual(readdirSync(dir).sort(), ['another.sqlite', 'backup.sqlite']);
+});
+
+test('a pinned RC backup restores synthetic Futures locks and rejects ledger drift', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'restore-preflight-futures-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const source = join(dir, 'source.sqlite');
+  const db = openDatabase(source);
+  const contract = { symbol: 'BTCUSDT-PERP', tickSize: '0.01', lotSize: '1', minPrice: '1',
+    maxPrice: '1000', leverage: 5, feePercent: '0.05', quoteScale: 2 };
+  try {
+    const worker = new SandboxFuturesSettlement(db, contract);
+    worker.issueSandbox('synthetic-credit', 'sandbox-wallet', '500');
+    worker.enqueue('sandbox-wallet', 'queued-sell', { kind: 'place', side: 'SELL', limitPrice: '100', quantity: '1' });
+    worker.processNext();
+    worker.enqueue('sandbox-wallet', 'queued-cancel', { kind: 'cancel', orderId: '1' });
+  } finally { db.close(); }
+  const archive = await backupDatabase(source, join(dir, 'archive'), 1, new Date('2026-01-01T00:00:00Z'), { includeSha256: true });
+  const fresh = join(dir, 'restore.sqlite');
+  writeFileSync(fresh, readFileSync(archive.file));
+  const cli = fileURLToPath(new URL('../scripts/spot-offline-restore-preflight.ts', import.meta.url));
+  function run(file: string, status: number, ...args: string[]) {
+    const result = spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', cli, '--offline-copy', file, ...args],
+      { encoding: 'utf8', timeout: 10000 });
+    assert.ifError(result.error);
+    assert.equal(result.status, status, result.stderr + result.stdout);
+    return JSON.parse(result.stdout);
+  }
+  const verified = run(fresh, 0, '--sha256', archive.sha256!);
+  assert.deepEqual(verified.accounting.futures, { ok: true, state: 'CHECKED', violations: 0, pending: 1 });
+  const restored = openDatabase(fresh);
+  try {
+    const worker = new SandboxFuturesSettlement(restored, contract);
+    assert.equal(worker.balance('sandbox-wallet').orderLocked, '200.5');
+    assert.equal(worker.processNext(), '2');
+    assert.equal(worker.balance('sandbox-wallet').available, '500');
+    assert.deepEqual(worker.reconcile(), []);
+    restored.exec('PRAGMA journal_mode = DELETE');
+    restored.run("UPDATE exchange_futures_balances SET amount = '499' WHERE account_id = ? AND bucket = 'AVAILABLE'", 'sandbox-wallet');
+  } finally { restored.close(); }
+  assert.equal(run(fresh, 1).accounting.futures.violations, 1);
+  const writer = new DatabaseSync(fresh);
+  try { writer.exec('DROP INDEX exchange_futures_buyer_fills'); } finally { writer.close(); }
+  assert.equal(run(fresh, 1).stages.schema, 'fail');
+  assert.equal(run(archive.file, 0, '--sha256', archive.sha256!).accounting.futures.pending, 1);
 });

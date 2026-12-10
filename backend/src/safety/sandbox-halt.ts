@@ -11,4 +11,3 @@ export function sandboxScopeOpen(source: SandboxHaltSource | undefined, scope: S
     return false;
   }
 }
-

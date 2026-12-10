@@ -4,7 +4,10 @@ import { isAbsolute, relative, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import type { Database, SqlValue } from '../src/db/database.ts';
+import { SandboxFuturesSettlement, type FuturesInstrument } from '../src/exchange/futures-settlement.ts';
 import { checkSpotIntegrity } from '../src/exchange/spot-integrity.ts';
+import { readSpotJournalSnapshot } from '../src/integrity/spot-journal-snapshot.ts';
+import { verifyFuturesBackupSchema } from '../src/ops/spot-restore-schema.ts';
 
 class InputError extends Error {
   readonly code: string;
@@ -45,17 +48,19 @@ export function offlinePath(args: readonly string[]): string {
   return nativePath;
 }
 
-export function reconcile(path: string) {
+export function reconcile(path: string, includeFutures = false) {
   const uri = pathToFileURL(path);
   uri.searchParams.set('mode', 'ro');
   uri.searchParams.set('immutable', '1');
   const db = new DatabaseSync(uri, { readOnly: true });
   try {
     db.exec('PRAGMA trusted_schema = OFF; PRAGMA query_only = ON; BEGIN');
-    type Reader = Pick<Database, 'all' | 'iterate' | 'transaction'>;
+    type Reader = Pick<Database, 'all' | 'get' | 'iterate' | 'transaction'>;
     const reader: Reader = {
       all: <T extends object>(sql: string, ...args: SqlValue[]) =>
         db.prepare(sql).all(...args) as T[],
+      get: <T extends object>(sql: string, ...args: SqlValue[]) =>
+        db.prepare(sql).get(...args) as T | undefined,
       iterate: <T extends object>(sql: string, ...args: SqlValue[]) =>
         db.prepare(sql).iterate(...args) as IterableIterator<T>,
       // checkSpotIntegrity and SpotLedger.reconcile nest transactions. Both only read; the CLI's
@@ -133,11 +138,36 @@ export function reconcile(path: string) {
       outboxEvents: counts('SELECT COUNT(*) AS n FROM exchange_spot_outbox'),
       pendingCommands: counts('SELECT COUNT(*) AS n FROM exchange_spot_commands WHERE result IS NULL'),
     };
+    const futures = includeFutures ? reconcileFutures(db, reader as Database) : null;
+    const spotJournalHead = includeFutures ? readSpotJournalSnapshot(reader).head : null;
     db.exec('ROLLBACK');
-    return { ok: Object.values(invariants).every((n) => n === 0), checked, invariantViolations: invariants };
+    return {
+      ok: Object.values(invariants).every((n) => n === 0) && (futures?.ok ?? true),
+      checked, invariantViolations: invariants,
+      ...(futures === null ? {} : { futures }),
+      ...(spotJournalHead === null ? {} : { spotJournalHead }),
+    };
   } finally {
     db.close();
   }
+}
+
+function reconcileFutures(db: DatabaseSync, reader: Database) {
+  const schema = verifyFuturesBackupSchema(db);
+  if (schema === 'ABSENT') return { ok: true, state: 'ABSENT' };
+  const record = reader.get<{ rules: string }>('SELECT rules FROM exchange_futures_rules WHERE id = 1');
+  if (record === undefined) {
+    // Future table names here are verified against the shipped migrations above.
+    const tables = reader.all<{ name: string }>(`SELECT name FROM sqlite_schema
+      WHERE type = 'table' AND name GLOB 'exchange_futures_*' AND name <> 'exchange_futures_rules'`);
+    if (tables.some(({ name }) => reader.get(`SELECT 1 FROM "${name}" LIMIT 1`))) return { ok: false, state: 'MISSING_RULES' };
+    return { ok: true, state: 'UNCONFIGURED' };
+  }
+  if (schema === 'LEGACY') return { ok: false, state: 'UPGRADE_REQUIRED' };
+  const worker = new SandboxFuturesSettlement(reader, JSON.parse(record.rules) as FuturesInstrument, { readOnly: true });
+  const violations = worker.reconcile().length;
+  const pending = reader.get<{ n: number }>('SELECT COUNT(*) AS n FROM exchange_futures_commands WHERE result IS NULL')!.n;
+  return { ok: violations === 0, state: 'CHECKED', violations, pending };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {

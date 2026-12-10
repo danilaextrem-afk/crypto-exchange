@@ -24,7 +24,7 @@
 
 ### `GET /v1/exchange/availability`
 
-Публичный статус собственных возможностей VeltriX. В `data` возвращаются `version: 1` и `capabilities` с ключами `spot`, `futures`, `funding`, `deposits`, `withdrawals`, `transfers`. Вне локального sandbox все возможности закрыты. В sandbox `spot` доступен для лимитных заявок вне режима обслуживания. Формат закреплён в [JSON Schema](../../docs/exchange/independent-v1.schemas.json).
+Публичный статус собственных возможностей VeltriX. В `data` возвращаются `version: 1` и `capabilities` с ключами `spot`, `futures`, `funding`, `deposits`, `withdrawals`, `transfers`. Вне локального sandbox все возможности закрыты с причиной `ENGINE_NOT_ENABLED`. В sandbox режим обслуживания закрывает `spot` с причиной `MAINTENANCE`, а аварийная остановка или недоступное состояние подключённой политики закрывают его с причиной `UPSTREAM_UNAVAILABLE`. Формат закреплён в [JSON Schema](../../docs/exchange/independent-v1.schemas.json).
 
 ### `GET /v1/exchange/markets`
 
@@ -60,11 +60,11 @@
 
 ### 🔒 `POST /v1/exchange/spot/orders`
 
-Только локальный sandbox. Тело `{ clientRequestId, symbol, type, side, limitPrice, quantity, timeInForce }`. Тип `LIMIT`, цена и количество — десятичные строки. Возвращает квитанцию очереди с HTTP 202 для ожидающей команды или HTTP 200 при повторе обработанной команды. Другие параметры с тем же ключом возвращают `409 IDEMPOTENCY_CONFLICT`.
+Только локальный sandbox. Тело `{ clientRequestId, symbol, type, side, limitPrice, quantity, timeInForce }`. Тип `LIMIT`, цена и количество — десятичные строки. Возвращает квитанцию очереди с HTTP 202 для ожидающей команды или HTTP 200 при повторе обработанной команды. Другие параметры с тем же ключом возвращают `409 IDEMPOTENCY_CONFLICT`. При аварийной остановке новые команды получают `503 UPSTREAM_UNAVAILABLE`, а ранее принятые квитанции доступны.
 
 ### 🔒 `POST /v1/exchange/spot/orders/{id}/cancel`
 
-Только локальный sandbox. Тело `{ clientRequestId }`. Команда отмены попадает в ту же очередь и работает в режиме обслуживания. Расчёт проверяет владельца заявки.
+Только локальный sandbox. Тело `{ clientRequestId }`. Команда отмены попадает в ту же очередь и работает в режиме обслуживания. При аварийной остановке новая отмена получает `503 UPSTREAM_UNAVAILABLE`. Расчёт проверяет владельца заявки.
 
 ### 🔒 `GET /v1/exchange/spot/commands/{id}`
 

@@ -6,7 +6,7 @@ import { isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { sha256Snapshot } from '../src/ops/backup-fingerprint.ts';
-import { verifySpotBackupSchema } from '../src/ops/spot-restore-schema.ts';
+import { verifyFuturesBackupSchema, verifySpotBackupSchema } from '../src/ops/spot-restore-schema.ts';
 import { offlinePath, reconcile } from './spot-reconcile-report.ts';
 import { noSidecars, pendingInSnapshot } from './spot-queue-health.ts';
 
@@ -46,10 +46,11 @@ function inspect(args: string[], expected?: string) {
     try {
       db.exec('PRAGMA query_only = ON; PRAGMA trusted_schema = OFF');
       verifySpotBackupSchema(db);
+      verifyFuturesBackupSchema(db);
     } finally { db.close(); }
     stages.schema = 'pass';
     stage = 'reconciliation';
-    accounting = reconcile(path);
+    accounting = reconcile(path, true);
     stages.reconciliation = accounting.ok ? 'pass' : 'fail';
     stage = 'queue';
     queue = { ...pendingInSnapshot(path), running: null };

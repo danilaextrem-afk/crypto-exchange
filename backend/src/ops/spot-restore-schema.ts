@@ -27,9 +27,9 @@ export function requireStandaloneSpotBackup(file: string): void {
 
 type SchemaObject = { type: 'table' | 'index' | 'trigger' | 'view'; name: string; tbl_name: string; sql: string | null };
 type Column = { name: string; type: string; required: number; pk: number; hidden: number; dflt_value: string | null };
-const schemaObjects = (db: DatabaseSync) => db.prepare(
-  "SELECT type, name, tbl_name, sql FROM main.sqlite_schema WHERE name GLOB 'exchange_spot_*' ORDER BY name",
-).all() as SchemaObject[];
+const schemaObjects = (db: DatabaseSync, pattern = 'exchange_spot_*') => db.prepare(
+  'SELECT type, name, tbl_name, sql FROM main.sqlite_schema WHERE name GLOB ? ORDER BY name',
+).all(pattern) as SchemaObject[];
 const columns = (db: DatabaseSync, table: string) => db.prepare(
   'SELECT name, type, "notnull" AS required, pk, hidden, dflt_value FROM pragma_table_xinfo(?) ORDER BY cid',
 ).all(table) as Column[];
@@ -95,36 +95,56 @@ export function verifySpotBackupSchema(archive: DatabaseSync): void {
       incompatible('missing or mismatched migration ' + migration.version);
     }
   }
+  verifyObjects(archive, requiredMigrations, 'exchange_spot_*', incompatible);
+}
 
+export function verifyFuturesBackupSchema(archive: DatabaseSync): 'ABSENT' | 'LEGACY' | 'CURRENT' {
+  const applied = archive.prepare('SELECT name FROM schema_migrations WHERE version = ?');
+  const pattern = 'exchange_futures_*';
+  const objects = schemaObjects(archive, pattern);
+  const supported = new Set([44, 49, 50, 52, 53]);
+  const installed = MIGRATIONS.filter(({ version, name }) => supported.has(version) && applied.get(version)?.name === name);
+  if (objects.length === 0 && installed.length === 0) return 'ABSENT';
+  const invalid = (detail: string): never => { throw new Error('Incompatible independent Futures backup schema: ' + detail); };
+  if (installed[0]?.version !== 44) invalid('missing initial migration');
+  verifyObjects(archive, installed, pattern, invalid, true);
+  return installed.length === supported.size ? 'CURRENT' : 'LEGACY';
+}
+
+function verifyObjects(archive: DatabaseSync, migrations: readonly { sql: string }[], pattern: string,
+  invalid: (detail: string) => never, rejectUnexpected = false): void {
   // Build the expected structure only in memory. The file opened by verifyBackup
   // is never migrated, attached as a writer, or passed to the matching worker.
   const reference = new DatabaseSync(':memory:');
   try {
-    for (const migration of requiredMigrations) reference.exec(migration.sql);
-    const actualObjects = new Map(objects.map((obj) => [obj.name, obj]));
+    for (const migration of migrations) reference.exec(migration.sql);
+    const expectedObjects = schemaObjects(reference, pattern);
+    const actualObjects = new Map(schemaObjects(archive, pattern).map((obj) => [obj.name, obj]));
+    if (rejectUnexpected && expectedObjects.length !== actualObjects.size) invalid('schema objects do not match migration markers');
     const strictTable = archive.prepare(
       "SELECT strict FROM pragma_table_list WHERE schema = 'main' AND name = ? AND type = 'table'",
     );
-    for (const expected of schemaObjects(reference)) {
+    for (const expected of expectedObjects) {
       const actual = actualObjects.get(expected.name);
-      if (actual?.type !== expected.type || actual.tbl_name !== expected.tbl_name) incompatible('missing ' + expected.type + ' ' + expected.name);
+      if (actual?.type !== expected.type || actual.tbl_name !== expected.tbl_name) invalid('missing ' + expected.type + ' ' + expected.name);
+      if (rejectUnexpected && actual.sql !== expected.sql) invalid('changed definition of ' + expected.name);
       if (expected.type !== 'table') {
         // For this exact migration family, require the actual shipped definitions
         // of named views/indexes/triggers, not merely an object using the same name.
-        if (actual.sql !== expected.sql) incompatible('changed ' + expected.type + ' ' + expected.name);
+        if (actual.sql !== expected.sql) invalid('changed ' + expected.type + ' ' + expected.name);
         continue;
       }
-      if (strictTable.get(expected.name)?.strict !== 1) incompatible('expected strict table ' + expected.name);
+      if (strictTable.get(expected.name)?.strict !== 1) invalid('expected strict table ' + expected.name);
       const required = columns(reference, expected.name);
       const found = columns(archive, expected.name);
       const byName = new Map(found.map((column) => [column.name, column]));
       for (const column of required) {
-        if (!same(byName.get(column.name), column)) incompatible('missing or changed column ' + expected.name + '.' + column.name);
+        if (!same(byName.get(column.name), column)) invalid('missing or changed column ' + expected.name + '.' + column.name);
       }
       if (!same(primaryKey(found), primaryKey(required)) ||
           !same(foreignKeys(archive, expected.name), foreignKeys(reference, expected.name)) ||
           !same(uniqueKeys(archive, expected.name), uniqueKeys(reference, expected.name))) {
-        incompatible('changed key layout in ' + expected.name);
+        invalid('changed key layout in ' + expected.name);
       }
     }
   } finally {
