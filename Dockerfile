@@ -10,7 +10,7 @@ COPY mobile/vendor/ ./vendor/
 RUN npm ci --no-audit --no-fund
 COPY mobile/ ./
 # The site talks to its own origin: no API address is compiled in.
-RUN npx expo export --platform web --output-dir /site
+RUN npx expo export --platform web --output-dir /site && chmod -R a+rX /site
 
 FROM node:22-bookworm-slim AS server
 WORKDIR /src/backend
