@@ -24,7 +24,7 @@
 
 ### `GET /v1/exchange/availability`
 
-Публичный статус собственных возможностей VeltriX. В `data` возвращаются `version: 1` и `capabilities` с ключами `spot`, `futures`, `funding`, `deposits`, `withdrawals`, `transfers`. Вне локального sandbox все возможности закрыты с причиной `ENGINE_NOT_ENABLED`. В sandbox режим обслуживания закрывает `spot` с причиной `MAINTENANCE`, а аварийная остановка или недоступное состояние подключённой политики закрывают его с причиной `UPSTREAM_UNAVAILABLE`. Формат закреплён в [JSON Schema](../../docs/exchange/independent-v1.schemas.json).
+Публичный статус собственных возможностей VeltriX. В `data` возвращаются `version: 1` и `capabilities` с ключами `spot`, `futures`, `funding`, `deposits`, `withdrawals`, `transfers`. Вне локального sandbox все возможности закрыты. В sandbox режим обслуживания закрывает `spot` с причиной `MAINTENANCE`, а аварийная остановка или недоступное состояние подключённой политики закрывают его с причиной `UPSTREAM_UNAVAILABLE`. Полный перечень причин приведён в [контракте независимой биржи](../../docs/exchange/INDEPENDENT-API-V1.md), формат закреплён в [JSON Schema](../../docs/exchange/independent-v1.schemas.json).
 
 ### `GET /v1/exchange/markets`
 
