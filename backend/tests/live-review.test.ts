@@ -214,6 +214,59 @@ describe('Review findings', () => {
     }
   });
 
+  it('records a LIVE gate transition once and keeps its log free of approval data', async () => {
+    const events: unknown[] = [];
+    let auditAvailable = true;
+    const isolated = await liveHarness({ deps: {
+      audit: (event, context) => {
+        if (!auditAvailable) throw new Error('test audit unavailable');
+        events.push({ event, details: context.details });
+      },
+    } });
+    try {
+      await isolated.live.tick();
+      await isolated.live.tick();
+      isolated.flags.live_trading = false;
+      auditAvailable = false;
+      await isolated.live.tick();
+      assert.equal(events.length, 1);
+      auditAvailable = true;
+      await isolated.live.tick();
+      await isolated.live.tick();
+      isolated.flags.live_trading = true;
+      await isolated.live.tick();
+
+      assert.deepEqual(events, [
+        { event: 'live.release_gate_changed', details: { venueEnv: 'testnet', open: true, reasons: '' } },
+        { event: 'live.release_gate_changed', details: { venueEnv: 'testnet', open: false, reasons: 'FLAG_LIVE_TRADING_OFF' } },
+        { event: 'live.release_gate_changed', details: { venueEnv: 'testnet', open: true, reasons: '' } },
+      ]);
+      const notices = isolated.logs.map((line) => JSON.parse(line)).filter((line) => line.event === 'live.release_gate_changed');
+      assert.deepEqual(notices.map((line) => line.level), ['info', 'warn', 'info']);
+      assert.ok(notices.every((line) => !JSON.stringify(line).includes('Test Owner')));
+    } finally {
+      await isolated.close();
+    }
+  });
+
+  it('keeps LIVE closed after a newer signed release decision withdraws approval', async () => {
+    const isolated = await liveHarness();
+    try {
+      assert.equal(isolated.live.gates.global().open, true);
+      const approval = isolated.gateFile.text;
+      const withdrawn = JSON.parse(approval ?? '');
+      withdrawn.sequence = 2;
+      withdrawn.gates.legal.status = 'PENDING';
+      isolated.gateFile.text = JSON.stringify(withdrawn);
+      assert.deepEqual(isolated.live.gates.global().reasons, [{ code: 'GATE_NOT_PASSED', gate: 'legal' }]);
+
+      isolated.gateFile.text = approval;
+      assert.deepEqual(isolated.live.gates.global().reasons, [{ code: 'GATES_SEQUENCE_REJECTED' }]);
+    } finally {
+      await isolated.close();
+    }
+  });
+
   it('#4 unlink is refused while the link has open orders; cancel-all then unlink; secret kept until then', async () => {
     const { order } = await place(other, 'idem-r4-open01');
     const link = h.live.store.activeLink(other);

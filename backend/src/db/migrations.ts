@@ -1211,4 +1211,225 @@ CREATE TABLE exchange_spot_deposits (
 ) STRICT;
 `,
   },
+  {
+    version: 38,
+    name: 'independent sandbox spot open orders per account index',
+    sql: `
+CREATE INDEX exchange_spot_orders_open_account ON exchange_spot_orders(account_id) WHERE resting <> '0';
+`,
+  },
+  {
+    version: 39,
+    name: 'bind sanctions screening to KYC session',
+    sql: `
+ALTER TABLE compliance_screening ADD COLUMN kyc_provider_ref TEXT;
+`,
+  },
+  {
+    version: 43,
+    name: 'offline synthetic spot withdrawal reserves',
+    sql: `
+CREATE TABLE exchange_spot_withdrawal_approvals (
+  operation_id TEXT PRIMARY KEY NOT NULL,
+  wallet TEXT NOT NULL,
+  asset TEXT NOT NULL,
+  address TEXT NOT NULL,
+  gross TEXT NOT NULL,
+  decision TEXT NOT NULL CHECK(decision IN ('ALLOW', 'DENY')),
+  expires_at INTEGER NOT NULL CHECK(expires_at BETWEEN 1 AND 9007199254740991)
+) STRICT;
+CREATE TRIGGER exchange_spot_withdrawal_approvals_no_replacements BEFORE INSERT ON exchange_spot_withdrawal_approvals
+WHEN EXISTS (SELECT 1 FROM exchange_spot_withdrawal_approvals WHERE operation_id = NEW.operation_id)
+BEGIN SELECT RAISE(ABORT, 'Spot withdrawal approval is immutable'); END;
+CREATE TRIGGER exchange_spot_withdrawal_approvals_no_updates BEFORE UPDATE ON exchange_spot_withdrawal_approvals
+BEGIN SELECT RAISE(ABORT, 'Spot withdrawal approval is immutable'); END;
+CREATE INDEX exchange_spot_withdrawal_approvals_wallet_asset ON exchange_spot_withdrawal_approvals(wallet, asset);
+CREATE TABLE exchange_spot_withdrawals (
+  operation_id TEXT PRIMARY KEY NOT NULL REFERENCES exchange_spot_withdrawal_approvals(operation_id) ON DELETE RESTRICT,
+  admitted_at INTEGER NOT NULL CHECK(admitted_at BETWEEN 0 AND 9007199254740991),
+  fee TEXT NOT NULL
+) STRICT;
+`,
+  },
+  {
+    version: 44,
+    name: 'offline synthetic futures settlement',
+    sql: `
+CREATE TABLE exchange_futures_rules (
+  id INTEGER PRIMARY KEY CHECK(id = 1),
+  rules TEXT NOT NULL CHECK(json_valid(rules))
+) STRICT;
+CREATE TABLE exchange_futures_commands (
+  seq INTEGER PRIMARY KEY,
+  account_id TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  payload TEXT NOT NULL CHECK(json_valid(payload)),
+  result TEXT CHECK(json_valid(result)),
+  UNIQUE(account_id, request_id)
+) STRICT;
+CREATE INDEX exchange_futures_pending ON exchange_futures_commands(seq) WHERE result IS NULL;
+CREATE TABLE exchange_futures_orders (
+  seq INTEGER PRIMARY KEY REFERENCES exchange_futures_commands(seq),
+  account_id TEXT NOT NULL,
+  side TEXT NOT NULL CHECK(side IN ('BUY', 'SELL')),
+  price TEXT NOT NULL,
+  quantity TEXT NOT NULL,
+  resting TEXT NOT NULL,
+  cancelled TEXT NOT NULL
+) STRICT;
+CREATE TABLE exchange_futures_fills (
+  id INTEGER PRIMARY KEY,
+  maker_seq INTEGER NOT NULL REFERENCES exchange_futures_orders(seq),
+  taker_seq INTEGER NOT NULL REFERENCES exchange_futures_orders(seq),
+  buyer TEXT NOT NULL,
+  seller TEXT NOT NULL,
+  quantity TEXT NOT NULL,
+  price TEXT NOT NULL,
+  margin_per_side TEXT NOT NULL,
+  fee_per_side TEXT NOT NULL,
+  UNIQUE(maker_seq, taker_seq),
+  CHECK(maker_seq < taker_seq AND buyer <> seller)
+) STRICT;
+CREATE TABLE exchange_futures_balances (
+  account_id TEXT NOT NULL,
+  bucket TEXT NOT NULL CHECK(bucket IN ('AVAILABLE', 'ORDER_LOCK', 'POSITION_LOCK', 'FEES', 'ISSUANCE')),
+  amount TEXT NOT NULL,
+  PRIMARY KEY(account_id, bucket),
+  CHECK((account_id = '@sandbox') = (bucket = 'ISSUANCE')),
+  CHECK((account_id = '@fees') = (bucket = 'FEES'))
+) STRICT;
+CREATE TABLE exchange_futures_journal (
+  reference TEXT NOT NULL,
+  line INTEGER NOT NULL CHECK(line >= 0),
+  from_account TEXT NOT NULL,
+  from_bucket TEXT NOT NULL,
+  to_account TEXT NOT NULL,
+  to_bucket TEXT NOT NULL,
+  amount TEXT NOT NULL,
+  PRIMARY KEY(reference, line),
+  FOREIGN KEY(from_account, from_bucket) REFERENCES exchange_futures_balances(account_id, bucket),
+  FOREIGN KEY(to_account, to_bucket) REFERENCES exchange_futures_balances(account_id, bucket)
+) STRICT;
+`,
+  },
+  {
+    version: 45,
+    name: 'offline synthetic spot withdrawal dispatch',
+    sql: `
+CREATE TABLE exchange_spot_withdrawal_lab (
+  slot INTEGER PRIMARY KEY CHECK(slot = 1),
+  simulator_id TEXT NOT NULL UNIQUE,
+  finality INTEGER NOT NULL CHECK(finality BETWEEN 1 AND 9007199254740991)
+) STRICT;
+CREATE TABLE exchange_spot_withdrawal_dispatch (
+  operation_id TEXT PRIMARY KEY NOT NULL REFERENCES exchange_spot_withdrawals(operation_id) ON DELETE RESTRICT,
+  simulator_id TEXT NOT NULL REFERENCES exchange_spot_withdrawal_lab(simulator_id) ON DELETE RESTRICT,
+  status TEXT NOT NULL CHECK(status IN ('BROADCAST_UNKNOWN', 'BROADCAST', 'COMPLETED')),
+  tx_id TEXT UNIQUE,
+  CHECK((status = 'BROADCAST_UNKNOWN' AND tx_id IS NULL) OR
+        (status IN ('BROADCAST', 'COMPLETED') AND tx_id IS NOT NULL AND length(tx_id) > 0))
+) STRICT;
+`,
+  },
+  {
+    version: 46,
+    name: 'offline synthetic spot withdrawal destination policy',
+    sql: `
+CREATE TABLE exchange_spot_withdrawal_destinations (
+  wallet TEXT NOT NULL,
+  asset TEXT NOT NULL,
+  address TEXT NOT NULL,
+  sequence INTEGER NOT NULL CHECK(sequence BETWEEN 1 AND 9007199254740991),
+  decision TEXT NOT NULL CHECK(decision IN ('ALLOW', 'DENY')),
+  starts_at INTEGER NOT NULL CHECK(starts_at BETWEEN 0 AND 9007199254740991),
+  expires_at INTEGER NOT NULL CHECK(expires_at BETWEEN 1 AND 9007199254740991),
+  PRIMARY KEY(wallet, asset, address, sequence),
+  CHECK(expires_at > starts_at)
+) STRICT;
+CREATE TRIGGER exchange_spot_withdrawal_destinations_monotonic BEFORE INSERT ON exchange_spot_withdrawal_destinations
+WHEN EXISTS (
+  SELECT 1 FROM exchange_spot_withdrawal_destinations
+  WHERE wallet = NEW.wallet AND asset = NEW.asset AND address = NEW.address AND sequence >= NEW.sequence
+)
+BEGIN SELECT RAISE(ABORT, 'Spot destination sequence must increase'); END;
+CREATE TRIGGER exchange_spot_withdrawal_destinations_no_updates BEFORE UPDATE ON exchange_spot_withdrawal_destinations
+BEGIN SELECT RAISE(ABORT, 'Spot destination decisions are immutable'); END;
+CREATE TRIGGER exchange_spot_withdrawal_destinations_no_deletes BEFORE DELETE ON exchange_spot_withdrawal_destinations
+BEGIN SELECT RAISE(ABORT, 'Spot destination decisions are immutable'); END;
+`,
+  },
+  {
+    version: 47,
+    name: 'two-person offline spot withdrawal approval',
+    sql: `
+ALTER TABLE exchange_spot_withdrawal_approvals ADD COLUMN approved_by TEXT CHECK(
+  approved_by IS NULL OR (length(approved_by) BETWEEN 3 AND 64 AND approved_by GLOB '[a-z0-9]*' AND approved_by NOT GLOB '*[^a-z0-9_-]*')
+);
+CREATE TABLE exchange_spot_withdrawal_reviews (
+  operation_id TEXT PRIMARY KEY NOT NULL REFERENCES exchange_spot_withdrawal_approvals(operation_id) ON DELETE RESTRICT,
+  reviewer TEXT NOT NULL CHECK(
+    length(reviewer) BETWEEN 3 AND 64 AND reviewer GLOB '[a-z0-9]*' AND reviewer NOT GLOB '*[^a-z0-9_-]*'
+  ),
+  decision TEXT NOT NULL CHECK(decision IN ('ALLOW', 'DENY')),
+  expires_at INTEGER NOT NULL CHECK(expires_at BETWEEN 1 AND 9007199254740991)
+) STRICT;
+CREATE TRIGGER exchange_spot_withdrawal_reviews_independent BEFORE INSERT ON exchange_spot_withdrawal_reviews
+WHEN NOT EXISTS (
+  SELECT 1 FROM exchange_spot_withdrawal_approvals
+  WHERE operation_id = NEW.operation_id AND approved_by IS NOT NULL AND approved_by <> NEW.reviewer
+) OR EXISTS (
+  SELECT 1 FROM exchange_spot_withdrawal_reviews WHERE operation_id = NEW.operation_id
+)
+BEGIN SELECT RAISE(ABORT, 'Spot withdrawal review requires a distinct operator and is immutable'); END;
+CREATE TRIGGER exchange_spot_withdrawal_reviews_no_updates BEFORE UPDATE ON exchange_spot_withdrawal_reviews
+BEGIN SELECT RAISE(ABORT, 'Spot withdrawal review is immutable'); END;
+CREATE TRIGGER exchange_spot_withdrawal_reviews_no_deletes BEFORE DELETE ON exchange_spot_withdrawal_reviews
+BEGIN SELECT RAISE(ABORT, 'Spot withdrawal review is immutable'); END;
+CREATE TRIGGER exchange_spot_withdrawals_review_required BEFORE INSERT ON exchange_spot_withdrawals
+WHEN NOT EXISTS (
+  SELECT 1 FROM exchange_spot_withdrawal_approvals a JOIN exchange_spot_withdrawal_reviews r USING (operation_id)
+  WHERE a.operation_id = NEW.operation_id AND a.approved_by <> r.reviewer
+    AND a.decision = 'ALLOW' AND r.decision = 'ALLOW'
+    AND a.expires_at > NEW.admitted_at AND r.expires_at > NEW.admitted_at
+)
+BEGIN SELECT RAISE(ABORT, 'Spot withdrawal needs two current approvals'); END;
+`,
+  },
+  {
+    version: 48,
+    name: 'monotonic live release policy decisions',
+    sql: `
+CREATE TABLE live_release_sequences (
+  venue_env TEXT PRIMARY KEY NOT NULL CHECK(venue_env IN ('testnet', 'mainnet')),
+  sequence INTEGER NOT NULL CHECK(sequence BETWEEN 1 AND 9007199254740991),
+  digest TEXT NOT NULL CHECK(length(digest) = 64 AND digest NOT GLOB '*[^a-f0-9]*')
+) STRICT;
+`,
+  },
+  {
+    version: 49,
+    name: 'offline synthetic futures matched position reductions',
+    sql: `
+CREATE TABLE exchange_futures_reduction_offers (
+  operation_id TEXT PRIMARY KEY NOT NULL,
+  fill_id INTEGER NOT NULL REFERENCES exchange_futures_fills(id),
+  offered_by TEXT NOT NULL,
+  quantity TEXT NOT NULL,
+  close_price TEXT NOT NULL,
+  cancelled INTEGER NOT NULL DEFAULT 0 CHECK(cancelled IN (0, 1))
+) STRICT;
+CREATE TABLE exchange_futures_reductions (
+  id INTEGER PRIMARY KEY,
+  operation_id TEXT NOT NULL UNIQUE REFERENCES exchange_futures_reduction_offers(operation_id),
+  fill_id INTEGER NOT NULL REFERENCES exchange_futures_fills(id),
+  after_fill_id INTEGER NOT NULL REFERENCES exchange_futures_fills(id),
+  released_margin TEXT NOT NULL,
+  long_pnl TEXT NOT NULL,
+  remaining_quantity TEXT NOT NULL,
+  remaining_margin TEXT NOT NULL,
+  CHECK(after_fill_id >= fill_id)
+) STRICT;
+CREATE INDEX exchange_futures_reductions_lot ON exchange_futures_reductions(fill_id, id);
+`,
+  },
 ];

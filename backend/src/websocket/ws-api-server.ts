@@ -36,7 +36,7 @@ export interface WsApiServerOptions {
   readonly trustProxyHops?: number;
   readonly staleAfterMs: number;
   readonly markets: MarketStreams;
-  readonly spotMarket?: Pick<SandboxSpot, 'settlement' | 'marketEvents'>;
+  readonly spotMarket?: Pick<SandboxSpot, 'findSettlement' | 'marketEvents'>;
   readonly clock: Clock;
   readonly logger: Logger;
 }
@@ -53,6 +53,7 @@ interface Client {
   readonly quotes: Map<string, Subscription>;
   readonly books: Map<string, Subscription>;
   spotCursor: string | null;
+  spotSymbol: string | null;
   violations: number;
 }
 
@@ -191,7 +192,7 @@ export class WsApiServer {
       },
       head,
     );
-    client = { conn, ip, quotes: new Map(), books: new Map(), spotCursor: null, violations: 0 };
+    client = { conn, ip, quotes: new Map(), books: new Map(), spotCursor: null, spotSymbol: null, violations: 0 };
     this.clients.set(conn.id, client);
     logger.debug('WebSocket client connected', { connectionId: conn.id });
     this.send(client, { type: 'hello', protocol: 2, symbols: markets.pairs.map((p) => p.symbol), defaultSymbol: this.defaultSymbol, serverTime: clock.now() });
@@ -280,13 +281,16 @@ export class WsApiServer {
       this.send(client, { type: 'error', code: 'FEATURE_DISABLED', message: 'Independent spot market data is closed' });
       return;
     }
-    const market = spot.settlement.market().symbol;
-    if (symbol !== market) {
+    if (typeof symbol !== 'string' || !spot.findSettlement(symbol)) {
       this.violation(client, 'UNKNOWN_SYMBOL', 'Unknown independent spot market');
       return;
     }
+    const market = symbol;
     if (op === 'unsubscribe') {
-      client.spotCursor = null;
+      if (client.spotSymbol === market) {
+        client.spotCursor = null;
+        client.spotSymbol = null;
+      }
       this.sendSpot(client, JSON.stringify({ type: 'unsubscribed', channel: 'spot_market', symbol: market } satisfies WsServerMessage));
       return;
     }
@@ -295,9 +299,10 @@ export class WsApiServer {
       return;
     }
     try {
-      const book = this.spotBook(spot);
+      const book = this.spotBook(spot, market);
       const depth = this.options.config.maxDepth;
       client.spotCursor = book.sequence;
+      client.spotSymbol = market;
       if (this.sendSpot(client, JSON.stringify({ type: 'subscribed', channel: 'spot_market', symbol: market, depth } satisfies WsServerMessage))) {
         this.sendSpot(client, JSON.stringify({ type: 'spot_market_snapshot', data: book } satisfies WsServerMessage));
       }
@@ -309,6 +314,7 @@ export class WsApiServer {
 
   private resetSpotSubscription(client: Client): void {
     client.spotCursor = null;
+    client.spotSymbol = null;
     this.sendSpot(client, JSON.stringify({ type: 'error', code: 'MARKET_DATA_UNAVAILABLE', message: 'Subscribe again for a fresh independent spot snapshot' } satisfies WsServerMessage));
   }
 
@@ -328,8 +334,8 @@ export class WsApiServer {
     return client.conn.send(text);
   }
 
-  private spotBook(spot: NonNullable<WsApiServerOptions['spotMarket']>): IndependentSpotBook {
-    const book = spot.settlement.snapshot();
+  private spotBook(spot: NonNullable<WsApiServerOptions['spotMarket']>, symbol: string): IndependentSpotBook {
+    const book = spot.findSettlement(symbol)!.snapshot();
     const depth = this.options.config.maxDepth;
     return { ...book, bids: book.bids.slice(0, depth), asks: book.asks.slice(0, depth) };
   }
@@ -338,18 +344,20 @@ export class WsApiServer {
     const spot = this.options.spotMarket;
     if (spot === undefined) return;
     const batches = new Map<string, IndependentSpotEvent[] | null>();
-    let updatedBook: string | null | undefined;
+    const updatedBooks = new Map<string, string | null>();
     for (const client of clients) {
-      if (client.spotCursor === null || !client.conn.isOpen) continue;
-      let events = batches.get(client.spotCursor);
+      const symbol = client.spotSymbol;
+      if (symbol === null || client.spotCursor === null || !client.conn.isOpen) continue;
+      const batchKey = symbol + ":" + client.spotCursor;
+      let events = batches.get(batchKey);
       if (events === undefined) {
         try {
-          events = spot.marketEvents(client.spotCursor, SPOT_BATCH_SIZE);
+          events = spot.marketEvents(client.spotCursor, SPOT_BATCH_SIZE, symbol);
         } catch (error) {
           this.options.logger.warn('Independent spot event read failed', { error });
           events = null;
         }
-        batches.set(client.spotCursor, events);
+        batches.set(batchKey, events);
       }
       if (events === null) {
         this.resetSpotSubscription(client);
@@ -367,13 +375,15 @@ export class WsApiServer {
         if (event.kind === 'book') bookChanged = true;
       }
       if (bookChanged && client.spotCursor !== null && client.conn.isOpen) {
+        let updatedBook = updatedBooks.get(symbol);
         if (updatedBook === undefined) {
           try {
-            updatedBook = JSON.stringify({ type: 'spot_market_book', data: this.spotBook(spot) } satisfies WsServerMessage);
+            updatedBook = JSON.stringify({ type: 'spot_market_book', data: this.spotBook(spot, symbol) } satisfies WsServerMessage);
           } catch (error) {
             this.options.logger.warn('Independent spot order book unavailable', { error });
             updatedBook = null;
           }
+          updatedBooks.set(symbol, updatedBook);
         }
         if (updatedBook === null) this.resetSpotSubscription(client);
         else this.sendSpot(client, updatedBook);

@@ -5,19 +5,20 @@ LIVE opens only when ALL of the following hold, evaluated on every request (`src
 1. `LIVE_TRADING_ENABLED=true` (production also requires `SERVER_SECRET`);
 2. a gates file (`LIVE_GATES_FILE`) with a valid detached **Ed25519 signature** (`LIVE_GATES_SIGNATURE_FILE`,
    default `<file>.sig`, base64) verified with `LIVE_GATES_PUBLIC_KEY` (base64 SPKI DER) — no key, no signature
-   or a bad signature closes every gate; optionally also pinned by `LIVE_GATES_SHA256` — in which each of the six gates
-   below has `status: "PASSED"`, non-empty `evidence`, `signedBy`, `signedAt` not in the future, an optional
-   unexpired `expiresAt`, and whose `venueEnv` matches `LIVE_VENUE_ENV`;
+   or a bad signature closes every gate. The optional `LIVE_GATES_SHA256` pin binds the file's exact bytes.
+   In the signed file, `venueEnv` matches `LIVE_VENUE_ENV` and each of the six gates below has `status: "PASSED"`,
+   non-empty `evidence`, `signedBy`, and valid UTC timestamps satisfying `signedAt ≤ now < expiresAt`;
 3. the admin flag `live_trading` (staff, a session authenticated with a second factor, password re-check, audit entry);
 4. per user: an active venue link, a session authenticated with TOTP or a passkey, and the compliance layer's gate allowing the action
    (KYC, age, sanctions screening, consents, jurisdiction allow-list `COMPLIANCE_ALLOWED_COUNTRIES`).
 
-Absent file = all six closed.
+An absent file closes all six gates. An approval with a missing, invalid or expired `expiresAt` closes its gate.
+Replace older signoffs without expiries with newly reviewed, signed approvals before relying on them.
 
 **Kill switch.** Turning `live_trading` off closes placing and amending at once and stops the background
 streams. Cancelling one's own orders that were placed earlier stays possible (it reduces risk): it needs a
 valid session, ownership of the order and the order's link, and reaches the venue only while LIVE is on in
-the environment and the signed gates file is valid. To stop ALL venue traffic, set `LIVE_TRADING_ENABLED=false`.
+the environment and all six signoffs are valid and unexpired. To stop ALL venue traffic, set `LIVE_TRADING_ENABLED=false`.
 
 Signing: `openssl genpkey -algorithm ed25519 -out gates.key`, `openssl pkey -in gates.key -pubout -outform DER | base64 -w0`
 (→ `LIVE_GATES_PUBLIC_KEY`), `openssl pkeyutl -sign -inkey gates.key -rawin -in gates.json | base64 -w0 > gates.json.sig`.
@@ -26,9 +27,15 @@ The private key stays with the release owner, never on the server. **Today no ga
 File format:
 
 ```json
-{ "version": 1, "venue": "bybit", "venueEnv": "testnet",
+{ "version": 1, "sequence": 1, "venue": "bybit", "venueEnv": "testnet",
   "gates": { "technical": { "status": "PASSED", "evidence": ["link or document"], "signedBy": "Name, role", "signedAt": "2027-01-01T00:00:00Z", "expiresAt": "2027-07-01T00:00:00Z" }, "security": {…}, "financial": {…}, "integration": {…}, "legal": {…}, "operations": {…} } }
 ```
+
+Issue a strictly higher positive integer `sequence` for every changed policy, including withdrawals of approval. The service records the latest authenticated sequence and content digest per venue environment in SQLite. An exact document may be read repeatedly. Older sequences and different documents with the same sequence are rejected. The database and signed policy must be recovered together. The independent mainnet floor applies even after a restore to an older database.
+
+Mainnet also requires a detached signature over the same file at `<file>.approval.sig` using a different Ed25519 key. The approver's public key and externally maintained floor come from `LIVE_GATES_AUTHORITY_FILE` with the shape `{"publicKey":"<base64 SPKI DER>","minimumSequence":1}`. Mount that file read-only from deployment configuration maintained by the independent approver. Keep the two private keys under separate custody and outside the app and its backup. When approving a new policy or revoking a previous one, advance the floor together with releasing its two signatures. For a testnet deployment the same verification can be opted into with the authority file.
+
+When LIVE is enabled in configuration, the background worker emits `live.release_gate_changed` in the security audit and structured logs on startup and whenever the gate result changes. Closed decisions also use the existing `INCIDENT_WEBHOOK_URL` notifier and its cooldown when configured. The event contains the venue environment and reason codes. Investigate the matching release decision or feature flag before attempting recovery.
 
 Each criterion below must be checkable: a document, a test run, a signed agreement, a dashboard.
 

@@ -156,9 +156,18 @@ export class PasskeyService {
 
   /** Deletes one of the account's OWN passkeys. The caller re-checked the password. */
   remove(userId: string, id: string, ip: string | null): void {
-    const changed = this.options.db.run('DELETE FROM webauthn_credentials WHERE id = ? AND user_id = ?', id, userId).changes;
-    if (changed !== 1) throw new AppError(ErrorCodes.NOT_FOUND, 'Ключ доступа не найден', 404);
+    const { db } = this.options;
+    db.transaction(() => {
+      const changed = db.run('DELETE FROM webauthn_credentials WHERE id = ? AND user_id = ?', id, userId).changes;
+      if (changed !== 1) throw new AppError(ErrorCodes.NOT_FOUND, 'Ключ доступа не найден', 404);
+      this.clearPasskeyAssurance(userId);
+    });
     this.options.audit('auth.passkey_removed', { userId, ip });
+  }
+
+  private clearPasskeyAssurance(userId: string): void {
+    // The session stores only the factor kind, so invalidate the passkey proof for this account.
+    this.options.db.run("UPDATE sessions SET second_factor = NULL WHERE user_id = ? AND second_factor = 'passkey'", userId);
   }
 
   // ---------------------------------------------------------------- challenges
@@ -167,22 +176,24 @@ export class PasskeyService {
     const { db, clock, secrets } = this.options;
     const now = clock.now();
     const challenge = randomBytes(32).toString('base64url');
-    db.run('DELETE FROM webauthn_challenges WHERE expires_at <= ?', now);
-    if (ceremony === 'login') {
-      const open = Number(db.get<{ n: number }>("SELECT COUNT(*) AS n FROM webauthn_challenges WHERE ceremony = 'login'")?.n ?? 0);
-      if (open >= MAX_OPEN_LOGIN_CHALLENGES) {
-        db.run("DELETE FROM webauthn_challenges WHERE challenge_hash IN (SELECT challenge_hash FROM webauthn_challenges WHERE ceremony = 'login' ORDER BY expires_at LIMIT ?)", open - MAX_OPEN_LOGIN_CHALLENGES + 1);
+    db.transaction(() => {
+      db.run('DELETE FROM webauthn_challenges WHERE expires_at <= ?', now);
+      if (ceremony === 'login') {
+        const open = Number(db.get<{ n: number }>("SELECT COUNT(*) AS n FROM webauthn_challenges WHERE ceremony = 'login'")?.n ?? 0);
+        if (open >= MAX_OPEN_LOGIN_CHALLENGES) {
+          db.run("DELETE FROM webauthn_challenges WHERE challenge_hash IN (SELECT challenge_hash FROM webauthn_challenges WHERE ceremony = 'login' ORDER BY expires_at LIMIT ?)", open - MAX_OPEN_LOGIN_CHALLENGES + 1);
+        }
       }
-    }
-    db.run(
-      'INSERT INTO webauthn_challenges (challenge_hash, ceremony, user_id, session_id, bound_to, expires_at) VALUES (?, ?, ?, ?, ?, ?)',
-      secrets.hash('webauthn-challenge', challenge),
-      ceremony,
-      binding.userId ?? null,
-      binding.sessionId ?? null,
-      binding.boundTo ?? null,
-      now + CHALLENGE_TTL_MS,
-    );
+      db.run(
+        'INSERT INTO webauthn_challenges (challenge_hash, ceremony, user_id, session_id, bound_to, expires_at) VALUES (?, ?, ?, ?, ?, ?)',
+        secrets.hash('webauthn-challenge', challenge),
+        ceremony,
+        binding.userId ?? null,
+        binding.sessionId ?? null,
+        binding.boundTo ?? null,
+        now + CHALLENGE_TTL_MS,
+      );
+    });
     return challenge;
   }
 
@@ -202,11 +213,11 @@ export class PasskeyService {
     if (challenge === null) throw new WebAuthnError('challenge', 'no challenge');
     const hash = secrets.hash('webauthn-challenge', challenge);
     const row = db.get<{ ceremony: string; user_id: string | null; session_id: string | null; bound_to: string | null; expires_at: number }>(
-      'SELECT ceremony, user_id, session_id, bound_to, expires_at FROM webauthn_challenges WHERE challenge_hash = ?',
+      `DELETE FROM webauthn_challenges WHERE challenge_hash = ?
+       RETURNING ceremony, user_id, session_id, bound_to, expires_at`,
       hash,
     );
     if (row === undefined) throw new WebAuthnError('challenge', 'unknown or already used challenge');
-    db.run('DELETE FROM webauthn_challenges WHERE challenge_hash = ?', hash);
     const matches =
       row.ceremony === ceremony &&
       Number(row.expires_at) > clock.now() &&
@@ -378,7 +389,10 @@ export class PasskeyService {
     }
     const result = verifyAssertion(input, challenge, { credentialId: row.credential_id, alg: Number(row.alg), spki: Buffer.from(row.public_key, 'base64url'), userHandle: row.handle }, this.rp, requireUv);
     if (counterRegressed(Number(row.sign_count), result.signCount)) {
-      db.run('UPDATE webauthn_credentials SET counter_regressed_at = ? WHERE id = ?', clock.now(), row.id);
+      db.transaction(() => {
+        db.run('UPDATE webauthn_credentials SET counter_regressed_at = ? WHERE id = ?', clock.now(), row.id);
+        this.clearPasskeyAssurance(row.user_id);
+      });
       this.options.audit('auth.passkey_counter_regression', { userId: row.user_id, ip, details: { stored: Number(row.sign_count), received: result.signCount } });
       return null;
     }

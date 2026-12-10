@@ -90,7 +90,7 @@ export interface AppDeps {
    */
   readonly complianceProviders?: Partial<ComplianceProviders>;
   /** One local sandbox instrument, supplied only by the development runner or tests. */
-  readonly sandboxSpot?: SpotInstrument;
+  readonly sandboxSpot?: SpotInstrument | readonly SpotInstrument[];
 }
 
 export interface App {
@@ -168,7 +168,7 @@ export function createRemoteBackup(config: AppConfig, logger: Logger, http: Outb
   if (rb.provider === 'off' || rb.key === undefined) return null;
   const snapshots = store ?? (rb.repo !== undefined && rb.token !== undefined ? new GithubReleaseStore({ http, repo: rb.repo, token: rb.token, tag: rb.tag }) : null);
   if (snapshots === null) return null;
-  return new RemoteBackup({ store: snapshots, key: rb.key, databasePath: config.databasePath, keep: rb.keep, logger });
+  return new RemoteBackup({ store: snapshots, key: rb.key, databasePath: config.databasePath, keep: rb.keep, logger, minSnapshot: rb.minSnapshot });
 }
 
 /**
@@ -531,7 +531,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
     flags,
     // The SESSION must have been authenticated with a second factor (TOTP step or passkey), still enrolled.
     strongAuth: (userId, sessionId) => {
-      const factor = accounts.sessionSecondFactor(sessionId);
+      const factor = accounts.sessionSecondFactor(sessionId, userId);
       return factor === 'totp' ? (accounts.mfaService?.enabledFor(userId) ?? false) : factor === 'passkey' ? passkeys.hasUsable(userId) : false;
     },
     priceReference: (symbol) => {
@@ -539,7 +539,17 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
       // The quote service refuses stale books: an ok quote is live at this moment.
       return result !== undefined && result.ok ? { price: result.quote.ask.toString(), observedAt: clock.now() } : null;
     },
-    audit: (event, context) => audit.record(event, context),
+    audit: (event, context) => {
+      audit.record(event, context);
+      const details = context.details;
+      if (event === 'live.release_gate_changed' && details?.open === false) {
+        void incidents.notify({
+          kind: 'live-release-gate',
+          severity: 'warning',
+          message: `LIVE release gate is closed (${details.venueEnv}): ${details.reasons}.`,
+        });
+      }
+    },
     // The compliance layer's gate (default wiring denies every live action).
     compliance: compliance.gate,
     ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),

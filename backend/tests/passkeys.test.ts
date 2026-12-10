@@ -409,6 +409,26 @@ describe('Passkeys through the real server', () => {
     assert.ok(notes.includes('Ключ доступа удалён'));
   });
 
+  it('passkey removal requires fresh proof for privileged actions on the retained session', async () => {
+    const owner = await register(stack);
+    const removed = await addPasskey(owner);
+    const retained = await addPasskey(owner);
+    const login = await post('/v1/auth/passkey', removed.authenticator.get(await loginOptions()));
+    assert.equal(login.status, 200);
+    const token = login.body.data.session.token as string;
+    const session = stack.app.accounts.authenticate(token);
+    assert.ok(session);
+    assert.equal(stack.app.accounts.sessionSecondFactor(session.sessionId, session.userId), 'passkey');
+
+    const response = await http(stack, `/v1/me/passkeys/${removed.passkey.id}`, json('DELETE', { password: owner.password }, {
+      authorization: `Bearer ${token}`,
+    }));
+    assert.equal(response.status, 200);
+    assert.deepEqual(response.body.data.passkeys.map((key: { id: string }) => key.id), [retained.passkey.id]);
+    assert.ok(stack.app.accounts.authenticate(token), 'ordinary session is retained');
+    assert.equal(stack.app.accounts.sessionSecondFactor(session.sessionId, session.userId), null);
+  });
+
   it('second step: a passkey instead of the TOTP code; codes keep working; another account\'s passkey does not', async () => {
     const user = await register(stack);
     const setup = await post('/v1/me/mfa/setup', { password: user.password }, user.auth);
