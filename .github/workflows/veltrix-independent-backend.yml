@@ -59,6 +59,7 @@ jobs:
   package-smoke:
     if: >-
       (github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/integration/veltrix-2.0-rc') || startsWith(github.ref, 'refs/heads/sol1/'))) ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/dev1/dot-backend/rc3-spot-backup-image') ||
       (github.event_name == 'pull_request' && startsWith(github.base_ref, 'integration/veltrix-2.0-rc')) ||
       (github.event_name == 'workflow_dispatch' && (startsWith(github.ref, 'refs/heads/integration/veltrix-2.0-rc') || startsWith(github.ref, 'refs/heads/sol1/')))
     runs-on: ubuntu-latest
@@ -68,6 +69,12 @@ jobs:
         with:
           persist-credentials: false
       - run: docker build -t veltrix:rc .
+      - name: Verify the Spot backup health command inside the built image
+        run: |
+          docker run --rm --interactive --network none --read-only --tmpfs /tmp:rw,nosuid,nodev \
+            --tmpfs /data:rw,nosuid,nodev --env VELTRIX_PACKAGED_BACKUP_HEALTH_TEST=1 \
+            --entrypoint node veltrix:rc --input-type=module \
+            < tools/deploy-check/spot-backup-health-built.test.mjs
       - name: Verify the packaged API and Web app with funds closed
         run: |
           export SERVER_SECRET="$(openssl rand -hex 32)"
