@@ -106,6 +106,9 @@ export function verifySpotBackupSchema(archive: DatabaseSync): void {
   if (applied.get(55) || objects.some(obj => obj.name.startsWith('exchange_spot_transfer'))) {
     requiredMigrations.push(MIGRATIONS.find(migration => migration.version === 55)!);
   }
+  if (applied.get(56) || objectNames.has('exchange_spot_orders_open_terms')) {
+    requiredMigrations.push(MIGRATIONS.find(migration => migration.version === 56)!);
+  }
   for (const migration of requiredMigrations) {
     if (applied.get(migration.version)?.name !== migration.name) {
       incompatible('missing or mismatched migration ' + migration.version);
