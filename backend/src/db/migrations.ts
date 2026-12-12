@@ -1543,4 +1543,35 @@ ALTER TABLE exchange_futures_funding_epochs ADD COLUMN scheduled_trade_sequences
   CHECK(scheduled_trade_sequences IS NULL OR (json_valid(scheduled_trade_sequences) AND json_type(scheduled_trade_sequences) = 'array'));
 `,
   },
+  {
+    version: 55,
+    name: 'Offline Spot internal transfer approvals',
+    sql: `
+CREATE TABLE exchange_spot_transfers (
+  reference TEXT PRIMARY KEY,
+  line INTEGER NOT NULL DEFAULT 0 CHECK(line = 0),
+  payload TEXT NOT NULL CHECK(json_valid(payload)),
+  owner_signature TEXT NOT NULL,
+  reviewer_signature TEXT NOT NULL,
+  committed_at INTEGER NOT NULL CHECK(committed_at >= 0),
+  FOREIGN KEY(reference, line) REFERENCES exchange_spot_journal(reference, line) DEFERRABLE INITIALLY DEFERRED
+) STRICT;
+CREATE TRIGGER spot_transfer_no_update BEFORE UPDATE ON exchange_spot_transfers
+BEGIN SELECT RAISE(ABORT, 'Immutable transfer'); END;
+CREATE TRIGGER spot_transfer_no_delete BEFORE DELETE ON exchange_spot_transfers
+BEGIN SELECT RAISE(ABORT, 'Immutable transfer'); END;
+CREATE TRIGGER spot_transfer_no_replace BEFORE INSERT ON exchange_spot_transfers
+WHEN EXISTS (SELECT 1 FROM exchange_spot_transfers WHERE reference = NEW.reference)
+BEGIN SELECT RAISE(ABORT, 'Duplicate transfer'); END;
+CREATE TRIGGER spot_transfer_require_approval BEFORE INSERT ON exchange_spot_journal
+WHEN NEW.reference GLOB 'sandbox-transfer:*' AND NOT EXISTS (
+  SELECT 1 FROM exchange_spot_transfers WHERE reference = NEW.reference AND NEW.line = 0
+    AND NEW.from_bucket = 'AVAILABLE' AND NEW.to_bucket = 'AVAILABLE'
+    AND NEW.from_account = json_extract(payload, '$.sender')
+    AND NEW.to_account = json_extract(payload, '$.recipient')
+    AND NEW.asset = json_extract(payload, '$.asset') AND NEW.amount = json_extract(payload, '$.amount')
+)
+BEGIN SELECT RAISE(ABORT, 'Missing transfer approval'); END;
+`,
+  },
 ];

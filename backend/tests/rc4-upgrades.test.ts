@@ -47,7 +47,7 @@ for (const fixture of [
 
     const upgrade = new Database(path);
     try {
-      assert.deepEqual(migrate(upgrade, () => 2), { applied: fixture.missing, version: 54 });
+      assert.deepEqual(migrate(upgrade, () => 2), { applied: [...fixture.missing, 55], version: 55 });
       for (const index of combinedIndexes) {
         assert.ok(upgrade.get("SELECT name FROM sqlite_schema WHERE type = 'index' AND name = ?", index), index);
       }
@@ -70,6 +70,6 @@ for (const fixture of [
       assert.equal(restart.get('PRAGMA integrity_check')?.integrity_check, 'ok');
       restart.exec('PRAGMA journal_mode = DELETE');
     } finally { restart.close(); }
-    assert.equal(verifyBackup(path, { requireSpot: true }).schemaVersion, 54);
+    assert.equal(verifyBackup(path, { requireSpot: true }).schemaVersion, 55);
   });
 }
