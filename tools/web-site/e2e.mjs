@@ -189,7 +189,26 @@ await step('CoinGecko outage preserves the balance, shortcuts and trading pairs'
 });
 
 await step('desktop layout: sidebar with five primary sections and a two-column dashboard', async () => {
-  for (const name of ['Главная', 'Рынки', 'Торговля', 'Активы', /^Сервисы/]) await page.getByRole('link', { name, exact: true }).waitFor();
+  const navigation = page.getByRole('navigation');
+  const sections = [
+    ['VeltriX — главная', '/'], ['Главная', '/'], ['Рынки', '/markets'],
+    ['Торговля', '/trade'], ['Активы', '/assets'], [/^Сервисы/, '/services'],
+  ];
+  for (const [name, path] of sections) {
+    const link = navigation.getByRole('link', { name, exact: true });
+    const hasDestination = await link.evaluate((node, expected) =>
+      node instanceof HTMLAnchorElement && node.hasAttribute('href') && new URL(node.href).pathname === expected, path);
+    if (!hasDestination) throw new Error(`Sidebar link has no browser destination: ${path}`);
+  }
+  const home = navigation.getByRole('link', { name: 'Главная', exact: true });
+  const markets = navigation.getByRole('link', { name: 'Рынки', exact: true });
+  if (await home.getAttribute('aria-current') !== 'page') throw new Error('Sidebar does not announce Home as the current page');
+  await markets.press('Enter');
+  await page.waitForURL((url) => url.pathname === '/markets');
+  await markets.and(navigation.locator('[aria-current="page"]')).waitFor();
+  if (await home.getAttribute('aria-current') !== null) throw new Error('Sidebar announces more than one current page');
+  await navigation.getByRole('link', { name: 'VeltriX — главная', exact: true }).press('Enter');
+  await page.waitForURL((url) => url.pathname === '/');
   await text('КАПИТАЛИЗАЦИЯ РЫНКА').waitFor({ timeout: 15_000 });
   await page.waitForTimeout(800);
   await shot('02-dashboard-desktop');
@@ -205,6 +224,9 @@ await step('search finds settings and assets while financial products remain clo
   await search.fill('bitcoin');
   await page.getByRole('button', { name: 'Bitcoin', exact: true }).click();
   await page.waitForURL((url) => url.pathname === '/coin/bitcoin');
+  const navigation = page.getByRole('navigation');
+  await navigation.getByRole('link', { name: 'Рынки', exact: true })
+    .and(navigation.locator('[aria-current="location"]')).waitFor();
   await page.getByRole('link', { name: /^Сервисы/ }).click();
   await search.fill('P2P');
   await page.getByText('Недоступно', { exact: true }).waitFor();
@@ -236,6 +258,8 @@ await step('VeltriX spot, futures and asset screens keep native operations separ
   };
   await page.getByRole('link', { name: 'Торговля', exact: true }).click();
   await page.getByRole('heading', { name: 'Спот VeltriX' }).waitFor({ timeout: 15_000 });
+  await page.getByRole('button', { name: 'Bitcoin', exact: true }).waitFor();
+  await shot('VeltriX-Spot-desktop');
   page.on('request', record);
   try {
     await page.getByRole('tab', { name: 'Фьючерсы', exact: true }).click();
@@ -392,6 +416,7 @@ await step('market watchlist: save without opening the coin, filter and restore 
   if (await page.getByRole('button', { name: 'Добавить в избранное: Ethereum', exact: true }).count()) {
     throw new Error('Untracked asset appears in the watchlist');
   }
+  await shot('VeltriX-Watchlist-desktop');
   await page.reload();
   await watchlist.click();
   await remove.waitFor();
@@ -481,6 +506,9 @@ await step('sign out clears the cookie; the landing is back', async () => {
   await page.goto(`${BASE}/`);
   await page.getByRole('link', { name: /^Сервисы/ }).click();
   await page.getByRole('button', { name: 'Профиль', exact: true }).click();
+  await page.getByRole('heading', { name: 'Профиль', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Уведомления', exact: true }).waitFor();
+  await shot('VeltriX-Profile-desktop');
   await page.getByRole('button', { name: /Выйти/ }).first().click();
   const dialog = page.getByRole('alertdialog');
   if (await dialog.isVisible().catch(() => false)) await dialog.getByRole('button', { name: /Выйти/ }).last().click();
@@ -497,6 +525,8 @@ for (const [label, viewport] of [
 ]) {
   const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1, locale: 'ru-RU', hasTouch: label === 'phone', isMobile: label === 'phone' });
   const p = await ctx.newPage();
+  const layoutName = label === 'phone' ? 'Mobile' : 'Tablet';
+  const capture = (name) => p.screenshot({ path: join(screens, `VeltriX-${name}-${layoutName}.png`) });
   watch(p, label);
   await step(`${label} ${viewport.width}×${viewport.height}: landing, sign-in, bottom tabs, terminal in one column, no horizontal overflow`, async () => {
     await p.goto(`${BASE}/`);
@@ -506,7 +536,12 @@ for (const [label, viewport] of [
     await p.getByLabel('Почта').fill(email);
     await p.getByLabel('Пароль', { exact: true }).fill(password);
     await p.getByRole('button', { name: 'Войти', exact: true }).last().click();
-    await p.getByText('Демо-счёт').first().waitFor({ timeout: 20_000 });
+    await p.getByRole('heading', { name: /^Демо-счёт \(/ }).waitFor({ timeout: 20_000 });
+    await capture('Home');
+    await p.getByRole('tab', { name: 'Рынки' }).click();
+    await p.getByRole('button', { name: 'Добавить в избранное: Bitcoin', exact: true }).waitFor();
+    await capture('Market');
+    await p.getByRole('tab', { name: 'Главная' }).click();
     if (label === 'phone') {
       const market = '**/v1/cg/**';
       simulatingOutage = true;
@@ -524,10 +559,10 @@ for (const [label, viewport] of [
         });
         if (!unblocked) throw new Error('The market panel covers a home shortcut');
         await p.getByRole('button', { name: /BTC\/USDT.*DEMO/ }).waitFor({ timeout: 15_000 });
-        await p.screenshot({ path: join(screens, 'VeltriX-Home-Mobile.png') });
+        await p.screenshot({ path: join(screens, 'VeltriX-Home-Mobile-Offline.png') });
         await p.getByRole('tab', { name: 'Рынки' }).click();
         await p.getByRole('button', { name: /SOL\/USDT.*DEMO/ }).waitFor({ timeout: 15_000 });
-        await p.screenshot({ path: join(screens, 'VeltriX-Market-Mobile.png') });
+        await p.screenshot({ path: join(screens, 'VeltriX-Market-Mobile-Offline.png') });
       } finally {
         await p.unroute(market);
         simulatingOutage = false;
@@ -543,6 +578,26 @@ for (const [label, viewport] of [
       await p.getByText('Обращение передано в поддержку', { exact: true }).waitFor({ timeout: 15_000 });
       await p.screenshot({ path: join(screens, 'VeltriX-Support-Mobile.png') });
       await p.getByRole('button', { name: 'Назад', exact: true }).click();
+    }
+    await p.getByRole('tab', { name: 'Активы' }).click();
+    await p.getByRole('heading', { name: 'Активы VeltriX' }).waitFor();
+    await p.getByRole('button', { name: 'Открыть демо-портфель', exact: true }).waitFor();
+    await capture('Assets');
+    await p.getByRole('tab', { name: /^Сервисы/ }).click();
+    await p.getByRole('button', { name: 'Профиль', exact: true }).click();
+    await p.getByRole('heading', { name: 'Профиль', exact: true }).waitFor();
+    await p.getByRole('button', { name: 'Уведомления', exact: true }).waitFor();
+    await capture('Profile');
+    if (label === 'phone') {
+      await p.getByRole('button', { name: 'Изменить имя', exact: true }).click();
+      const profileName = p.getByLabel('Имя', { exact: true });
+      await profileName.waitFor();
+      if (!(await profileName.evaluate(node => {
+        const bounds = node.getBoundingClientRect();
+        return bounds.top >= 0 && bounds.bottom <= window.innerHeight;
+      }))) throw new Error('Profile editor opened outside the viewport');
+      await p.getByRole('button', { name: 'Отмена', exact: true }).click();
+      await profileName.waitFor({ state: 'hidden' });
     }
     await p.getByRole('tab', { name: 'Торговля' }).click();
     await p.getByRole('heading', { name: 'Спот VeltriX' }).waitFor({ timeout: 15_000 });

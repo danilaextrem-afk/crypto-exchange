@@ -3,7 +3,7 @@
  * props the VeltriX screens use; it is not a general react-native-web.
  */
 import { Children, createContext, forwardRef, isValidElement, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
-import type { CSSProperties, ReactNode } from 'react';
+import type { CSSProperties, KeyboardEvent, MouseEvent, ReactNode } from 'react';
 import { alerts } from './bus';
 import type { AlertButton } from './bus';
 
@@ -50,7 +50,9 @@ function a11y(props: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   if (typeof props.accessibilityLabel === 'string') out['aria-label'] = props.accessibilityLabel;
   if (typeof props.testID === 'string') out['data-testid'] = props.testID;
-  if (typeof props.accessibilityRole === 'string' && ROLE[props.accessibilityRole]) out.role = ROLE[props.accessibilityRole];
+  if (typeof props.role === 'string') out.role = props.role;
+  else if (typeof props.accessibilityRole === 'string' && ROLE[props.accessibilityRole]) out.role = ROLE[props.accessibilityRole];
+  if (typeof props['aria-current'] === 'string') out['aria-current'] = props['aria-current'];
   const state = props.accessibilityState as Record<string, boolean> | undefined;
   if (state?.disabled) out['aria-disabled'] = true;
   if (state?.selected !== undefined) out['aria-pressed'] = state.selected;
@@ -162,26 +164,43 @@ export function Text({ style, children, numberOfLines, onPress, adjustsFontSizeT
   return <InText.Provider value={true}>{nested ? <span {...props}>{children}</span> : <div ref={fitRef as never} {...props}>{children}</div>}</InText.Provider>;
 }
 
-export function Pressable({ style, children, onPress, disabled, ...rest }: BaseProps & { onPress?: () => void; disabled?: boolean }) {
+export function Pressable({ style, children, onPress, disabled, href, ...rest }: BaseProps & { onPress?: () => void; disabled?: boolean; href?: string }) {
   const [pressed, setPressed] = useState(false);
   const resolved = typeof style === 'function' ? (style as (s: { pressed: boolean }) => unknown)({ pressed }) : style;
   const fire = (e?: { stopPropagation(): void }) => { e?.stopPropagation(); if (!disabled) onPress?.(); };
+  const Tag = href === undefined ? 'div' : 'a';
   return (
-    <div
+    <Tag
+      href={href}
       className="rn-v rn-press"
-      role="button"
+      role={href === undefined ? 'button' : undefined}
       tabIndex={disabled ? -1 : 0}
       aria-disabled={disabled ? true : undefined}
-      style={{ ...toCss(flattenStyle(resolved)), cursor: disabled ? 'default' : 'pointer' }}
+      style={{ ...toCss(flattenStyle(resolved)), cursor: disabled ? 'default' : 'pointer', textDecoration: href === undefined ? undefined : 'none' }}
       onPointerDown={() => setPressed(true)}
       onPointerUp={() => setPressed(false)}
       onPointerLeave={() => setPressed(false)}
-      onClick={fire}
-      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fire(); } }}
+      onClick={(event: MouseEvent<HTMLElement>) => {
+        if (href !== undefined) {
+          if (disabled) {
+            event.preventDefault();
+            return;
+          }
+          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+          event.preventDefault();
+        }
+        fire(event);
+      }}
+      onKeyDown={href === undefined ? (event: KeyboardEvent<HTMLElement>) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          fire();
+        }
+      } : undefined}
       {...a11y(rest)}
     >
       {typeof children === 'function' ? (children as (s: { pressed: boolean }) => ReactNode)({ pressed }) : children}
-    </div>
+    </Tag>
   );
 }
 export const TouchableOpacity = Pressable;

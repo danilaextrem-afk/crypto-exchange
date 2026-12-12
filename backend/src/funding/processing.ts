@@ -65,7 +65,14 @@ export function advanceDeposit(op: DepositOperation, transfer: ChainTransfer | n
   const gone = transfer === null || !transfer.canonical;
   if (op.status === 'CREDITED') {
     // Finality was reached and the user already has the funds. A later disappearance is not undone by a robot.
-    return gone ? { operation: { ...op, status: 'REVIEW' }, effects: [], note: 'the transfer disappeared from the chain AFTER it was credited: manual review' } : same(null);
+    if (gone) return { operation: { ...op, status: 'REVIEW' }, effects: [], note: 'the transfer disappeared from the chain AFTER it was credited: manual review' };
+    if (!validConfirmationCounts(transfer.confirmations, chain.finality)) {
+      return { operation: { ...op, status: 'REVIEW' }, effects: [], note: 'invalid confirmation counts after credit: manual review' };
+    }
+    if (transfer.confirmations < chain.finality) {
+      return { operation: { ...op, status: 'REVIEW', confirmations: transfer.confirmations }, effects: [], note: 'the credited transfer lost finality: manual review' };
+    }
+    return same(null);
   }
   if (gone) return { operation: { ...op, status: 'DROPPED', confirmations: 0 }, effects: [], note: 'the transfer was dropped by the chain before finality: nothing was credited' };
   if (!validConfirmationCounts(transfer.confirmations, chain.finality)) return same('invalid confirmation counts: nothing was credited');
@@ -138,6 +145,10 @@ export function admitsSandboxWithdrawal(
 export function requestWithdrawal(request: WithdrawalRequest, rules: WithdrawalRules, chain: Pick<ChainAdapter, 'isValidAddress'>): Step<WithdrawalOperation> {
   const base = { operationId: request.operationId, asset: request.asset, address: request.address, amount: request.amount, fee: rules.fee, txId: null };
   const reject = (note: string): Step<WithdrawalOperation> => ({ operation: { ...base, status: 'REJECTED' }, effects: [], note });
+  if (rules.minAmount.isNegative() || !rules.maxAmount.isPositive() ||
+      rules.minAmount.gt(rules.maxAmount) || rules.dailyRemaining.isNegative() || rules.fee.isNegative()) {
+    return reject('invalid withdrawal policy');
+  }
   if (!/^[A-Za-z0-9_-]{8,64}$/.test(request.operationId)) return reject('invalid operation id');
   if (!chain.isValidAddress(request.address)) return reject('the address is not valid for this network');
   if (!request.amount.isPositive()) return reject('the amount must be positive');
@@ -149,6 +160,15 @@ export function requestWithdrawal(request: WithdrawalRequest, rules: WithdrawalR
   return { operation: { ...base, status: 'HELD' }, effects: [{ kind: 'HOLD', asset: request.asset, amount: request.amount }], note: null };
 }
 
+// Stored state may be restored or supplied by a local operator: reject invalid monetary
+// fields before sending, settling, or releasing funds. Do not automatically repair a hold.
+function validWithdrawalAmounts(op: WithdrawalOperation): boolean {
+  return op.amount instanceof Decimal && op.fee instanceof Decimal &&
+    op.amount.isPositive() && !op.fee.isNegative() && op.amount.gt(op.fee);
+}
+
+const INVALID_WITHDRAWAL_NOTE = 'invalid recorded withdrawal amounts: manual review; funds remain held';
+
 /**
  * Sends a held withdrawal. Persist the returned operation before retrying or observing it.
  * A missing acknowledgement is not proof of failure; never retry or release it automatically.
@@ -157,6 +177,7 @@ export function broadcastWithdrawal(op: WithdrawalOperation, chain: Pick<ChainAd
   const unknownNote = 'broadcast outcome unknown: manual review; funds remain held';
   if (op.status === 'BROADCAST_UNKNOWN') return { operation: op, effects: [], note: unknownNote };
   if (op.status !== 'HELD') return { operation: op, effects: [], note: op.status === 'BROADCAST' || op.status === 'COMPLETED' ? 'already sent' : 'not held' };
+  if (!validWithdrawalAmounts(op)) return { operation: op, effects: [], note: INVALID_WITHDRAWAL_NOTE };
   try {
     const { txId } = chain.broadcast(op.operationId, op.asset, op.address, op.amount.sub(op.fee));
     if (typeof txId === 'string' && txId.trim() !== '') {
@@ -173,6 +194,7 @@ export function broadcastWithdrawal(op: WithdrawalOperation, chain: Pick<ChainAd
 /** The chain was looked at again for a sent withdrawal. */
 export function advanceWithdrawal(op: WithdrawalOperation, transfer: ChainTransfer | null, chain: Pick<ChainAdapter, 'finality'>): Step<WithdrawalOperation> {
   if (op.status !== 'BROADCAST') return { operation: op, effects: [], note: null };
+  if (!validWithdrawalAmounts(op)) return { operation: op, effects: [], note: INVALID_WITHDRAWAL_NOTE };
   if (transfer === null || !transfer.canonical) return { operation: op, effects: [], note: 'not on the chain yet (or dropped): still held, a person decides about a re-send' };
   if (!matchesTransfer(transfer, op.txId, op.asset, op.address, op.amount.sub(op.fee))) {
     return { operation: op, effects: [], note: 'withdrawal observation differs from the recorded transfer: manual review; funds remain held' };
@@ -195,6 +217,7 @@ export function reviewUnknownWithdrawal(
 ): Step<WithdrawalOperation> {
   const same = (note: string | null): Step<WithdrawalOperation> => ({ operation: op, effects: [], note });
   if (op.status !== 'BROADCAST_UNKNOWN') return same(null);
+  if (!validWithdrawalAmounts(op)) return same(INVALID_WITHDRAWAL_NOTE);
   if (!chain.sandbox) return same('review requires the sandbox adapter: funds remain held');
   let proof: BroadcastAssociation | null;
   let transfer: ChainTransfer | null;

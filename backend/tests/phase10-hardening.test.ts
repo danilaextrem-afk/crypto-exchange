@@ -712,6 +712,37 @@ describe('8b. HealthWatcher: what the app reports on its own', () => {
     assert.deepEqual(sent, ['error-burst:critical']);
   });
 
+  it('a closed LIVE release gate records one audit event and sends one sanitized notice', async () => {
+    const bybit = new FakeBybitServer({ deltaIntervalMs: 50 });
+    const notices: Array<{ kind: string; severity: string; text: string }> = [];
+    const stack = await startStack(await bybit.start(), {
+      LIVE_TRADING_ENABLED: 'true',
+      INCIDENT_WEBHOOK_URL: 'https://hooks.example.invalid/services/fixture',
+    }, silentLogger, {
+      fetchImpl: async (url, init) => {
+        if (url.startsWith('https://hooks.example.invalid/')) {
+          notices.push(JSON.parse(String(init.body)));
+          return new Response('ok');
+        }
+        return new Response('{}', { status: 404 });
+      },
+    });
+    try {
+      await waitFor(() => notices.some(({ kind }) => kind === 'live-release-gate'), 2_000, 'LIVE gate incident');
+      await stack.app.live.tick();
+      await stack.app.live.tick();
+      const gateNotices = notices.filter(({ kind }) => kind === 'live-release-gate');
+      assert.equal(gateNotices.length, 1);
+      assert.equal(gateNotices[0]?.severity, 'warning');
+      assert.match(gateNotices[0]?.text ?? '', /GATES_FILE_MISSING/);
+      assert.doesNotMatch(gateNotices[0]?.text ?? '', /example|services|fixture/);
+      assert.equal(stack.app.audit.count('live.release_gate_changed', 60_000), 1);
+    } finally {
+      await stack.app.stop();
+      await bybit.stop();
+    }
+  });
+
   it('wired into the real app: a failing scheduled backup tells the operator through the webhook', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'vx-inc-'));
     writeFileSync(join(dir, 'a-file'), 'x'); // a directory cannot be created below a file: the backup must fail

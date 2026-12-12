@@ -1,10 +1,19 @@
 appId: com.veltrix.app
 ---
-- launchApp:
-    clearState: true
-- extendedWaitUntil:
-    visible: "У меня есть аккаунт"
-    timeout: 90000
+# Android can finish removing the previous task after pm clear returns. Give the launcher
+# time to settle, and retry the launch without clearing state or skipping the signed-out check.
+- stopApp
+- clearState
+- waitForAnimationToEnd:
+    timeout: 5000
+- retry:
+    maxRetries: 1
+    commands:
+      - launchApp:
+          stopApp: false
+      - extendedWaitUntil:
+          visible: "У меня есть аккаунт"
+          timeout: 30000
 - tapOn: "У меня есть аккаунт"
 - tapOn: "Почта"
 - inputText: "alice@example.com"
@@ -16,6 +25,10 @@ appId: com.veltrix.app
     visible: "Торговля"
     timeout: 60000
 - tapOn: "Торговля"
+- extendedWaitUntil:
+    visible: "Спот VeltriX"
+    timeout: 30000
+- takeScreenshot: shell-trade
 - scrollUntilVisible:
     element: "0,012"
     centerElement: true
@@ -43,6 +56,20 @@ appId: com.veltrix.app
     centerElement: true
     timeout: 60000
 - tapOn: "Профиль"
+- takeScreenshot: shell-profile
+- scrollUntilVisible:
+    element: "Изменить имя"
+    centerElement: true
+    timeout: 60000
+- tapOn: "Изменить имя"
+- hideKeyboard
+- scrollUntilVisible:
+    element: "Сохранить"
+    centerElement: true
+    timeout: 30000
+- assertVisible: "Имя"
+- tapOn: "Отмена"
+- assertNotVisible: "Сохранить"
 - scrollUntilVisible:
     element: "Выйти.*"
     centerElement: true
@@ -90,7 +117,7 @@ appId: com.veltrix.app
     timeout: 60000
 - tapOn: "Отправить тестовую заявку"
 - extendedWaitUntil:
-    visible: "Тестовая заявка № .* обработана."
+    visible: "№ .*: Неисполненный остаток размещён в стакане."
     timeout: 30000
 - takeScreenshot: bob-limit-submitted
 - scrollUntilVisible:

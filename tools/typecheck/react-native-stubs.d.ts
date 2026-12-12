@@ -75,7 +75,8 @@ declare module 'react-native' {
   export const View: (props: Props) => any;
   export const Text: (props: Props) => any;
   type StyleValue = object | readonly unknown[] | null | false | undefined;
-  export const Pressable: (props: Handlers & { style?: StyleValue | ((state: { pressed: boolean }) => StyleValue); children?: unknown; [prop: string]: any }) => any;
+  export type PressableProps = Handlers & { style?: StyleValue | ((state: { pressed: boolean }) => StyleValue); children?: unknown; [prop: string]: any };
+  export const Pressable: (props: PressableProps) => any;
   export interface ScrollView { scrollTo(options: { x?: number; y?: number; animated?: boolean }): void; scrollToEnd(options?: { animated?: boolean }): void }
   export const ScrollView: Loose;
   export const TextInput: (props: Props) => any;
@@ -180,12 +181,14 @@ declare module '@expo/vector-icons/MaterialIcons' {
   export default Icon;
 }
 declare module 'expo-router' {
+  export type Href = string | { pathname: string; params?: Record<string, string> };
+  export function Link(props: { href: Href; asChild?: boolean; children?: unknown }): any;
   export const Tabs: ((props: any) => any) & { Screen: (props: any) => any };
   export const Stack: ((props: any) => any) & { Screen: (props: any) => any };
   export interface Router {
-    push(href: string | { pathname: string; params?: Record<string, string> }): void;
-    replace(href: string | { pathname: string; params?: Record<string, string> }): void;
-    navigate(href: string | { pathname: string; params?: Record<string, string> }): void;
+    push(href: Href): void;
+    replace(href: Href): void;
+    navigate(href: Href): void;
     back(): void;
     canGoBack(): boolean;
   }
@@ -216,4 +219,11 @@ declare module 'expo-local-authentication' {
   export function supportedAuthenticationTypesAsync(): Promise<number[]>;
   export function getEnrolledLevelAsync(): Promise<SecurityLevel>;
   export function authenticateAsync(options?: { promptMessage?: string; cancelLabel?: string; disableDeviceFallback?: boolean }): Promise<{ success: boolean; error?: string }>;
+}
+
+// Metro resolves static image assets to an opaque native resource identifier.
+declare function require(asset: `${string}.png`): number;
+declare module 'expo-haptics' {
+  export enum ImpactFeedbackStyle { Light = 'light', Medium = 'medium', Heavy = 'heavy', Rigid = 'rigid', Soft = 'soft' }
+  export function impactAsync(style?: ImpactFeedbackStyle): Promise<void>;
 }

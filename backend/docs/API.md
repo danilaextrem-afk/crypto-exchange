@@ -24,11 +24,17 @@
 
 ### `GET /v1/exchange/availability`
 
-Публичный статус собственных возможностей VeltriX. В `data` возвращаются `version: 1` и `capabilities` с ключами `spot`, `futures`, `funding`, `deposits`, `withdrawals`, `transfers`. Вне локального sandbox все возможности закрыты. В sandbox `spot` доступен для лимитных заявок вне режима обслуживания. Формат закреплён в [JSON Schema](../../docs/exchange/independent-v1.schemas.json).
+Публичный статус собственных возможностей VeltriX. В `data` возвращаются `version: 1` и `capabilities` с ключами `spot`, `futures`, `funding`, `deposits`, `withdrawals`, `transfers`. Вне локального sandbox все возможности закрыты. В sandbox режим обслуживания закрывает `spot` с причиной `MAINTENANCE`, а аварийная остановка или недоступное состояние подключённой политики закрывают его с причиной `UPSTREAM_UNAVAILABLE`. Полный перечень причин приведён в [контракте независимой биржи](../../docs/exchange/INDEPENDENT-API-V1.md), формат закреплён в [JSON Schema](../../docs/exchange/independent-v1.schemas.json).
+
+### 🔒 `GET /v1/exchange/futures/instruments`
+
+Читает проверенные настройки единственного синтетического контракта в явно подключённой локальной лаборатории Futures. В `data` возвращается `{ version: 1, mode: "SANDBOX", items: [{ symbol, tickSize, lotSize, minPrice, maxPrice, leverage, feePercent, quoteScale }] }`. Шаги, границы цены и ставка комиссии передаются десятичными строками. `leverage` и `quoteScale` — целые числа. Ответ не кешируется и не содержит данных аккаунта.
+
+В лаборатории `GET /v1/exchange/availability` дополнительно возвращает `data.futuresInstrumentsAvailable: true`. Без лаборатории поле отсутствует, а маршрут каталога возвращает `404 NOT_FOUND`. Каталог правил доступен в режиме обслуживания. Торговая возможность `futures` остаётся закрытой. Маршрут не принимает заявки и не выдаёт балансы или позиции. Формат ответа закреплён в [схеме FuturesInstruments](../../docs/exchange/independent-v1.schemas.json#/$defs/FuturesInstruments).
 
 ### `GET /v1/exchange/markets`
 
-Публичный каталог независимых инструментов в локальном sandbox. Возвращает `data.items` с параметрами цены и количества в десятичных строках. Состояние `AVAILABLE` в каталоге разрешает чтение стакана. Вне sandbox возвращает `503 FEATURE_DISABLED`. Код причины и пример запуска описаны в [контракте независимой биржи](../../docs/exchange/INDEPENDENT-API-V1.md).
+Публичный каталог независимых инструментов в локальном sandbox. Возвращает `data.items` с параметрами цены и количества в десятичных строках. Поля `makerFeePercent` и `takerFeePercent` — ставки комиссии в процентах, десятичными строками из расчётного движка. Состояние `AVAILABLE` в каталоге разрешает чтение стакана. Вне sandbox возвращает `503 FEATURE_DISABLED`. Код причины и пример запуска описаны в [контракте независимой биржи](../../docs/exchange/INDEPENDENT-API-V1.md).
 
 ### `GET /v1/exchange/markets/{id}/book`
 
@@ -46,9 +52,21 @@
 
 Только локальный sandbox. Возвращает `data.balances` с доступным и зарезервированным количеством по каждому активу независимого спота.
 
+### 🔒 `GET /v1/exchange/spot/account-view`
+
+Только локальный независимый sandbox. Атомарный снимок балансов и последних заявок текущего пользователя: `{ balances, serverTime, orders: { items, nextCursor }, valuation: { quoteAsset, marks } }`. Параметр `limit` — от 1 до 200 (по умолчанию 5). Для более старых заявок используйте `nextCursor` в запросе истории. Для каждой настроенной пары valuation.marks содержит symbol, base, price и executedAt последнего исполненного трейда; до первого исполнения цена и время равны null. Вместе с собственными балансами это позволяет показать ориентировочную стоимость тестового портфеля. Клиент исключает отсутствующие, будущие и старше 24 часов цены из суммы, явно отмечая частичную оценку. Ответ не кешируется. Реальные средства и чужие счета недоступны.
+
+### 🔒 `GET /v1/exchange/spot/portfolio-history`, `POST /v1/exchange/spot/portfolio-history`
+
+Только локальный sandbox. GET читает сохранённые дневные оценки текущего аккаунта без записи; POST с пустым JSON-объектом сохраняет текущую оценку на сервере, заменяя более ранний снимок того же UTC-дня. Возвращает `{ quoteAsset, serverTime, items: [{ day, capturedAt, subtotal, unpriced }], autoCapture }` (не более 90 записей по возрастанию UTC-дней). Никаких передаваемых клиентом цен, дат или сумм. Устаревшие и отсутствующие цены исключаются, частичная оценка отражается в `unpriced`. История не заполняется задним числом, не является прибылью. При удалении аккаунта записи удаляются; запросы не кешируются.
+
+### 🔒 `PATCH /v1/exchange/spot/portfolio-history/auto`
+
+Только локальный sandbox. Тело `{ enabled: boolean }`; возвращает историю с сохранённой настройкой `autoCapture`. По умолчанию выключено. Сервер сохраняет не более одного дневного снимка по расписанию, даже если приложение закрыто. Уже сохранённый снимок дня не перезаписывается автоматически. Скрытые балансы, приостановленный аккаунт и обслуживание препятствуют автосохранению; выключение доступно при обслуживании. Пропущенные дни не восстанавливаются. Выключение не удаляет сохранённые снимки.
+
 ### 🔒 `GET /v1/exchange/spot/executions`
 
-Собственные исполнения аккаунта в локальном sandbox, от новых к старым. Возвращает `data.items` и `data.nextCursor`. Передайте `before` из предыдущего ответа. `limit` от 1 до 200, по умолчанию 50. В каждом исполнении есть собственный `orderId`, сторона, роль, валовая цена и количество, фактическая комиссия `fee` и её актив `feeAsset`.
+Собственные исполнения аккаунта в локальном sandbox, от новых к старым. Возвращает `data.items` и `data.nextCursor`. Передайте `before` из предыдущего ответа. `limit` от 1 до 200, по умолчанию 50. Необязательные фильтры: `symbol` (настроенная пара), `side` (`BUY` или `SELL`), `role` (`maker` или `taker`). Они объединяются через AND и применяются до пагинации. Для следующей страницы сохраняйте те же фильтры. Некорректные фильтры возвращают 400, неизвестная пара — 404. В каждом исполнении есть собственный `orderId`, сторона, роль, валовая цена и количество, фактическая комиссия `fee` и её актив `feeAsset`.
 
 ### 🔒 `GET /v1/exchange/spot/orders`
 
@@ -60,11 +78,11 @@
 
 ### 🔒 `POST /v1/exchange/spot/orders`
 
-Только локальный sandbox. Тело `{ clientRequestId, symbol, type, side, limitPrice, quantity, timeInForce }`. Тип `LIMIT`, цена и количество — десятичные строки. Возвращает квитанцию очереди с HTTP 202 для ожидающей команды или HTTP 200 при повторе обработанной команды. Другие параметры с тем же ключом возвращают `409 IDEMPOTENCY_CONFLICT`.
+Только локальный sandbox. Тело `{ clientRequestId, symbol, type, side, limitPrice, quantity, timeInForce }`. Тип `LIMIT`, цена и количество — десятичные строки. Возвращает квитанцию очереди с HTTP 202 для ожидающей команды или HTTP 200 при повторе обработанной команды. Другие параметры с тем же ключом возвращают `409 IDEMPOTENCY_CONFLICT`. При аварийной остановке новые команды получают `503 UPSTREAM_UNAVAILABLE`, а ранее принятые квитанции доступны.
 
 ### 🔒 `POST /v1/exchange/spot/orders/{id}/cancel`
 
-Только локальный sandbox. Тело `{ clientRequestId }`. Команда отмены попадает в ту же очередь и работает в режиме обслуживания. Расчёт проверяет владельца заявки.
+Только локальный sandbox. Тело `{ clientRequestId }`. Команда отмены попадает в ту же очередь и работает в режиме обслуживания. При аварийной остановке новая отмена получает `503 UPSTREAM_UNAVAILABLE`. Расчёт проверяет владельца заявки.
 
 ### 🔒 `GET /v1/exchange/spot/commands/{id}`
 
@@ -678,7 +696,9 @@ Phase 12. Только с `OPS_TOKEN` (как остальные `/v1/ops/*`). �
 
 Архитектура — `docs/live/LIVE-ARCHITECTURE.md`, ворота — `docs/live/RELEASE-GATES.md`. Ответы: `{ "ok": true, "data": { "mode": "LIVE", … } }`. Все суммы — как их сообщила биржа (`source: "venue-reported"`) со временем получения. Типы LIVE отдельные от DEMO (`src/live-trading/types.ts`), таблицы — `live_*`.
 
-**Ворота на каждом запросе.** Глобальные: `LIVE_TRADING_ENABLED=true`, подписанный файл ворот (`LIVE_GATES_FILE`), флаг `live_trading`. Пользовательские: привязанный аккаунт биржи, 2FA или passkey, разрешение комплаенса для действия (`live.link_account`, `live.trade_spot`, `live.trade_derivatives`; по умолчанию — отказ). Закрыто → `403 LIVE_TRADING_CLOSED`, `details.reasons: [{ code, gate?, compliance? }]`, где `code`: `LIVE_ENV_DISABLED`, `GATES_FILE_MISSING`, `GATES_FILE_INVALID`, `GATES_FILE_HASH_MISMATCH`, `GATES_PUBLIC_KEY_MISSING`, `GATES_SIGNATURE_MISSING`, `GATES_SIGNATURE_INVALID` (файл ворот подписывается отдельной подписью Ed25519, ключ — `LIVE_GATES_PUBLIC_KEY`), `GATES_ENV_MISMATCH`, `GATE_NOT_PASSED` (с `gate`), `FLAG_LIVE_TRADING_OFF`, `ACCOUNT_NOT_LINKED`, `STRONG_AUTH_REQUIRED` (сам этот сеанс должен быть открыт со вторым фактором — кодом 2FA или passkey; одного подключённого 2FA мало), `COMPLIANCE_DENIED` (с публичными причинами комплаенса, например `KYC_NOT_STARTED`, `JURISDICTION_NOT_ALLOWED`, `ACCOUNT_UNDER_REVIEW`). В биржу при этом ничего не отправляется. Исключения без релизных ворот — `GET /v1/live/status`, `DELETE /v1/live/links/{id}` (ничего не отправляют в биржу) и отмена уже существующих своих заявок (`POST /v1/live/orders/{id}/cancel`, `POST /v1/live/links/{id}/cancel-all`): она снижает риск и работает и после выключения флага `live_trading` («аварийный выключатель») или закрытия пользовательских ворот; в биржу отмена уходит, только пока LIVE включён в окружении и файл ворот действителен. Создание и изменение заявок при закрытых воротах невозможны.
+**Ворота на каждом запросе.** Глобальные: `LIVE_TRADING_ENABLED=true`, подписанный файл ворот (`LIVE_GATES_FILE`), флаг `live_trading`. Пользовательские: привязанный аккаунт биржи, 2FA или passkey, разрешение комплаенса для действия (`live.link_account`, `live.trade_spot`, `live.trade_derivatives`; по умолчанию — отказ). Закрыто → `403 LIVE_TRADING_CLOSED`, `details.reasons: [{ code, gate?, compliance? }]`, где `code`: `LIVE_ENV_DISABLED`, `GATES_FILE_MISSING`, `GATES_FILE_INVALID`, `GATES_FILE_HASH_MISMATCH`, `GATES_PUBLIC_KEY_MISSING`, `GATES_SIGNATURE_MISSING`, `GATES_SIGNATURE_INVALID` (файл ворот подписывается отдельной подписью Ed25519, ключ — `LIVE_GATES_PUBLIC_KEY`), `GATES_ENV_MISMATCH`, `GATES_AUTHORITY_INVALID` (недействительная конфигурация второго утверждающего), `GATES_APPROVAL_INVALID` (нет второй действительной подписи), `GATES_SEQUENCE_BELOW_FLOOR` (номер ниже независимого минимума), `GATES_SEQUENCE_REJECTED` (номер или содержимое не совпадают с принятой политикой), `GATES_SEQUENCE_UNAVAILABLE` (не удалось сверить сохранённую политику), `GATE_NOT_PASSED` (с `gate`), `FLAG_LIVE_TRADING_OFF`, `ACCOUNT_NOT_LINKED`, `STRONG_AUTH_REQUIRED` (сам этот сеанс должен быть открыт со вторым фактором — кодом 2FA или passkey; одного подключённого 2FA мало), `COMPLIANCE_DENIED` (с публичными причинами комплаенса, например `KYC_NOT_STARTED`, `JURISDICTION_NOT_ALLOWED`, `ACCOUNT_UNDER_REVIEW`). В биржу при этом ничего не отправляется. Исключения без релизных ворот — `GET /v1/live/status`, `DELETE /v1/live/links/{id}` (ничего не отправляют в биржу) и отмена уже существующих своих заявок (`POST /v1/live/orders/{id}/cancel`, `POST /v1/live/links/{id}/cancel-all`): она снижает риск и работает и после выключения флага `live_trading` («аварийный выключатель») или закрытия пользовательских ворот; в биржу отмена уходит, только пока LIVE включён в окружении и файл ворот действителен. Создание и изменение заявок при закрытых воротах невозможны.
+
+У каждого подписанного допуска обязательны метки времени UTC. Допуск действует при `signedAt ≤ now < expiresAt`. Отсутствующий, некорректный или истёкший `expiresAt` закрывает допуск с `GATE_NOT_PASSED`.
 
 ### `GET /v1/live/status` 🔒
 Какие ворота закрыты (глобальные, шесть релизных, пользовательские), привязка без секретов, доступность способов привязки. `{ open, global: { open, reasons, releaseGates }, user: { open, reasons }, link, access, custody }`.
@@ -882,3 +902,9 @@ Broker OAuth Bybit. Без одобренного Bybit приложения (`L
 **Реакции** — `POST /v1/community/posts/{id}/reactions` и `POST /v1/community/comments/{id}/reactions` (нужен сеанс). Тело `{ kind: "like" | "useful" | "question", active?: boolean }` (по умолчанию `true`; состояние, а не переключатель: повтор безвреден). Ответ `{ counts: { like, useful, question }, mine: ReactionKind[] }`. `404` для скрытого, удалённого и несуществующего; `403` с причиной `MUTED` при муте (снять свою можно); `409`, если ещё нет профиля сообщества; `429` по лимиту. Уведомлений нет. Публикации и комментарии во всех ответах содержат `reactions` в том же виде.
 
 **Модерация** (право `community.moderate`) — `POST /v1/community/moderation/hide` принимает `purgeReactions?: boolean` (удалить реакции материала); `POST /v1/community/moderation/reactions/remove` с телом `{ profileId, reason }` удаляет все реакции участника и возвращает `{ removed }`; оба действия пишутся в журнал аудита (`admin.post_moderated`).
+
+### 🔒 `GET /v1/exchange/spot/accounting-evidence`
+
+Читает данные текущего аккаунта для расчёта себестоимости FIFO в локальном sandbox. Требует ровно один параметр `symbol` с настроенной парой. Пропущенные, повторные или лишние параметры и некорректный символ возвращают `400`. Неизвестная пара возвращает `404 UNKNOWN_SYMBOL`. Вне sandbox маршрут отсутствует (`404`).
+
+В `data` возвращается `{ kind: "ready", evidence }` со сверенными данными по исполнениям и балансу либо `{ kind: "unavailable", reason }`. При скрытых балансах доступно только состояние с причиной отказа. Формат ответа и коды причин заданы в [схеме AccountingEvidence](../../docs/exchange/independent-v1.schemas.json#/$defs/AccountingEvidence). Запрос не меняет баланс, ответ не кешируется. Лимит на аккаунт допускает до трёх запросов подряд и восстанавливает один запрос каждые десять секунд. При превышении сервер возвращает `429 RATE_LIMITED`.

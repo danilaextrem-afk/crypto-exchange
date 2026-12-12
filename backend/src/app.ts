@@ -69,7 +69,10 @@ import { readPasskeyConfig } from './security/webauthn/passkey-config.ts';
 import { createLiveMode } from './api/mode-router.ts';
 import type { LiveTradingDeps, LiveTradingModule } from './api/mode-router.ts';
 import { SandboxSpot } from './exchange/sandbox-spot.ts';
+import { SandboxFuturesScheduler, type FuturesCycle } from './exchange/futures-scheduler.ts';
+import { SandboxFuturesSettlement, type FuturesInstrument } from './exchange/futures-settlement.ts';
 import type { SpotInstrument } from './exchange/spot-settlement.ts';
+import type { SandboxHaltSource } from './safety/sandbox-halt.ts';
 
 export interface AppDeps {
   readonly clock?: Clock;
@@ -90,7 +93,15 @@ export interface AppDeps {
    */
   readonly complianceProviders?: Partial<ComplianceProviders>;
   /** One local sandbox instrument, supplied only by the development runner or tests. */
-  readonly sandboxSpot?: SpotInstrument;
+  readonly sandboxSpot?: SpotInstrument | readonly SpotInstrument[];
+  readonly sandboxHalt?: SandboxHaltSource;
+  readonly sandboxFutures?: {
+    instrument: FuturesInstrument;
+    intervalMs: number;
+    ratePercent: string;
+    insuranceLimit?: string;
+    report: (cycle: FuturesCycle) => void;
+  };
 }
 
 export interface App {
@@ -168,7 +179,7 @@ export function createRemoteBackup(config: AppConfig, logger: Logger, http: Outb
   if (rb.provider === 'off' || rb.key === undefined) return null;
   const snapshots = store ?? (rb.repo !== undefined && rb.token !== undefined ? new GithubReleaseStore({ http, repo: rb.repo, token: rb.token, tag: rb.tag }) : null);
   if (snapshots === null) return null;
-  return new RemoteBackup({ store: snapshots, key: rb.key, databasePath: config.databasePath, keep: rb.keep, logger });
+  return new RemoteBackup({ store: snapshots, key: rb.key, databasePath: config.databasePath, keep: rb.keep, logger, minSnapshot: rb.minSnapshot });
 }
 
 /**
@@ -184,6 +195,10 @@ export async function prepareDatabase(config: AppConfig, deps: Pick<AppDeps, 'lo
 
 /** Wires every module together. Nothing here talks to an exchange's trading API. */
 export function createApp(config: AppConfig, deps: AppDeps = {}): App {
+  const futuresLab = deps.sandboxFutures;
+  if (futuresLab && (!deps.sandboxSpot || typeof deps.sandboxHalt !== 'function' || typeof futuresLab.report !== 'function')) {
+    throw new Error('Independent Futures scheduler requires Spot sandbox, a halt source and a cycle reporter');
+  }
   if (deps.sandboxSpot && (config.nodeEnv === 'production' || config.host !== '127.0.0.1' ||
       config.markets.dataMode !== 'simulated' || config.live?.enabled)) {
     throw new Error('Independent spot sandbox requires a local simulated backend with LIVE disabled');
@@ -193,7 +208,28 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
   const ids = deps.idFactory ? { idFactory: deps.idFactory } : {};
   const http = new OutboundHttp({ rules: outboundRules(config), timeoutMs: 10_000, maxBytes: 5 * 1024 * 1024, ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) });
   const db = openDatabase(config.databasePath);
-  const sandboxSpot = deps.sandboxSpot ? new SandboxSpot(db, deps.sandboxSpot, () => clock.now()) : undefined;
+  let sandboxSpot: SandboxSpot | undefined;
+  let sandboxFuturesInstrument: FuturesInstrument | undefined;
+  let futuresScheduler: SandboxFuturesScheduler | undefined;
+  try {
+    const spotLab = deps.sandboxSpot;
+    if (spotLab) db.transaction(() => {
+      sandboxSpot = new SandboxSpot(db, spotLab, () => clock.now(), deps.sandboxHalt);
+      if (futuresLab && deps.sandboxHalt) {
+        const underlying = futuresLab.instrument.symbol.slice(0, -5);
+        if (!sandboxSpot?.findSettlement(underlying)) throw new Error('Synthetic Futures requires its matching Spot market');
+        new SandboxFuturesSettlement(db, futuresLab.instrument, { haltSource: deps.sandboxHalt });
+        futuresScheduler = new SandboxFuturesScheduler(db, deps.sandboxHalt, clock, futuresLab);
+        // Settlement has checked that the stored rules match its canonical instrument.
+        const verified = db.get<{ rules: string }>('SELECT rules FROM exchange_futures_rules WHERE id = 1');
+        if (verified === undefined) throw new Error('Synthetic Futures instrument rules are missing');
+        sandboxFuturesInstrument = JSON.parse(verified.rules) as FuturesInstrument;
+      }
+    });
+  } catch (error) {
+    db.close();
+    throw error;
+  }
   const remoteBackup = createRemoteBackup(config, logger, http, deps.snapshotStore);
 
   const hub = new MarketHub({ config, clock, logger, http, ...(deps.wsFactory ? { wsFactory: deps.wsFactory } : {}) });
@@ -531,7 +567,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
     flags,
     // The SESSION must have been authenticated with a second factor (TOTP step or passkey), still enrolled.
     strongAuth: (userId, sessionId) => {
-      const factor = accounts.sessionSecondFactor(sessionId);
+      const factor = accounts.sessionSecondFactor(sessionId, userId);
       return factor === 'totp' ? (accounts.mfaService?.enabledFor(userId) ?? false) : factor === 'passkey' ? passkeys.hasUsable(userId) : false;
     },
     priceReference: (symbol) => {
@@ -539,7 +575,17 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
       // The quote service refuses stale books: an ok quote is live at this moment.
       return result !== undefined && result.ok ? { price: result.quote.ask.toString(), observedAt: clock.now() } : null;
     },
-    audit: (event, context) => audit.record(event, context),
+    audit: (event, context) => {
+      audit.record(event, context);
+      const details = context.details;
+      if (event === 'live.release_gate_changed' && details?.open === false) {
+        void incidents.notify({
+          kind: 'live-release-gate',
+          severity: 'warning',
+          message: `LIVE release gate is closed (${details.venueEnv}): ${details.reasons}.`,
+        });
+      }
+    },
     // The compliance layer's gate (default wiring denies every live action).
     compliance: compliance.gate,
     ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
@@ -548,7 +594,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
   });
   const httpLog = logger.child({ component: 'http-api' });
   const integrity = () => checkIntegrity(db, () => clock.now(), sandboxSpot !== undefined);
-  const api = createHttpHandler({ config, clock, logger: httpLog, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist, candles, marketStats, metrics, securityMonitor, gauges, dbPing, integrity, journal, liquidity, reconciliation, admin, flags, futures, community, compliance, passkeys, live, sandboxSpot, adminStatus: () => ({
+  const api = createHttpHandler({ config, clock, logger: httpLog, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist, candles, marketStats, metrics, securityMonitor, gauges, dbPing, integrity, journal, liquidity, reconciliation, admin, flags, futures, community, compliance, passkeys, live, sandboxSpot, sandboxFuturesInstrument, adminStatus: () => ({
     markets: hub.pairs.map((p) => ({ symbol: p.symbol, status: p.market.getState().status })),
     liquidity: liquidity.enabled ? liquidity.views().map((v) => ({ symbol: v.symbol, quality: v.quality, sources: v.consensus.sources })) : [],
     books: reconciliation.lastReport === null ? null : { ok: reconciliation.lastReport.ok, checkedAt: reconciliation.lastReport.checkedAt },
@@ -605,6 +651,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
   let snapshotTimer: unknown = null;
   let matchTimer: unknown = null;
   let sandboxSpotTimer: unknown = null;
+  let sandboxPortfolioTimer: unknown = null;
   let backupTimer: unknown = null;
   let remoteTimer: unknown = null;
   let watchTimer: unknown = null;
@@ -734,14 +781,29 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
         });
       });
       const address = server.address() as AddressInfo;
-      if (sandboxSpot) {
+      const localSpot = sandboxSpot;
+      if (localSpot) {
+
+        const captureDuePortfolios = () => {
+          if (flags.isOn('maintenance')) return;
+          try {
+            localSpot.processPortfolioAutoCaptureBatch(() => logger.warn('Sandbox portfolio observation deferred'));
+          } catch (error) {
+            logger.warn('Sandbox portfolio scheduler failed', { error });
+          }
+        };
+        captureDuePortfolios();
+        sandboxPortfolioTimer = clock.setInterval(captureDuePortfolios, 60_000);
         sandboxSpotTimer = clock.setInterval(() => {
           try {
-            sandboxSpot.processBatch();
+            localSpot.processBatch();
           } catch (error) {
             logger.error('Sandbox spot settlement failed; pending command will be retried', { error });
           }
         }, 100);
+      }
+      if (futuresLab && futuresScheduler) {
+        futuresScheduler.start(1000, futuresLab.report, error => logger.error('Synthetic Futures cycle failed', { error }));
       }
       logger.info('VeltriX backend started (DEMO trading only)', { ...toSafeSummary(config), port: address.port });
       return { port: address.port, host: config.host };
@@ -759,6 +821,8 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
       if (snapshotTimer !== null) clock.clearInterval(snapshotTimer);
       if (matchTimer !== null) clock.clearInterval(matchTimer);
       if (sandboxSpotTimer !== null) clock.clearInterval(sandboxSpotTimer);
+      futuresScheduler?.stop();
+      if (sandboxPortfolioTimer !== null) clock.clearInterval(sandboxPortfolioTimer);
       if (backupTimer !== null) clock.clearInterval(backupTimer);
       if (remoteTimer !== null) clock.clearInterval(remoteTimer);
       alertMonitor.stop();

@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { openDatabase } from '../src/db/database.ts';
+import { MIGRATIONS } from '../src/db/migrations.ts';
 import { backupDatabase } from '../src/ops/backup.ts';
 
 const cli = fileURLToPath(new URL('../src/ops/backup-cli.ts', import.meta.url));
@@ -37,11 +38,21 @@ test('strict Spot preflight checks migration identity and shape without changing
   assert.deepEqual(readFileSync(good.file), cleanBytes);
   assert.deepEqual(readdirSync(join(dir, 'archives')).sort(), cleanDirectory);
 
+  const portfolioSql = MIGRATIONS.find(({ version }) => version === 40)!.sql;
   const fixtures = [
     { name: 'migration', sql: "UPDATE schema_migrations SET name = 'other fixture' WHERE version = 30", error: /mismatched migration 30/ },
     { name: 'table', sql: 'DROP TABLE exchange_spot_journal', error: /missing table exchange_spot_journal/ },
     { name: 'column', sql: 'ALTER TABLE exchange_spot_trades DROP COLUMN taker_fee', error: /changed column exchange_spot_trades\.taker_fee/ },
     { name: 'trigger', sql: 'DROP TRIGGER exchange_spot_journal_no_updates', error: /missing trigger exchange_spot_journal_no_updates/ },
+    { name: 'open-index-missing', sql: 'DROP INDEX exchange_spot_orders_open_account', error: /missing index exchange_spot_orders_open_account/ },
+    { name: 'open-index-modified', sql: 'DROP INDEX exchange_spot_orders_open_account; CREATE INDEX exchange_spot_orders_open_account ON exchange_spot_orders(account_id)', error: /changed index exchange_spot_orders_open_account/ },
+    { name: 'portfolio-marker', sql: "UPDATE schema_migrations SET name = 'other fixture' WHERE version = 40", error: /mismatched migration 40/ },
+    { name: 'portfolio-day-check', sql: 'DROP TABLE exchange_spot_portfolio_snapshots; ' +
+      portfolioSql.replace('BETWEEN 0 AND 100000000', 'BETWEEN 0 AND 100000001'), error: /changed definition of exchange_spot_portfolio_snapshots/ },
+    { name: 'portfolio-auto-marker', sql: 'DELETE FROM schema_migrations WHERE version = 41', error: /mismatched migration 41/ },
+    { name: 'portfolio-auto-index', sql: 'DROP INDEX exchange_spot_portfolio_auto_due', error: /missing index exchange_spot_portfolio_auto_due/ },
+    { name: 'journal-index-marker', sql: 'DELETE FROM schema_migrations WHERE version = 42', error: /mismatched migration 42/ },
+    { name: 'journal-index-definition', sql: 'DROP INDEX exchange_spot_journal_from_account; CREATE INDEX exchange_spot_journal_from_account ON exchange_spot_journal(to_account)', error: /changed index exchange_spot_journal_from_account/ },
     { name: 'wal', sql: 'PRAGMA journal_mode = WAL', error: /standalone SQLite copy/ },
   ];
   for (const fixture of fixtures) {
