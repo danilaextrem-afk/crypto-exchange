@@ -82,3 +82,26 @@ test('a malformed non-crossing group blocks settlement without consuming the com
   assert.equal(db.get('SELECT maker_seq FROM exchange_spot_trades')?.maker_seq, 1);
   assert.deepEqual(ledger.reconcile(), []);
 });
+
+test('a large distinct book never trades from a truncated group probe', t => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  const ledger = new SpotLedger(db);
+  const worker = new SpotSettlement(db, market);
+  const queue = new SpotCommandQueue(db);
+  ledger.issueSandbox('base', 'seller', 'BTC', '101');
+  ledger.issueSandbox('quote', 'buyer', 'USDT', '100');
+  const ask = { kind: 'place', symbol: market.symbol, side: 'SELL', quantity: '1', tif: 'GTC' } as const;
+  // The cheapest price sorts last as text in this index.
+  for (let price = 10; price < 90; price++) {
+    queue.enqueue('seller', String(price), { ...ask, limitPrice: String(price) });
+    worker.processNext();
+  }
+  const last = queue.enqueue('seller', 'cheap', { ...ask, limitPrice: '9' });
+  assert.equal(worker.processNext(), last.sequence);
+  queue.enqueue('buyer', 'take', { ...ask, side: 'BUY', limitPrice: '10', quantity: '2', tif: 'FOK' });
+  worker.processNext();
+  assert.deepEqual(db.all('SELECT CAST(maker_seq AS TEXT) AS maker FROM exchange_spot_trades ORDER BY id')
+    .map(row => row.maker), [last.sequence, '1']);
+  assert.deepEqual(ledger.reconcile(), []);
+});

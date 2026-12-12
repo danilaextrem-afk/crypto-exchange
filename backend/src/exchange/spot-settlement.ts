@@ -20,6 +20,10 @@ export interface SpotInstrument {
   minNotional: string;
 }
 
+// Limit the speculative grouping cost on highly diverse books. At the limit
+// the entire book is reloaded, never traded from a truncated result.
+const GROUP_PROBE_LIMIT = 32;
+
 type OrderRow = { id: string; accountId: string; side: SpotSide; price: string; filled: string; resting: string };
 type Transfer = { asset: string; from: SpotBalance; to: SpotBalance; amount: string };
 type PlaceCommand = Extract<SpotCommand, { kind: 'place' }>;
@@ -135,8 +139,9 @@ export class SpotSettlement {
               COUNT(*) > 1 AS repeated
          FROM exchange_spot_orders
         WHERE symbol = ? AND resting <> '0'
-        GROUP BY side, price, resting, account_id, filled`, symbol,
+        GROUP BY side, price, resting, account_id, filled LIMIT ?`, symbol, GROUP_PROBE_LIMIT,
     );
+    if (heads.length === GROUP_PROBE_LIMIT) return this.openOrders();
     // An omitted maker can only trade after its group's head is exhausted.
     // If any such head is too small, give the planner the complete book.
     for (const head of heads) {
@@ -171,7 +176,7 @@ export class SpotSettlement {
 
     const book = this.matchingOrders(side, quantity, id);
     const plan = planSpotMatch({ id, accountId, side, quantity: quantity.toString(), limitPrice: price.toString(), tif },
-      book.map((order) => ({ ...order, sequence: BigInt(order.id), remaining: order.resting })));
+      book.map(({ id, accountId, side, price, resting }) => ({ id, accountId, side, price, sequence: BigInt(id), remaining: resting })));
 
     const transfers: Transfer[] = [];
     const move = (asset: string, from: SpotBalance, to: SpotBalance, amount: Decimal) => {
