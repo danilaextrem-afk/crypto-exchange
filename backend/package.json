@@ -10,7 +10,7 @@
   "scripts": {
     "check:node": "node scripts/check-node.mjs",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.mobile-check.json && tsc -p ../tools/typecheck/tsconfig.mobile.json",
-    "test": "node scripts/check-node.mjs && node --experimental-strip-types --no-warnings --test --test-reporter=spec \"tests/**/*.test.ts\"",
+    "test": "node scripts/check-node.mjs && node --experimental-strip-types --no-warnings --test --test-reporter=spec \"tests/**/*.test.ts\" \"scripts/sepolia-*.test.mjs\" scripts/testnet-observer.test.mjs",
     "build": "tsc -p tsconfig.build.json",
     "verify": "npm run typecheck && npm test && npm run test:mobile && npm run build",
     "start": "node scripts/check-node.mjs && node --disable-warning=ExperimentalWarning dist/main.js",
