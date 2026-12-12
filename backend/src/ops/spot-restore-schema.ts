@@ -6,7 +6,7 @@ import { MIGRATIONS } from '../db/migrations.ts';
 const FIRST_SPOT_MIGRATION = 30;
 const LAST_SPOT_MIGRATION = 35;
 const spotMigrations = MIGRATIONS.filter(({ version }) => version >= FIRST_SPOT_MIGRATION && version <= LAST_SPOT_MIGRATION);
-const spotPortfolioTables = new Set(['exchange_spot_portfolio_snapshots', 'exchange_spot_portfolio_auto']);
+const spotPortfolioTables = new Set(['exchange_spot_portfolio_snapshots', 'exchange_spot_portfolio_auto', 'exchange_spot_transfers']);
 
 /** A pinned restore candidate must stand alone; reject before SQLite can open a WAL file. */
 export function requireStandaloneSpotBackup(file: string): void {
@@ -103,6 +103,9 @@ export function verifySpotBackupSchema(archive: DatabaseSync): void {
   if (hasDispatch) requiredMigrations.push(dispatch);
   if (hasDestinations || hasReviews) requiredMigrations.push(destinations);
   if (hasReviews) requiredMigrations.push(reviews);
+  if (applied.get(55) || objects.some(obj => obj.name.startsWith('exchange_spot_transfer'))) {
+    requiredMigrations.push(MIGRATIONS.find(migration => migration.version === 55)!);
+  }
   for (const migration of requiredMigrations) {
     if (applied.get(migration.version)?.name !== migration.name) {
       incompatible('missing or mismatched migration ' + migration.version);

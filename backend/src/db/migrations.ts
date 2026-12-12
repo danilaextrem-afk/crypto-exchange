@@ -1556,14 +1556,14 @@ CREATE TABLE exchange_spot_transfers (
   committed_at INTEGER NOT NULL CHECK(committed_at >= 0),
   FOREIGN KEY(reference, line) REFERENCES exchange_spot_journal(reference, line) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
-CREATE TRIGGER spot_transfer_no_update BEFORE UPDATE ON exchange_spot_transfers
+CREATE TRIGGER exchange_spot_transfer_no_update BEFORE UPDATE ON exchange_spot_transfers
 BEGIN SELECT RAISE(ABORT, 'Immutable transfer'); END;
-CREATE TRIGGER spot_transfer_no_delete BEFORE DELETE ON exchange_spot_transfers
+CREATE TRIGGER exchange_spot_transfer_no_delete BEFORE DELETE ON exchange_spot_transfers
 BEGIN SELECT RAISE(ABORT, 'Immutable transfer'); END;
-CREATE TRIGGER spot_transfer_no_replace BEFORE INSERT ON exchange_spot_transfers
+CREATE TRIGGER exchange_spot_transfer_no_replace BEFORE INSERT ON exchange_spot_transfers
 WHEN EXISTS (SELECT 1 FROM exchange_spot_transfers WHERE reference = NEW.reference)
 BEGIN SELECT RAISE(ABORT, 'Duplicate transfer'); END;
-CREATE TRIGGER spot_transfer_require_approval BEFORE INSERT ON exchange_spot_journal
+CREATE TRIGGER exchange_spot_transfer_require_approval BEFORE INSERT ON exchange_spot_journal
 WHEN NEW.reference GLOB 'sandbox-transfer:*' AND NOT EXISTS (
   SELECT 1 FROM exchange_spot_transfers WHERE reference = NEW.reference AND NEW.line = 0
     AND NEW.from_bucket = 'AVAILABLE' AND NEW.to_bucket = 'AVAILABLE'

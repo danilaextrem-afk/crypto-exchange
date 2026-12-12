@@ -235,7 +235,7 @@ describe('Guard 3: no deposit, withdrawal, transfer or custody endpoint', () => 
       'funding/chain-adapter.ts', 'funding/processing.ts', 'funding/sandbox-chain.ts',
       'funding/sandbox-spot-withdrawals.ts', 'funding/sandbox-spot-withdrawal-dispatch.ts',
       'funding/sandbox-withdrawal-simulator.ts', 'funding/synthetic-custody-network.ts', 'db/migrations.ts', 'exchange/spot-ledger.ts',
-      'exchange/spot-integrity.ts', 'ops/spot-restore-schema.ts', 'live-trading/access.ts',
+      'exchange/spot-integrity.ts', 'exchange/spot-transfer.ts', 'ops/spot-restore-schema.ts', 'live-trading/access.ts',
     ];
     // The public capability response names a closed flag. An expression or call is still forbidden.
     const withoutMetadata = (s: (typeof sources)[number]) => {
@@ -250,6 +250,7 @@ describe('Guard 3: no deposit, withdrawal, transfer or custody endpoint', () => 
     assert.deepEqual(sources.filter((s) =>
       /['"][^'"]*\/sandbox-(?:spot-withdrawal(?:s|-dispatch)|withdrawal-simulator)\.ts['"]/.test(s.code)).map((s) => s.path),
     ['funding/sandbox-spot-withdrawal-dispatch.ts']);
+    assert.deepEqual(sources.filter(s => /\/spot-transfer\.ts/.test(s.code)).map(s => s.path), []);
   });
 
   it('every DEMO money object is still labelled DEMO by type; LIVE types are separate', () => {

@@ -73,3 +73,16 @@ for (const fixture of [
     assert.equal(verifyBackup(path, { requireSpot: true }).schemaVersion, 55);
   });
 }
+
+test('restore rejects a transfer archive missing the approval guard', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'veltrix-transfer-restore-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'archive.db');
+  const db = new Database(path);
+  try {
+    migrate(db);
+    db.exec('DROP TRIGGER exchange_spot_transfer_require_approval');
+    db.exec('PRAGMA journal_mode = DELETE');
+  } finally { db.close(); }
+  assert.throws(() => verifyBackup(path, { requireSpot: true }), /exchange_spot_transfer_require_approval/);
+});
