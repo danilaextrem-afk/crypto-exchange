@@ -1,3 +1,4 @@
+import { reviewOfflineCrossMargin } from "../src/exchange/futures-cross-review.ts";
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { ManualClock } from '../src/common/clock.ts';
@@ -214,3 +215,34 @@ for (const [price, trigger, pnl] of [['90', 'STOP_LOSS', '-10'], ['110', 'TAKE_P
     assert.deepEqual(futures.reconcile(), []);
   });
 }
+
+test('pooled stress excludes order collateral and counts realized transfers once', t => {
+  const { db, markAt, futures } = scenario(t);
+  const time = markAt('79');
+  const review = reviewOfflineCrossMargin(db, 'buyer', time);
+  assert.equal(review.state, 'AVAILABLE');
+  if (review.state !== 'AVAILABLE') return;
+  assert.equal(review.equity, '978.95');
+  assert.equal(review.unrealizedPnl, '-21');
+  assert.equal(review.belowMaintenance, false);
+  assert.deepEqual(review.isolatedBreaches, ['1']);
+  const close = new SandboxFuturesReductions(db);
+  const terms = { fillId: '1', quantity: '1', closePrice: '90' };
+  close.propose('buyer', 'close', terms);
+  close.accept('seller', 'close', terms);
+  futures.enqueue('buyer', 'reserve', { kind: 'place', side: 'BUY', quantity: '1', limitPrice: '50' });
+  futures.processNext();
+  const balances = new Map(['buyer', 'seller'].map(wallet => [wallet, futures.balance(wallet).available]));
+  assert.notEqual(futures.balance('buyer').orderLocked, '0');
+  db.exec('PRAGMA query_only = ON');
+  for (const wallet of ['buyer', 'seller']) {
+    const result = reviewOfflineCrossMargin(db, wallet, time);
+    assert.equal(result.state, 'AVAILABLE');
+    if (result.state !== 'AVAILABLE') return;
+    assert.equal(result.grossRealizedPnl, wallet === 'buyer' ? '-10' : '10');
+    assert.equal(result.unrealizedPnl, '0');
+    assert.equal(result.equity, balances.get(wallet));
+    assert.equal(result.netQuantity, '0');
+  }
+  assert.equal(reviewOfflineCrossMargin(db, 'buyer', time + 60_000).state, 'UNAVAILABLE');
+});
