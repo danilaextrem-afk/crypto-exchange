@@ -3,7 +3,7 @@ const bitcoin = 'https://mempool.space/testnet4/api';
 const nile = 'https://nile.trongrid.io/wallet';
 const solana = 'https://api.testnet.solana.com';
 
-async function read(url, body) {
+export async function read(url, body) {
   const response = await fetch(url, {
     redirect: 'error', signal: AbortSignal.timeout(12000),
     ...(body && { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
@@ -20,7 +20,7 @@ async function read(url, body) {
   return url.startsWith(bitcoin) ? text : JSON.parse(text);
 }
 
-async function rpc(url, method, params = []) {
+export async function rpc(url, method, params = []) {
   const answer = await read(url, { jsonrpc: '2.0', id: 1, method, params });
   if (answer.jsonrpc !== '2.0' || answer.id !== 1 || answer.error || answer.result == null) {
     throw new Error('Invalid RPC reply for ' + method);
