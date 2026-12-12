@@ -1,3 +1,4 @@
+import { readTransferManifest, type TransferManifest } from './spot-transfer-evidence.ts';
 import { closeSync, fstatSync, openSync, readSync, statSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
@@ -46,7 +47,7 @@ function inspectControlCopy(path: string, checkpoint: Checkpoint, publicKeyPem: 
 }
 
 function inspectPair(tradingCopy: string, controlCopy: string, checkpoint: Checkpoint, publicKeyPem: string,
-  expected?: PairedRecoveryManifest): PairedRecoveryManifest {
+  expected?: PairedRecoveryManifest, transfers?: TransferManifest): PairedRecoveryManifest {
   const tradingArgs = ['--offline-copy', tradingCopy];
   const controlArgs = ['--offline-copy', controlCopy];
   const trading = offlinePath(tradingArgs);
@@ -62,7 +63,7 @@ function inspectPair(tradingCopy: string, controlCopy: string, checkpoint: Check
   }
 
   inspectControlCopy(control, checkpoint, publicKeyPem);
-  const accounting = inspectSpotOfflineRestore(tradingArgs, tradingSha256);
+  const accounting = inspectSpotOfflineRestore(tradingArgs, tradingSha256, transfers);
   if (accounting.decision !== 'GO') throw new PairedRecoveryError('TRADING_PREFLIGHT_FAILED');
   if (offlinePath(tradingArgs) !== trading || offlinePath(controlArgs) !== control ||
       !sameSnapshot(tradingBefore, statSync(trading, { bigint: true })) ||
@@ -87,24 +88,28 @@ function readSmallText(path: string): string {
 }
 
 function main(args: string[]): void {
+  const evidence = args.at(-4) === '--transfer-manifest' && args.at(-2) === '--manifest-sha256'
+    ? args.splice(-4) : undefined;
   const [mode, trading, control, proof, key, pin] = args;
   if (!trading || !control || !proof || !key ||
       !((mode === 'prepare' && args.length === 5) || (mode === 'verify' && args.length === 6 && /^[0-9a-f]{64}$/.test(pin ?? '')))) {
     console.error('Usage: sandbox-paired-restore-preflight prepare TRADING_COPY CONTROL_COPY CHECKPOINT_JSON PUBLIC_KEY'
-      + '\n       sandbox-paired-restore-preflight verify TRADING_COPY CONTROL_COPY SEALED_MANIFEST_JSON PUBLIC_KEY TRUSTED_MANIFEST_SHA256');
+      + '\n       sandbox-paired-restore-preflight verify TRADING_COPY CONTROL_COPY SEALED_MANIFEST_JSON PUBLIC_KEY TRUSTED_MANIFEST_SHA256'
+      + '\nOptional suffix for both modes: --transfer-manifest FILE --manifest-sha256 DIGEST');
     process.exitCode = 2;
     return;
   }
   try {
+    const transfers = evidence ? readTransferManifest(evidence[1]!, evidence[3]!) : undefined;
     const proofJson: unknown = JSON.parse(readSmallText(proof));
     const publicKeyPem = readSmallText(key);
     if (mode === 'prepare') {
-      const manifest = inspectPair(trading, control, parseHaltCheckpoint(proofJson), publicKeyPem);
+      const manifest = inspectPair(trading, control, parseHaltCheckpoint(proofJson), publicKeyPem, undefined, transfers);
       console.log(JSON.stringify({ manifest, manifestSha256: pairedManifestSha256(manifest),
         signingMessageBase64: pairedManifestMessage(manifest).toString('base64') }));
     } else {
       const expected = verifyPairedManifest(proofJson, publicKeyPem, pin!);
-      inspectPair(trading, control, expected.haltCheckpoint, publicKeyPem, expected);
+      inspectPair(trading, control, expected.haltCheckpoint, publicKeyPem, expected, transfers);
       console.log(JSON.stringify({ decision: 'GO', manifestSha256: pin, haltSequence: expected.haltCheckpoint.seq }));
     }
   } catch (error) {

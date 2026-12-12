@@ -43,12 +43,10 @@ function checkSignature(key: KeyObject | undefined, payload: string, signature: 
   return key;
 }
 
-/** Trusted offline driver supplies the key registry and clock independently of the signed request. */
-export function sandboxTransfer(db: Database, policy: TransferPolicy, request: TransferIntent,
-  ownerSignature: string, reviewerSignature: string) {
-  const intent = { ...request };
+export function verifyTransferApproval(policy: Pick<TransferPolicy, 'walletKey' | 'reviewerKey'>,
+  intent: TransferIntent, ownerSignature: string, reviewerSignature: string): void {
   const payload = transferPayload(intent);
-  const { sender, recipient, asset, amount, id } = intent;
+  const { sender, recipient } = intent;
   const owner = checkSignature(policy.walletKey(sender), payload, ownerSignature);
   const reviewer = checkSignature(policy.reviewerKey, payload, reviewerSignature);
   const destination = policy.walletKey(recipient);
@@ -56,6 +54,15 @@ export function sandboxTransfer(db: Database, policy: TransferPolicy, request: T
       reviewer.equals(owner) || reviewer.equals(destination) || owner.equals(destination)) {
     throw new Error('Independent registered keys required');
   }
+}
+
+/** Trusted offline driver supplies the key registry and clock independently of the signed request. */
+export function sandboxTransfer(db: Database, policy: TransferPolicy, request: TransferIntent,
+  ownerSignature: string, reviewerSignature: string) {
+  const intent = { ...request };
+  const payload = transferPayload(intent);
+  const { sender, recipient, asset, amount, id } = intent;
+  verifyTransferApproval(policy, intent, ownerSignature, reviewerSignature);
   const reference = 'sandbox-transfer:' + id;
   return db.transaction(() => {
     const prior = db.get<{ payload: string; committed_at: number }>(
