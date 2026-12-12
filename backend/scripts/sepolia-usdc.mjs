@@ -22,13 +22,43 @@ function address(topic) {
   return '0x' + topic.slice(-40);
 }
 
+// Limit both remote work and memory per observation. Never follow a server URL.
+async function explorerLogs(tx, height, receipt) {
+  const base = explorer + '/transactions/' + tx + '/logs';
+  const items = [];
+  let url = base;
+  for (let page = 0; page < 20; page++) {
+    const { items: batch, next_page_params: cursor } = await read(url);
+    requireEvidence(Array.isArray(batch) && batch.length > 0 && batch.length <= 50 &&
+      items.length + batch.length <= receipt.logs.length);
+    for (const item of batch) {
+      const expected = receipt.logs[items.length];
+      requireEvidence(Number.isSafeInteger(item.index) && item.index >= 0 &&
+        (!items.length || item.index === items.at(-1).index + 1) &&
+        BigInt(item.index) === quantity(expected.logIndex) && expected.transactionHash === tx &&
+        expected.blockHash === receipt.blockHash && expected.blockNumber === receipt.blockNumber &&
+        expected.removed === false && item.transaction_hash === tx &&
+        item.block_hash === receipt.blockHash && item.block_number === Number(height));
+      items.push(item);
+    }
+    if (cursor === null) {
+      requireEvidence(items.length === receipt.logs.length);
+      return items;
+    }
+    requireEvidence(items.length < receipt.logs.length && cursor && cursor.index === items.at(-1).index &&
+      cursor.block_number === Number(height) && Object.keys(cursor).sort().join() === 'block_number,index');
+    url = base + '?' + new URLSearchParams({ index: String(cursor.index), block_number: String(cursor.block_number) });
+  }
+  throw new Error('Unverified Sepolia evidence');
+}
+
 export async function observeUsdc(tx, ordinal, previousBlockHash) {
   requireEvidence(hash(tx) && Number.isSafeInteger(ordinal) && ordinal >= 0 &&
     (previousBlockHash === undefined || hash(previousBlockHash)));
   requireEvidence(await rpc(endpoint, 'eth_chainId') === '0xaa36a7');
   const receipt = await rpc(endpoint, 'eth_getTransactionReceipt', [tx]);
   requireEvidence(receipt.transactionHash === tx && receipt.status === '0x1' && hash(receipt.blockHash) &&
-    Array.isArray(receipt.logs) && ordinal < receipt.logs.length);
+    Array.isArray(receipt.logs) && receipt.logs.length <= 1000 && ordinal < receipt.logs.length);
   const height = quantity(receipt.blockNumber);
   const log = receipt.logs[ordinal];
   requireEvidence(log.address === usdc && log.transactionHash === tx && log.blockHash === receipt.blockHash &&
@@ -45,7 +75,7 @@ export async function observeUsdc(tx, ordinal, previousBlockHash) {
     rpc(endpoint, 'eth_blockNumber'),
     rpc(endpoint, 'eth_getBlockByNumber', ['finalized', false]),
     read(explorer + '/transactions/' + tx),
-    read(explorer + '/transactions/' + tx + '/logs'),
+    explorerLogs(tx, height, receipt),
   ]);
   const tip = quantity(latest);
   const finalHeight = quantity(finalized.number);
@@ -54,13 +84,7 @@ export async function observeUsdc(tx, ordinal, previousBlockHash) {
     hash(finalized.hash) && (finalHeight !== height || finalized.hash === block.hash) && tip >= height && tip >= finalHeight);
   requireEvidence(summary.hash === tx && summary.status === 'ok' && summary.block_number === Number(height) &&
     summary.fee?.type === 'actual' && summary.fee.value === fee.toString());
-  // Only accept complete receipts. A partial page cannot prove the ordinal.
-  requireEvidence(logs.next_page_params === null && Array.isArray(logs.items) && logs.items.length === receipt.logs.length);
-  const ordered = logs.items.sort((a, b) => a.index - b.index);
-  requireEvidence(ordered.every((item, i) => Number.isSafeInteger(item.index) && item.index >= 0 &&
-    (i === 0 || item.index > ordered[i - 1].index) && item.transaction_hash === tx &&
-    item.block_hash === block.hash && item.block_number === Number(height)));
-  const other = ordered[ordinal];
+  const other = logs[ordinal];
   requireEvidence(other.index === Number(index) && other.address.hash.toLowerCase() === usdc &&
     other.data === log.data && Array.isArray(other.topics) && other.topics.length === 4 &&
     other.topics[3] === null && log.topics.every((topic, i) => other.topics[i] === topic));
