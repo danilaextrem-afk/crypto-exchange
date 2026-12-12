@@ -1574,4 +1574,13 @@ WHEN NEW.reference GLOB 'sandbox-transfer:*' AND NOT EXISTS (
 BEGIN SELECT RAISE(ABORT, 'Missing transfer approval'); END;
 `,
   },
+  {
+    version: 56,
+    name: 'Group active spot makers by exact order terms',
+    sql: `
+CREATE INDEX exchange_spot_orders_open_terms
+  ON exchange_spot_orders(symbol, side, price, resting, account_id, filled)
+  WHERE resting <> '0';
+`,
+  },
 ];

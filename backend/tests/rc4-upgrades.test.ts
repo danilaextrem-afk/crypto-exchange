@@ -10,6 +10,7 @@ import { verifyBackup } from '../src/ops/backup.ts';
 const androidVersions = [40, 41, 42];
 const backendVersions = [43, 44, 45, 46, 47, 48, 49, 50, 52, 53, 54];
 const combinedIndexes = [
+  'exchange_spot_orders_open_terms',
   'exchange_spot_portfolio_auto_due',
   'exchange_spot_journal_from_account',
   'exchange_spot_journal_to_account',
@@ -47,7 +48,7 @@ for (const fixture of [
 
     const upgrade = new Database(path);
     try {
-      assert.deepEqual(migrate(upgrade, () => 2), { applied: [...fixture.missing, 55], version: 55 });
+      assert.deepEqual(migrate(upgrade, () => 2), { applied: [...fixture.missing, 55, 56], version: 56 });
       for (const index of combinedIndexes) {
         assert.ok(upgrade.get("SELECT name FROM sqlite_schema WHERE type = 'index' AND name = ?", index), index);
       }
@@ -70,7 +71,7 @@ for (const fixture of [
       assert.equal(restart.get('PRAGMA integrity_check')?.integrity_check, 'ok');
       restart.exec('PRAGMA journal_mode = DELETE');
     } finally { restart.close(); }
-    assert.equal(verifyBackup(path, { requireSpot: true }).schemaVersion, 55);
+    assert.equal(verifyBackup(path, { requireSpot: true }).schemaVersion, 56);
   });
 }
 

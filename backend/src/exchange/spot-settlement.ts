@@ -20,6 +20,10 @@ export interface SpotInstrument {
   minNotional: string;
 }
 
+// Limit the speculative grouping cost on highly diverse books. At the limit
+// the entire book is reloaded, never traded from a truncated result.
+const GROUP_PROBE_LIMIT = 32;
+
 type OrderRow = { id: string; accountId: string; side: SpotSide; price: string; filled: string; resting: string };
 type Transfer = { asset: string; from: SpotBalance; to: SpotBalance; amount: string };
 type PlaceCommand = Extract<SpotCommand, { kind: 'place' }>;
@@ -120,22 +124,32 @@ export class SpotSettlement {
 
   private matchingOrders(side: SpotSide, quantity: Decimal, incomingId: string): OrderRow[] {
     const symbol = this.instrument.symbol;
-    const first = this.db.get<OrderRow>(
-      "SELECT CAST(seq AS TEXT) AS id, account_id AS accountId, side, price, filled, resting FROM exchange_spot_orders WHERE symbol = ? AND resting <> '0' ORDER BY seq LIMIT 1",
-      symbol,
+    // seq is an integer primary key. Reject any future or colliding maker,
+    // including one hidden behind an older member of the same group.
+    if (this.db.get(
+      "SELECT 1 FROM exchange_spot_orders WHERE symbol = ? AND resting <> '0' AND seq >= ? LIMIT 1",
+      symbol, BigInt(incomingId),
+    )) throw new Error('Invalid resting order sequence');
+
+    // Group only byte-identical matching inputs. MIN(seq) preserves FIFO and
+    // lets the planner validate positivity for every member. Monetary values
+    // stay as text until Decimal parses them, even for the group comparison.
+    const heads = this.db.all<OrderRow & { repeated: number }>(
+      `SELECT CAST(MIN(seq) AS TEXT) AS id, account_id AS accountId, side, price, filled, resting,
+              COUNT(*) > 1 AS repeated
+         FROM exchange_spot_orders
+        WHERE symbol = ? AND resting <> '0'
+        GROUP BY side, price, resting, account_id, filled LIMIT ?`, symbol, GROUP_PROBE_LIMIT,
     );
-    if (!first) return [];
-    // For identical resting makers the oldest alone decides a same-side placement
-    // or an opposite order small enough to fit. The planner still validates it.
-    if (first.side !== side && Decimal.parse(first.resting).lt(quantity)) return this.openOrders();
-    const different = this.db.get(
-      `SELECT 1 FROM exchange_spot_orders WHERE symbol = ? AND resting <> '0'
-       AND (account_id <> ? OR side <> ? OR price <> ? OR resting <> ? OR seq = ?) LIMIT 1`,
-      symbol, first.accountId, first.side, first.price, first.resting, BigInt(incomingId),
-    );
-    // Sequence is the SQLite integer primary key. Validating the oldest proves
-    // positivity for the entire run. A collision or mixed book takes the full path.
-    return different ? this.openOrders() : [first];
+    if (heads.length === GROUP_PROBE_LIMIT) return this.openOrders();
+    // An omitted maker can only trade after its group's head is exhausted.
+    // If any such head is too small, give the planner the complete book.
+    for (const head of heads) {
+      if (head.repeated && head.side !== side && Decimal.parse(head.resting).lt(quantity)) {
+        return this.openOrders();
+      }
+    }
+    return heads;
   }
 
   private place(command: PlaceCommand, accountId: string, id: string) {
@@ -162,7 +176,7 @@ export class SpotSettlement {
 
     const book = this.matchingOrders(side, quantity, id);
     const plan = planSpotMatch({ id, accountId, side, quantity: quantity.toString(), limitPrice: price.toString(), tif },
-      book.map((order) => ({ ...order, sequence: BigInt(order.id), remaining: order.resting })));
+      book.map(({ id, accountId, side, price, resting }) => ({ id, accountId, side, price, sequence: BigInt(id), remaining: resting })));
 
     const transfers: Transfer[] = [];
     const move = (asset: string, from: SpotBalance, to: SpotBalance, amount: Decimal) => {
