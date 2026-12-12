@@ -68,3 +68,48 @@ for (const [label, change] of Object.entries({
     await assert.rejects(observeUsdc(tx, 0), /Unverified/);
   });
 }
+
+function paged(t, mutate = () => {}) {
+  const { receipt, log, item } = fixture(t);
+  const fallback = globalThis.fetch;
+  const pages = [];
+  receipt.logs = Array.from({ length: 117 }, (_, i) => ({ ...log, logIndex: '0x' + (i + 3).toString(16) }));
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (options.body || !url.includes('/logs')) return fallback(url, options);
+    const parsed = new URL(url);
+    assert.equal(parsed.origin, 'https://eth-sepolia.blockscout.com');
+    assert.equal(parsed.pathname, '/api/v2/transactions/' + tx + '/logs');
+    const start = pages.length * 50;
+    assert.equal(parsed.search, start ? '?index=' + (start + 2) + '&block_number=16' : '');
+    pages.push(start);
+    const items = receipt.logs.slice(start, start + 50).map((_, i) => ({ ...item, index: start + i + 3 }));
+    const result = { items, next_page_params: start < 100 ? { index: start + 52, block_number: 16 } : null };
+    mutate(result, start);
+    return Response.json(result);
+  });
+  return pages;
+}
+
+test('reconciles all pages before returning an event from the last page', async t => {
+  const pages = paged(t);
+  const result = await observeUsdc(tx, 116);
+  assert.equal(result.eventId, 'sepolia:USDC:' + tx + ':116');
+  assert.equal(result.state, 'FINALIZED');
+  assert.deepEqual(pages, [0, 50, 100]);
+});
+
+for (const [label, mutate] of Object.entries({
+  duplicate: p => { p.items[0].index--; },
+  gap: p => { p.items.shift(); },
+  'wrong block': p => { p.items[1].block_hash = previous; },
+  'backwards cursor': p => { p.next_page_params.index = 52; },
+  'untrusted cursor fields': p => { p.next_page_params.url = 'https://example.invalid'; },
+  'premature end': p => { p.next_page_params = null; },
+  'empty page': p => { p.items = []; },
+})) {
+  test('refuses ' + label + ' after the requested event', async t => {
+    const pages = paged(t, (page, start) => { if (start === 50) mutate(page); });
+    await assert.rejects(observeUsdc(tx, 0), /Unverified/);
+    assert.equal(pages.length, 2);
+  });
+}
