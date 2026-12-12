@@ -106,6 +106,16 @@ test('paired recovery rejects a rolled-back operator archive and resumes synthet
     manifest = sealed, pin = prepared.manifestSha256) =>
     run(status, 'verify', trading, operator, manifest, publicKeyPath, pin);
 
+  const transferFile = join(dir, 'transfer-manifest.json');
+  writeFileSync(transferFile, '[]');
+  const transferPin = createHash('sha256').update('[]').digest('hex');
+  const suffix = ['--transfer-manifest', transferFile, '--manifest-sha256', transferPin];
+  assert.deepEqual(run(0, 'prepare', recoveredLedgerPath, recoveredControlPath, anchorPath, publicKeyPath, ...suffix), prepared);
+  const verifyWithEvidence = ['verify', recoveredLedgerPath, recoveredControlPath, sealed, publicKeyPath, prepared.manifestSha256, ...suffix];
+  assert.equal(run(0, ...verifyWithEvidence).decision, 'GO');
+  writeFileSync(transferFile, '[ ]');
+  assert.equal(run(1, ...verifyWithEvidence).decision, 'NO-GO');
+
   const archiveBefore = [readFileSync(recoveredLedgerPath), readFileSync(recoveredControlPath)];
   assert.deepEqual(verify(0), { decision: 'GO', manifestSha256: prepared.manifestSha256, haltSequence: prepared.manifest.haltCheckpoint.seq });
   assert.deepEqual(verify(1, recoveredLedgerPath, previous), { decision: 'NO-GO', reason: 'ARCHIVE_DIGEST_MISMATCH' });

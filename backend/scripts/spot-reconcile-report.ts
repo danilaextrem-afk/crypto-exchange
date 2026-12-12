@@ -1,3 +1,4 @@
+import { transferViolations, type TransferManifest } from './spot-transfer-evidence.ts';
 import { closeSync, existsSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, relative, sep } from 'node:path';
@@ -48,7 +49,7 @@ export function offlinePath(args: readonly string[]): string {
   return nativePath;
 }
 
-export function reconcile(path: string, includeFutures = false) {
+export function reconcile(path: string, includeFutures = false, transfers?: TransferManifest) {
   const uri = pathToFileURL(path);
   uri.searchParams.set('mode', 'ro');
   uri.searchParams.set('immutable', '1');
@@ -71,6 +72,7 @@ export function reconcile(path: string, includeFutures = false) {
       sqlite_integrity: 0,
       sqlite_foreign_key: 0,
       spot_journal_vs_balance: 0,
+      spot_transfer_evidence: transferViolations(db, transfers),
       spot_invalid_amount: 0,
       spot_locked_vs_orders: 0,
       spot_fees_vs_trades: 0,
