@@ -65,7 +65,13 @@ export function planSpotMatch(incoming: IncomingSpotOrder, book: readonly Restin
     if (parsed.size < 256) parsed.set(value, decimal);
     return decimal;
   };
-  const eligible: { order: RestingSpotOrder; price: Decimal; quantity: Decimal }[] = [];
+  type Candidate = { order: RestingSpotOrder; price: Decimal; quantity: Decimal };
+  const eligible: Candidate[] = [];
+  let best: Candidate | undefined;
+  function compare(a: Candidate, b: Candidate): number {
+    const priceOrder = incoming.side === 'BUY' ? a.price.cmp(b.price) : b.price.cmp(a.price);
+    return priceOrder || (a.order.sequence < b.order.sequence ? -1 : a.order.sequence > b.order.sequence ? 1 : 0);
+  }
   let bestBid: Decimal | undefined;
   let bestAsk: Decimal | undefined;
   // Validate the ENTIRE book, including orders that will never execute.
@@ -80,20 +86,26 @@ export function planSpotMatch(incoming: IncomingSpotOrder, book: readonly Restin
     if (order.side === 'BUY' && (bestBid === undefined || price.gt(bestBid))) bestBid = price;
     if (order.side === 'SELL' && (bestAsk === undefined || price.lt(bestAsk))) bestAsk = price;
     if (order.side !== incoming.side && (incoming.side === 'BUY' ? price.lte(limit) : price.gte(limit))) {
-      eligible.push({ order, price, quantity });
+      const candidate = { order, price, quantity };
+      if (!best || compare(candidate, best) < 0) best = candidate;
+      eligible.push(candidate);
     }
   }
   // A crossed input book is inconsistent; do not create a settlement plan from it.
   if (bestBid !== undefined && bestAsk !== undefined && bestBid.gte(bestAsk)) throw new RangeError('Crossed resting book');
 
-  eligible.sort((a, b) => {
-    const priceOrder = incoming.side === 'BUY' ? a.price.cmp(b.price) : b.price.cmp(a.price);
-    return priceOrder !== 0 ? priceOrder : a.order.sequence < b.order.sequence ? -1 : 1;
-  });
   const cancelledAll = (reason: SpotMatchPlan['reason']): SpotMatchPlan =>
     ({ fills: [], filled: '0', resting: '0', cancelled: requested.toString(), reason });
   if (incoming.tif === 'POST_ONLY' && eligible.length > 0) return cancelledAll('POST_ONLY_WOULD_TRADE');
 
+  // The best maker alone decides a small taker or immediate self-trade.
+  // Multi-maker sweeps use exactly the same ordering as the linear scan.
+  if (best && (best.quantity.gte(requested) || best.order.accountId === incoming.accountId)) {
+    eligible.length = 1;
+    eligible[0] = best;
+  } else {
+    eligible.sort(compare);
+  }
   let remaining = requested;
   const fills: SpotFill[] = [];
   let selfTrade = false;

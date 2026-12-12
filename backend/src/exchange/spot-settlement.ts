@@ -161,7 +161,6 @@ export class SpotSettlement {
     }
 
     const book = this.matchingOrders(side, quantity, id);
-    const byId = new Map(book.map((order) => [order.id, order]));
     const plan = planSpotMatch({ id, accountId, side, quantity: quantity.toString(), limitPrice: price.toString(), tif },
       book.map((order) => ({ ...order, sequence: BigInt(order.id), remaining: order.resting })));
 
@@ -182,8 +181,9 @@ export class SpotSettlement {
     let release = Decimal.parse(plan.cancelled);
     if (side === 'BUY') release = release.mul(price);
     const feeAccount = balance(SPOT_FEE_ACCOUNT, 'AVAILABLE');
+    const byId = plan.fills.length > 1 ? new Map(book.map(order => [order.id, order])) : null;
     const fills = plan.fills.map((fill) => {
-      const maker = byId.get(fill.makerId)!;
+      const maker = byId ? byId.get(fill.makerId)! : book.find(order => order.id === fill.makerId)!;
       const buyer = side === 'BUY' ? accountId : maker.accountId;
       const seller = side === 'SELL' ? accountId : maker.accountId;
       const size = Decimal.parse(fill.quantity);

@@ -78,3 +78,20 @@ describe('independent spot matching', () => {
     assert.throws(() => planSpotMatch(taker(), [ask('a', 1n, '10', '1'), { ...ask('b', 2n, '10', '1'), side: 'BUY' }]), RangeError);
   });
 });
+
+it('selects the same FIFO head for single fills and sweeps on shuffled multi-level books', () => {
+  for (const side of ['BUY', 'SELL'] as const) {
+    const book = Array.from({ length: 101 }, (_, i) => {
+      const n = (i * 47) % 101 + 1;
+      return { ...ask(String(n), BigInt(n), String(10 + n % 7), '1'), side };
+    });
+    const incoming = taker({ side: side === 'BUY' ? 'SELL' : 'BUY', limitPrice: side === 'BUY' ? '10' : '16' });
+    const head = side === 'BUY' ? '6' : '7';
+    for (const quantity of ['0.1', '1', '2']) {
+      assert.equal(planSpotMatch({ ...incoming, quantity }, book).fills[0]?.makerId, head);
+    }
+    const own = book.map(order => order.id === head ? { ...order, accountId: incoming.accountId } : order);
+    assert.equal(planSpotMatch(incoming, own).reason, 'SELF_TRADE_PREVENTED');
+    assert.equal(planSpotMatch({ ...incoming, tif: 'FOK' }, own).filled, '0');
+  }
+});
