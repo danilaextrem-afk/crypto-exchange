@@ -209,6 +209,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
   const http = new OutboundHttp({ rules: outboundRules(config), timeoutMs: 10_000, maxBytes: 5 * 1024 * 1024, ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) });
   const db = openDatabase(config.databasePath);
   let sandboxSpot: SandboxSpot | undefined;
+  let sandboxFuturesInstrument: FuturesInstrument | undefined;
   let futuresScheduler: SandboxFuturesScheduler | undefined;
   try {
     const spotLab = deps.sandboxSpot;
@@ -219,6 +220,10 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
         if (!sandboxSpot?.findSettlement(underlying)) throw new Error('Synthetic Futures requires its matching Spot market');
         new SandboxFuturesSettlement(db, futuresLab.instrument, { haltSource: deps.sandboxHalt });
         futuresScheduler = new SandboxFuturesScheduler(db, deps.sandboxHalt, clock, futuresLab);
+        // Settlement has checked that the stored rules match its canonical instrument.
+        const verified = db.get<{ rules: string }>('SELECT rules FROM exchange_futures_rules WHERE id = 1');
+        if (verified === undefined) throw new Error('Synthetic Futures instrument rules are missing');
+        sandboxFuturesInstrument = JSON.parse(verified.rules) as FuturesInstrument;
       }
     });
   } catch (error) {
@@ -589,7 +594,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
   });
   const httpLog = logger.child({ component: 'http-api' });
   const integrity = () => checkIntegrity(db, () => clock.now(), sandboxSpot !== undefined);
-  const api = createHttpHandler({ config, clock, logger: httpLog, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist, candles, marketStats, metrics, securityMonitor, gauges, dbPing, integrity, journal, liquidity, reconciliation, admin, flags, futures, community, compliance, passkeys, live, sandboxSpot, adminStatus: () => ({
+  const api = createHttpHandler({ config, clock, logger: httpLog, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist, candles, marketStats, metrics, securityMonitor, gauges, dbPing, integrity, journal, liquidity, reconciliation, admin, flags, futures, community, compliance, passkeys, live, sandboxSpot, sandboxFuturesInstrument, adminStatus: () => ({
     markets: hub.pairs.map((p) => ({ symbol: p.symbol, status: p.market.getState().status })),
     liquidity: liquidity.enabled ? liquidity.views().map((v) => ({ symbol: v.symbol, quality: v.quality, sources: v.consensus.sources })) : [],
     books: reconciliation.lastReport === null ? null : { ok: reconciliation.lastReport.ok, checkedAt: reconciliation.lastReport.checkedAt },

@@ -6,6 +6,7 @@ import { MIGRATIONS } from '../db/migrations.ts';
 const FIRST_SPOT_MIGRATION = 30;
 const LAST_SPOT_MIGRATION = 35;
 const spotMigrations = MIGRATIONS.filter(({ version }) => version >= FIRST_SPOT_MIGRATION && version <= LAST_SPOT_MIGRATION);
+const spotPortfolioTables = new Set(['exchange_spot_portfolio_snapshots', 'exchange_spot_portfolio_auto']);
 
 /** A pinned restore candidate must stand alone; reject before SQLite can open a WAL file. */
 export function requireStandaloneSpotBackup(file: string): void {
@@ -58,6 +59,9 @@ export function verifySpotBackupSchema(archive: DatabaseSync): void {
   const enqueueTime = MIGRATIONS.find(({ version }) => version === 36)!;
   const deposits = MIGRATIONS.find(({ version }) => version === 37)!;
   const openAccountIndex = MIGRATIONS.find(({ version }) => version === 38)!;
+  const portfolio = MIGRATIONS.find(({ version }) => version === 40)!;
+  const portfolioAuto = MIGRATIONS.find(({ version }) => version === 41)!;
+  const journalIndexes = MIGRATIONS.find(({ version }) => version === 42)!;
   const withdrawals = MIGRATIONS.find(({ version }) => version === 43)!;
   const dispatch = MIGRATIONS.find(({ version }) => version === 45)!;
   const destinations = MIGRATIONS.find(({ version }) => version === 46)!;
@@ -66,6 +70,12 @@ export function verifySpotBackupSchema(archive: DatabaseSync): void {
   const hasTimestamp = columns(archive, 'exchange_spot_commands').some(c => c.name === 'enqueued_at');
   const objects = schemaObjects(archive);
   const requiredMigrations = [...spotMigrations];
+  const objectNames = new Set(objects.map(({ name }) => name));
+  const hasPortfolioAuto = applied.get(41) || objectNames.has('exchange_spot_portfolio_auto') ||
+    objectNames.has('exchange_spot_portfolio_auto_due');
+  const hasPortfolio = applied.get(40) || objectNames.has('exchange_spot_portfolio_snapshots') || hasPortfolioAuto;
+  const hasJournalIndexes = applied.get(42) || objectNames.has('exchange_spot_journal_from_account') ||
+    objectNames.has('exchange_spot_journal_to_account');
   const hasDispatch = applied.get(45)?.name === dispatch.name || objects.some(({ name }) =>
     name === 'exchange_spot_withdrawal_lab' || name === 'exchange_spot_withdrawal_dispatch');
   const hasDestinations = applied.get(46)?.name === destinations.name ||
@@ -86,6 +96,9 @@ export function verifySpotBackupSchema(archive: DatabaseSync): void {
   if (applied.get(36) || hasTimestamp || hasDeposits) requiredMigrations.push(enqueueTime);
   if (hasDeposits) requiredMigrations.push(deposits);
   if (hasOpenIndex) requiredMigrations.push(openAccountIndex);
+  if (hasPortfolio) requiredMigrations.push(portfolio);
+  if (hasPortfolioAuto) requiredMigrations.push(portfolioAuto);
+  if (hasJournalIndexes) requiredMigrations.push(journalIndexes);
   if (hasWithdrawals) requiredMigrations.push(oldWithdrawalMarker ? { ...withdrawals, version: 38 } : withdrawals);
   if (hasDispatch) requiredMigrations.push(dispatch);
   if (hasDestinations || hasReviews) requiredMigrations.push(destinations);
@@ -95,7 +108,7 @@ export function verifySpotBackupSchema(archive: DatabaseSync): void {
       incompatible('missing or mismatched migration ' + migration.version);
     }
   }
-  verifyObjects(archive, requiredMigrations, 'exchange_spot_*', incompatible);
+  verifyObjects(archive, requiredMigrations, 'exchange_spot_*', incompatible, { exactTables: spotPortfolioTables });
 }
 
 export function verifyFuturesBackupSchema(archive: DatabaseSync): 'ABSENT' | 'LEGACY' | 'CURRENT' {
@@ -108,12 +121,14 @@ export function verifyFuturesBackupSchema(archive: DatabaseSync): 'ABSENT' | 'LE
   if (objects.length === 0 && installed.length === 0) return 'ABSENT';
   const invalid = (detail: string): never => { throw new Error('Incompatible independent Futures backup schema: ' + detail); };
   if (installed[0]?.version !== 44) invalid('missing initial migration');
-  verifyObjects(archive, installed, pattern, invalid, true);
+  verifyObjects(archive, installed, pattern, invalid, { rejectUnexpected: true });
   return required.every(version => installed.some(migration => migration.version === version)) ? 'CURRENT' : 'LEGACY';
 }
 
 function verifyObjects(archive: DatabaseSync, migrations: readonly { sql: string }[], pattern: string,
-  invalid: (detail: string) => never, rejectUnexpected = false): void {
+  invalid: (detail: string) => never,
+  { rejectUnexpected = false, exactTables }: { rejectUnexpected?: boolean; exactTables?: ReadonlySet<string> } = {},
+): void {
   // Build the expected structure only in memory. The file opened by verifyBackup
   // is never migrated, attached as a writer, or passed to the matching worker.
   const reference = new DatabaseSync(':memory:');
@@ -128,7 +143,9 @@ function verifyObjects(archive: DatabaseSync, migrations: readonly { sql: string
     for (const expected of expectedObjects) {
       const actual = actualObjects.get(expected.name);
       if (actual?.type !== expected.type || actual.tbl_name !== expected.tbl_name) invalid('missing ' + expected.type + ' ' + expected.name);
-      if (rejectUnexpected && actual.sql !== expected.sql) invalid('changed definition of ' + expected.name);
+      if ((rejectUnexpected || exactTables?.has(expected.name)) && actual.sql !== expected.sql) {
+        invalid('changed definition of ' + expected.name);
+      }
       if (expected.type !== 'table') {
         // For this exact migration family, require the actual shipped definitions
         // of named views/indexes/triggers, not merely an object using the same name.

@@ -1,3 +1,4 @@
+import { parseSandboxInstrument } from './independentFutures.ts';
 import { parseSpotAccountingReport, validAccountingSymbol } from './spotAccountingEvidence.ts';
 import type { SpotAccountingReport } from './spotAccountingEvidence.ts';
 import { parseSpotPortfolioHistory } from './spotPortfolioHistory.ts';
@@ -198,7 +199,7 @@ const capabilities = ['spot', 'futures', 'funding', 'deposits', 'withdrawals', '
 
 export type ExchangeCapability = typeof capabilities[number];
 type CapabilityStatus = { state: 'CLOSED'; reason: string } | { state: 'AVAILABLE'; reason: null };
-export type ExchangeAvailability = Readonly<Record<ExchangeCapability, CapabilityStatus | null>>;
+export type ExchangeAvailability = Readonly<Record<ExchangeCapability, CapabilityStatus | null>> & { readonly futuresInstrumentsAvailable?: true };
 
 function record(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -222,7 +223,7 @@ export function parseExchangeAvailability(value: unknown): ExchangeAvailability 
   if (entries === null) return null;
   const result = {} as Record<ExchangeCapability, CapabilityStatus | null>;
   for (const capability of capabilities) result[capability] = parseCapability(entries[capability]);
-  return result;
+  return envelope.futuresInstrumentsAvailable === true ? { ...result, futuresInstrumentsAvailable: true } : result;
 }
 
 type Method = 'GET' | 'POST' | 'PATCH' | 'DELETE';
@@ -425,6 +426,16 @@ export class VeltrixApi {
     const availability = parseExchangeAvailability(data);
     if (availability === null) throw new ApiError('BAD_RESPONSE', 'Неверный формат статуса рынков VeltriX.', 200);
     return availability;
+  }
+
+  async sandboxFuturesInstrument(signal: AbortSignal) {
+    if (!this.sandboxOrderEntryEnabled) throw new ApiError('NOT_CONFIGURED', 'Требуется локальная тестовая среда.', 0);
+    const response = await this.call<unknown>('GET', '/v1/exchange/futures/instruments', {
+      signal, sessionVersion: this.sessionVersion,
+    });
+    const instrument = parseSandboxInstrument(response);
+    if (!instrument) throw new ApiError('BAD_RESPONSE', 'Некорректные параметры контракта.', 200);
+    return instrument;
   }
 
   async independentSpotMarkets(signal?: AbortSignal): Promise<IndependentSpotMarket[]> {

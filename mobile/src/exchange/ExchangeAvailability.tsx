@@ -1,4 +1,5 @@
-import { useCallback, useState, useSyncExternalStore } from 'react';
+import { api } from '../api/runtime';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 
@@ -43,6 +44,8 @@ export function TradingAvailability({ market, initialSymbol, onMarket, onDemo, o
             : 'Контракты и управление фьючерсными позициями VeltriX.'}
       />
       {status.state === 'unconfirmed' ? <StatusRetry onPress={retry} /> : null}
+      {!spot && status.state === 'ready' && status.availability.futuresInstrumentsAvailable &&
+        api.sandboxOrderEntryEnabled ? <FuturesRules /> : null}
       {spot && access !== 'closed' ? (
         <>
           <IndependentSpotMarket allowPlacement={access === 'trading'} selectedSymbol={selectedSymbol} onSelectMarket={setSelectedSymbol} onRefresh={retry} onCommitted={refreshAccount} onHistoryChanged={refreshAccount} />
@@ -57,6 +60,33 @@ export function TradingAvailability({ market, initialSymbol, onMarket, onDemo, o
       </View>
       <ReferencePrices onOpenCoin={onOpenCoin} />
     </ScrollView>
+  );
+}
+
+function FuturesRules() {
+  const [attempt, setAttempt] = useState(0);
+  const [rules, setRules] = useState<Awaited<ReturnType<typeof api.sandboxFuturesInstrument>> | 'error' | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    setRules(null);
+    void api.sandboxFuturesInstrument(controller.signal).then(
+      result => { if (!controller.signal.aborted) setRules(result); },
+      () => { if (!controller.signal.aborted) setRules('error'); },
+    );
+    return () => controller.abort();
+  }, [attempt]);
+  if (!rules) return <LoadingState message="Загружаем параметры контракта…" />;
+  if (rules === 'error') return <Button label="Повторить загрузку параметров контракта" onPress={() => setAttempt(n => n + 1)} />;
+  return (
+    <Card style={styles.reference}>
+      <SectionLabel>Тестовый контракт · только просмотр</SectionLabel>
+      <Text style={[typography.title, styles.text]}>{rules.symbol}</Text>
+      <ListRow title="Шаг цены" subtitle={rules.tickSize + ' USDT'} />
+      <ListRow title="Размер лота" subtitle={rules.lotSize + ' ' + rules.symbol.slice(0, -9)} />
+      <ListRow title="Диапазон цены" subtitle={rules.minPrice + ' – ' + rules.maxPrice + ' USDT'} />
+      <ListRow title="Плечо" subtitle={rules.leverage + '×'} />
+      <ListRow title="Комиссия" subtitle={rules.feePercent + '%'} />
+    </Card>
   );
 }
 

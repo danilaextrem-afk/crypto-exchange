@@ -26,6 +26,12 @@
 
 Публичный статус собственных возможностей VeltriX. В `data` возвращаются `version: 1` и `capabilities` с ключами `spot`, `futures`, `funding`, `deposits`, `withdrawals`, `transfers`. Вне локального sandbox все возможности закрыты. В sandbox режим обслуживания закрывает `spot` с причиной `MAINTENANCE`, а аварийная остановка или недоступное состояние подключённой политики закрывают его с причиной `UPSTREAM_UNAVAILABLE`. Полный перечень причин приведён в [контракте независимой биржи](../../docs/exchange/INDEPENDENT-API-V1.md), формат закреплён в [JSON Schema](../../docs/exchange/independent-v1.schemas.json).
 
+### 🔒 `GET /v1/exchange/futures/instruments`
+
+Читает проверенные настройки единственного синтетического контракта в явно подключённой локальной лаборатории Futures. В `data` возвращается `{ version: 1, mode: "SANDBOX", items: [{ symbol, tickSize, lotSize, minPrice, maxPrice, leverage, feePercent, quoteScale }] }`. Шаги, границы цены и ставка комиссии передаются десятичными строками. `leverage` и `quoteScale` — целые числа. Ответ не кешируется и не содержит данных аккаунта.
+
+В лаборатории `GET /v1/exchange/availability` дополнительно возвращает `data.futuresInstrumentsAvailable: true`. Без лаборатории поле отсутствует, а маршрут каталога возвращает `404 NOT_FOUND`. Каталог правил доступен в режиме обслуживания. Торговая возможность `futures` остаётся закрытой. Маршрут не принимает заявки и не выдаёт балансы или позиции. Формат ответа закреплён в [схеме FuturesInstruments](../../docs/exchange/independent-v1.schemas.json#/$defs/FuturesInstruments).
+
 ### `GET /v1/exchange/markets`
 
 Публичный каталог независимых инструментов в локальном sandbox. Возвращает `data.items` с параметрами цены и количества в десятичных строках. Поля `makerFeePercent` и `takerFeePercent` — ставки комиссии в процентах, десятичными строками из расчётного движка. Состояние `AVAILABLE` в каталоге разрешает чтение стакана. Вне sandbox возвращает `503 FEATURE_DISABLED`. Код причины и пример запуска описаны в [контракте независимой биржи](../../docs/exchange/INDEPENDENT-API-V1.md).

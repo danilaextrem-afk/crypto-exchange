@@ -102,13 +102,15 @@ jobs:
             sleep "$((attempt * 15))"
           done
           test -s "$ndk/source.properties"
-      - name: Build test APK (${{ matrix.abi }})
+      - name: Build signed test packages (${{ matrix.abi }})
         working-directory: mobile/android
         env:
           # EXPO_PUBLIC_ values are inlined when Gradle bundles the JavaScript, so they belong here too.
           EXPO_PUBLIC_VELTRIX_API_URL: http://127.0.0.1:8080
         run: |
-          ok=0; for i in 1 2 3 4; do ./gradlew --no-daemon -PreactNativeArchitectures=${{ matrix.abi }} assembleRelease && ok=1 && break; echo "retry $i"; sleep $((i * 30)); done; [ $ok = 1 ]
+          tasks=(assembleRelease)
+          if [ "${{ matrix.abi }}" = arm64-v8a ]; then tasks+=(bundleRelease); fi
+          ok=0; for i in 1 2 3 4; do ./gradlew --no-daemon -PreactNativeArchitectures=${{ matrix.abi }} "${tasks[@]}" && ok=1 && break; echo "retry $i"; sleep $((i * 30)); done; [ $ok = 1 ]
           apk=../../VeltriX-e2e.apk
           cp app/build/outputs/apk/release/app-release.apk "$apk"
           abis=$(unzip -Z1 "$apk" | awk -F/ '/^lib\/[^/]+\/[^/]+\.so$/ {print $2}' | sort -u)
@@ -116,8 +118,21 @@ jobs:
           apksigner=$(find "${ANDROID_HOME:?}/build-tools" -type f -name apksigner | sort -V | tail -n 1)
           "$apksigner" verify "$apk"
           printf 'commit=%s\nabi=%s\n' "$(git rev-parse HEAD)" "$abis" > ../../build-info.txt
+          if [ "${{ matrix.abi }}" = arm64-v8a ]; then
+            aab=../../VeltriX-e2e.aab
+            cp app/build/outputs/bundle/release/app-release.aab "$aab"
+            aab_abis=$(unzip -Z1 "$aab" | awk -F/ '/^base\/lib\/[^/]+\/[^/]+\.so$/ {print $3}' | sort -u)
+            test "$aab_abis" = "$abis"
+            jarsigner -verify "$aab"
+            apk_cert=$(LC_ALL=C "$apksigner" verify --print-certs "$apk" |
+              awk -F ': ' '/^Signer #1 certificate SHA-256 digest:/ {print tolower($2)}')
+            aab_cert=$(LC_ALL=C keytool -printcert -jarfile "$aab" |
+              awk '/^[[:space:]]*SHA256:/ {gsub(":", "", $2); print tolower($2)}')
+            [[ "$apk_cert" =~ ^[0-9a-f]{64}$ && "$aab_cert" == "$apk_cert" ]]
+          fi
           cd ../..
           sha256sum VeltriX-e2e.apk >> build-info.txt
+          if [ "${{ matrix.abi }}" = arm64-v8a ]; then sha256sum VeltriX-e2e.aab >> build-info.txt; fi
       - name: Verify unsigned APK and AAB with the same ARM64 toolchain
         if: matrix.abi == 'arm64-v8a'
         working-directory: mobile/android
@@ -138,6 +153,7 @@ jobs:
           name: ${{ matrix.artifact }}
           path: |
             VeltriX-e2e.apk
+            VeltriX-e2e.aab
             build-info.txt
             unsigned-build-info.txt
           if-no-files-found: error
@@ -165,7 +181,7 @@ jobs:
           npm run typecheck --prefix backend
           npm run test:mobile --prefix backend
           node --experimental-strip-types --test backend/tests/mobile-client.test.ts
-          (cd mobile && npx expo export --platform web --output-dir "$RUNNER_TEMP/candidate-web")
+          (cd mobile && EXPO_NO_DOTENV=1 EXPO_NO_CLIENT_ENV_VARS=1 npx expo export --platform web --output-dir "$RUNNER_TEMP/candidate-web")
           npm install --prefix tools/web-preview --no-save --no-audit --no-fund playwright@1.63.0 esbuild@0.28.2 react@19.1.0 react-dom@19.1.0
           npx --prefix tools/web-preview playwright install --with-deps chromium
       - name: Start disposable loopback sandbox for Web QA
@@ -200,6 +216,26 @@ jobs:
           node tools/web-site/e2e.mjs
           node tools/web-preview/build.mjs
           node tools/web-preview/e2e.mjs
+      - name: Check candidate Web package contents
+        run: |
+          candidate="$RUNNER_TEMP/candidate-web"
+          test -f "$candidate/index.html"
+          if find "$candidate" \( -type l -o -iname '*.map' -o -iname '.env*' -o -iname '*.key' \) -print -quit | grep -q .; then
+            echo 'Candidate Web output contains a source map, environment file, key, or symlink.'
+            exit 1
+          fi
+          if find "$candidate" \( -iname '*.pem' -o -iname '*.p12' -o -iname '*.pfx' -o -iname '*.jks' -o -iname '*.keystore' \) -print -quit | grep -q . ||
+             grep -rIqE -- '-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY-----' "$candidate"; then
+            echo 'Candidate Web output contains key material.'
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: candidate-web
+          path: ${{ runner.temp }}/candidate-web
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -50,6 +50,7 @@ import type { PasskeyService } from '../security/webauthn/passkey-service.ts';
 import { passkeyRoutes } from './passkey-routes.ts';
 import { liveModeRoutes } from './mode-router.ts';
 import type { LiveTradingModule } from './mode-router.ts';
+import type { FuturesInstrument } from '../exchange/futures-settlement.ts';
 import { isSpotOrderStatus } from '../exchange/sandbox-spot.ts';
 import type { SandboxSpot } from '../exchange/sandbox-spot.ts';
 import { isSpotSequence } from '../exchange/spot-command-queue.ts';
@@ -111,6 +112,8 @@ export interface HttpApiOptions {
   /** LIVE trading (mounted through the mode router); optional for older tests. */
   readonly live?: LiveTradingModule;
   readonly sandboxSpot?: SandboxSpot;
+  /** Canonical instrument metadata verified when the loopback Futures lab is configured. */
+  readonly sandboxFuturesInstrument?: Readonly<FuturesInstrument>;
 }
 
 /** Said with every comparison: other venues' prices are never VeltriX liquidity. */
@@ -241,6 +244,7 @@ export type HttpHandler = ((req: IncomingMessage, res: ServerResponse) => void) 
 /** Builds the request handler for node:http. No framework, no runtime dependencies. */
 export function createHttpHandler(options: HttpApiOptions): HttpHandler {
   const { config, clock, logger, hub, accounts, ledger, portfolio, notifications, alerts, gateway, ai, support, audit, watchlist } = options;
+  const { sandboxFuturesInstrument } = options;
   const requireJournal = () => requireJournalOf(options.journal);
   const requireSandboxSpot = () => {
     if (options.sandboxSpot === undefined) {
@@ -478,11 +482,24 @@ function symbolFilter(url: URL): string | null {
           : options.flags?.isOn('maintenance') ? { state: 'CLOSED', reason: ErrorCodes.MAINTENANCE }
             : options.sandboxSpot.tradingOpen() ? { state: 'AVAILABLE', reason: null }
               : { state: 'CLOSED', reason: ErrorCodes.UPSTREAM_UNAVAILABLE };
-        return ok({ version: 1, capabilities: {
-          spot, futures: closed, funding: closed, deposits: closed, withdrawals: closed, transfers: closed,
-        } });
+        return ok({
+          version: 1,
+          ...(sandboxFuturesInstrument ? { futuresInstrumentsAvailable: true } : {}),
+          capabilities: {
+            spot, futures: closed, funding: closed, deposits: closed, withdrawals: closed, transfers: closed,
+          },
+        });
       },
     },
+    ...(sandboxFuturesInstrument ? [{
+      method: 'GET',
+      pattern: /^\/v1\/exchange\/futures\/instruments$/,
+      auth: true,
+      handler: () => {
+        const { symbol, tickSize, lotSize, minPrice, maxPrice, leverage, feePercent, quoteScale } = sandboxFuturesInstrument;
+        return ok({ version: 1, mode: 'SANDBOX', items: [{ symbol, tickSize, lotSize, minPrice, maxPrice, leverage, feePercent, quoteScale }] });
+      },
+    }] satisfies Route[] : []),
     {
       method: 'GET',
       pattern: /^\/v1\/exchange\/markets$/,
