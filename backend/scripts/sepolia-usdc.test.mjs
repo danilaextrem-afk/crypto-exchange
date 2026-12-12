@@ -2,38 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { observeUsdc } from './sepolia-usdc.mjs';
 
-const tx = '0x' + '1'.repeat(64);
-const blockHash = '0x' + '2'.repeat(64);
-const previous = '0x' + '3'.repeat(64);
-const address = '0x1c7d4b196cb0c7b01d743fbc6116a902379c7238';
-const topics = ['0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef',
-  '0x' + '0'.repeat(24) + '1'.repeat(40), '0x' + '0'.repeat(24) + '2'.repeat(40)];
-const data = '0x' + 'f'.repeat(64);
-
-function fixture(t) {
-  const log = { address, topics, data, transactionHash: tx, blockHash, blockNumber: '0x10', logIndex: '0x3', removed: false };
-  const receipt = { transactionHash: tx, blockHash, blockNumber: '0x10', transactionIndex: '0x0',
-    status: '0x1', gasUsed: '0x10', effectiveGasPrice: '0x2', logs: [log] };
-  const block = { hash: blockHash, number: '0x10', transactions: [tx] };
-  const finalized = { hash: blockHash, number: '0x10' };
-  const item = { index: 3, address: { hash: address }, topics: [...topics, null], data, transaction_hash: tx,
-    block_hash: blockHash, block_number: 16 };
-  const logs = { items: [item], next_page_params: null };
-  const summary = { hash: tx, block_number: 16, status: 'ok', fee: { type: 'actual', value: '32' } };
-  t.mock.method(globalThis, 'fetch', async (url, options) => {
-    assert.equal(options.redirect, 'error');
-    if (!options.body) {
-      assert.ok(url.startsWith('https://eth-sepolia.blockscout.com/api/v2/transactions/' + tx));
-      return Response.json(url.endsWith('/logs') ? logs : summary);
-    }
-    const { method, params } = JSON.parse(options.body);
-    const result = { eth_chainId: '0xaa36a7', eth_getTransactionReceipt: receipt, eth_blockNumber: '0x12',
-      eth_getBlockByNumber: params[0] === 'finalized' ? finalized : block }[method];
-    assert.ok(result);
-    return Response.json({ jsonrpc: '2.0', id: 1, result });
-  });
-  return { receipt, log, block, finalized, summary, logs, item };
-}
+import { tx, blockHash, previous, fixture } from './sepolia-fixture.mjs';
 
 test('replays preserve identity, full uint256 amounts and per-transaction fees', async t => {
   const { log, item, finalized } = fixture(t);
