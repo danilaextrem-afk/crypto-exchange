@@ -1,4 +1,9 @@
-import { parseSpotHours } from './spotCandles.ts';
+import { parseSpotAccountingReport, validAccountingSymbol } from './spotAccountingEvidence.ts';
+import type { SpotAccountingReport } from './spotAccountingEvidence.ts';
+import { parseSpotPortfolioHistory } from './spotPortfolioHistory.ts';
+import type { IndependentSpotPortfolioHistoryData } from './spotPortfolioHistory.ts';
+import { parseSpotCandles, SPOT_CANDLE_INTERVALS, SPOT_CANDLE_LIMIT } from './spotCandles.ts';
+import type { SpotCandleInterval } from './spotCandles.ts';
 import type { SpotLimit } from './spotLimit.ts';
 /**
  * Typed client for the VeltriX 1.0 API. One implementation for the whole app; every screen goes
@@ -10,9 +15,9 @@ import type { SpotLimit } from './spotLimit.ts';
  * for the screen. A 401 UNAUTHORIZED on a signed-in call clears the stored session and calls
  * `onSessionExpired`, so the app returns to the sign-in screen instead of failing silently.
  */
-import { independentSpotSequence, parseIndependentSpotBalances, parseIndependentSpotOrders } from './independentSpotAccount.ts';
-import type { IndependentSpotBalance, IndependentSpotOrderPage } from './independentSpotAccount.ts';
-import { parseSpotExecutions, parseIndependentSpotBook, parseIndependentSpotMarkets } from './independentSpot.ts';
+import { independentSpotSequence, parseIndependentSpotBalances, parseIndependentSpotOrders, parseIndependentSpotAccountView, parseIndependentSpotExecutions, validSpotExecutionFilter } from './independentSpotAccount.ts';
+import type { IndependentSpotBalance, IndependentSpotOrderPage, IndependentSpotAccountView, IndependentSpotExecutionPage, IndependentSpotExecutionFilter } from './independentSpotAccount.ts';
+import { parseSpotTradePage, parseIndependentSpotBook, parseIndependentSpotMarkets } from './independentSpot.ts';
 import type { IndependentSpotBook, IndependentSpotMarket } from './independentSpot.ts';
 import type {
   AdminMeView,
@@ -168,8 +173,17 @@ const MESSAGES: Partial<Record<ClientErrorCode, string>> = {
   INTERNAL_ERROR: 'Ошибка на сервере. Попробуйте позже.',
 };
 
+/** The account session is valid, but the staff action requires a verified factor on this session. */
+export function isStaffReauthenticationRequired(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 403 && error.code === 'FORBIDDEN' &&
+    error.details?.reason === 'STRONG_AUTH_REQUIRED';
+}
+
 /** Human-readable text for the screen. Server messages for validation errors are already Russian or precise. */
 export function describeError(error: unknown): string {
+  if (isStaffReauthenticationRequired(error)) {
+    return 'Войдите снова с кодом из приложения-аутентификатора. В веб-версии можно использовать ключ доступа, если он настроен.';
+  }
   if (error instanceof ApiError) return MESSAGES[error.code] ?? error.message;
   return 'Что-то пошло не так. Попробуйте ещё раз.';
 }
@@ -420,16 +434,20 @@ export class VeltrixApi {
     return markets;
   }
 
-  async independentSpotCandles(symbol: string, signal?: AbortSignal) {
-    const data = await this.call<unknown>('GET', `/v1/exchange/markets/${encodeURIComponent(symbol)}/candles?interval=1h&limit=24`, { auth: false, signal });
-    const hours = parseSpotHours(data, symbol);
-    if (!hours) throw new ApiError('BAD_RESPONSE', 'Неверный формат свечей VeltriX.', 200);
-    return hours;
+  async independentSpotCandles(symbol: string, interval: SpotCandleInterval, signal?: AbortSignal) {
+    if (!SPOT_CANDLE_INTERVALS.includes(interval)) throw new ApiError('BAD_RESPONSE', 'Неверный интервал свечей.', 0);
+    const data = await this.call<unknown>('GET', `/v1/exchange/markets/${encodeURIComponent(symbol)}/candles${query({ interval, limit: SPOT_CANDLE_LIMIT })}`, { auth: false, signal });
+    const candles = parseSpotCandles(data, symbol, interval);
+    if (!candles) throw new ApiError('BAD_RESPONSE', 'Неверный формат свечей VeltriX.', 200);
+    return candles;
   }
 
-  async independentSpotTrades(symbol: string, signal?: AbortSignal) {
-    const data = await this.call<unknown>('GET', `/v1/exchange/markets/${encodeURIComponent(symbol)}/trades?limit=5`, { auth: false, signal });
-    const rows = parseSpotExecutions(data, symbol);
+  async independentSpotTrades(symbol: string, limit: number, before: string | null, signal?: AbortSignal) {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 200 || (before !== null && !independentSpotSequence(before))) {
+      throw new ApiError('BAD_RESPONSE', 'Неверная страница сделок.', 0);
+    }
+    const data = await this.call<unknown>('GET', `/v1/exchange/markets/${encodeURIComponent(symbol)}/trades${query({ limit, before })}`, { auth: false, signal });
+    const rows = parseSpotTradePage(data, symbol, limit, before);
     if (!rows) throw new ApiError('BAD_RESPONSE', 'Неверный формат сделок VeltriX.', 200);
     return rows;
   }
@@ -461,7 +479,7 @@ export class VeltrixApi {
   }
 
   submitSandboxLimit(order: SpotLimit, signal: AbortSignal) {
-    return this.spotReceipt('/v1/exchange/spot/orders', signal, { ...order, type: 'LIMIT', timeInForce: 'GTC' });
+    return this.spotReceipt('/v1/exchange/spot/orders', signal, { ...order, type: 'LIMIT' });
   }
 
   async cancelSandboxOrder(orderId: string, clientRequestId: string, signal: AbortSignal) {
@@ -474,6 +492,44 @@ export class VeltrixApi {
     const receipt = await this.spotReceipt('/v1/exchange/spot/commands/' + sequence, signal);
     if (receipt.sequence !== sequence) throw new ApiError('BAD_RESPONSE', 'Неверный номер ответа.', 200);
     return receipt;
+  }
+
+  async independentSpotAccountView(limit: number, signal?: AbortSignal): Promise<IndependentSpotAccountView> {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw new ApiError('BAD_RESPONSE', 'Неверный размер истории спота.', 0);
+    const data = await this.call<unknown>('GET', `/v1/exchange/spot/account-view${query({ limit })}`, {
+      signal, sessionVersion: this.sessionVersion,
+    });
+    const view = parseIndependentSpotAccountView(data, limit);
+    if (view === null) throw new ApiError('BAD_RESPONSE', 'Неверный формат тестового счёта VeltriX.', 200);
+    return view;
+  }
+
+  async independentSpotAccountingReport(symbol: string, signal?: AbortSignal): Promise<SpotAccountingReport> {
+    if (!validAccountingSymbol(symbol)) throw new ApiError('BAD_RESPONSE', 'Неверная торговая пара VeltriX.', 0);
+    const data = await this.call<unknown>('GET', `/v1/exchange/spot/accounting-evidence${query({ symbol })}`, {
+      signal, sessionVersion: this.sessionVersion,
+    });
+    const report = parseSpotAccountingReport(data, symbol);
+    if (report === null) throw new ApiError('BAD_RESPONSE', 'Неверный формат данных себестоимости VeltriX.', 200);
+    return report;
+  }
+
+  async independentSpotPortfolioHistory(signal?: AbortSignal, capture = false): Promise<IndependentSpotPortfolioHistoryData> {
+    const data = await this.call<unknown>(capture ? 'POST' : 'GET', '/v1/exchange/spot/portfolio-history', {
+      signal, sessionVersion: this.sessionVersion, ...(capture ? { body: {} } : {}),
+    });
+    const history = parseSpotPortfolioHistory(data);
+    if (history === null) throw new ApiError('BAD_RESPONSE', 'Неверная история стоимости VeltriX.', 200);
+    return history;
+  }
+
+  async setIndependentSpotPortfolioAutoCapture(enabled: boolean, signal?: AbortSignal): Promise<IndependentSpotPortfolioHistoryData> {
+    const data = await this.call<unknown>('PATCH', '/v1/exchange/spot/portfolio-history/auto', {
+      body: { enabled }, signal, sessionVersion: this.sessionVersion,
+    });
+    const history = parseSpotPortfolioHistory(data);
+    if (history === null || history.autoCapture !== enabled) throw new ApiError('BAD_RESPONSE', 'Неверное состояние автосохранения VeltriX.', 200);
+    return history;
   }
 
   async independentSpotBalances(signal?: AbortSignal): Promise<IndependentSpotBalance[]> {
@@ -492,6 +548,18 @@ export class VeltrixApi {
     });
     const page = parseIndependentSpotOrders(data, before, limit);
     if (page === null) throw new ApiError('BAD_RESPONSE', 'Неверный формат спотовых заявок VeltriX.', 200);
+    return page;
+  }
+
+  async independentSpotExecutions(limit: number, before: string | null = null, signal?: AbortSignal, filter: IndependentSpotExecutionFilter = {}): Promise<IndependentSpotExecutionPage> {
+    if (!validSpotExecutionFilter(filter) || !Number.isInteger(limit) || limit < 1 || limit > 200 || (before !== null && !independentSpotSequence(before))) {
+      throw new ApiError('BAD_RESPONSE', 'Неверная страница исполнений.', 0);
+    }
+    const data = await this.call<unknown>('GET', `/v1/exchange/spot/executions${query({ limit, before, symbol: filter.symbol, side: filter.side, role: filter.role })}`, {
+      signal, sessionVersion: this.sessionVersion,
+    });
+    const page = parseIndependentSpotExecutions(data, before, limit, filter);
+    if (page === null) throw new ApiError('BAD_RESPONSE', 'Неверный формат исполнений VeltriX.', 200);
     return page;
   }
 
@@ -867,6 +935,8 @@ export class VeltrixApi {
       // Website: the server sent "cookie" instead of the token; the browser sends the HttpOnly cookie itself.
       if (token !== WEB_COOKIE_SESSION) headers.authorization = `Bearer ${token}`;
     }
+    // The Web cookie marker is identical across logins, so a response must also match its generation.
+    const requestSessionVersion = this.sessionVersion;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? this.options.timeoutMs ?? 15_000);
     const onAbort = () => controller.abort();
@@ -899,9 +969,10 @@ export class VeltrixApi {
     if (!response.ok) {
       if (isErrorBody(body)) {
         const error = new ApiError(body.error.code, body.error.message, response.status, body.error.details);
-        if (auth && response.status === 401 && body.error.code === 'UNAUTHORIZED' && token !== null && token === this.token) {
+        if (auth && response.status === 401 && error.code === 'UNAUTHORIZED' && token !== null &&
+            token === this.token && requestSessionVersion === this.sessionVersion) {
           await this.storeToken(null);
-          this.options.onSessionExpired?.();
+          if (this.sessionVersion === requestSessionVersion + 1) this.options.onSessionExpired?.();
         }
         throw error;
       }

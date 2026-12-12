@@ -1,8 +1,10 @@
+import { Decimal } from '../common/decimal.ts';
 import { AppError, ErrorCodes } from '../common/errors.ts';
 import type { Database } from '../db/database.ts';
 import type { CandleInterval } from '../contracts/api-types.ts';
 import { isSpotSequence, SPOT_PENDING_LIMITS, SpotCommandConflict, SpotCommandQueue, SpotQueueFull } from './spot-command-queue.ts';
 import type { SpotCommand } from './spot-command-queue.ts';
+import { readSpotAccountingEvidence } from './spot-accounting-evidence.ts';
 import { SpotLedger } from './spot-ledger.ts';
 import { SpotSettlement } from './spot-settlement.ts';
 import type { SpotInstrument } from './spot-settlement.ts';
@@ -10,9 +12,20 @@ import type { SpotSide, SpotTif } from './spot-match.ts';
 import { readSpotCandles, readSpotMarketEvents, readSpotTrades } from './spot-market-history.ts';
 import { sandboxScopeOpen, type SandboxHaltSource } from '../safety/sandbox-halt.ts';
 
+const PORTFOLIO_DAY_MS = 86_400_000;
+const PORTFOLIO_RETENTION_DAYS = 90;
+const PORTFOLIO_AUTO_BATCH = 16;
+const PORTFOLIO_AUTO_RETRY_MS = 5 * 60_000;
+
 export type SpotOrderStatus = 'OPEN' | 'PARTIALLY_FILLED' | 'FILLED' | 'CANCELLED';
 export function isSpotOrderStatus(value: string): value is SpotOrderStatus {
   return value === 'OPEN' || value === 'PARTIALLY_FILLED' || value === 'FILLED' || value === 'CANCELLED';
+}
+
+export interface SpotExecutionFilter {
+  symbol?: string;
+  side?: SpotSide;
+  role?: 'maker' | 'taker';
 }
 
 interface SpotOrder {
@@ -129,6 +142,170 @@ export class SandboxSpot {
     }));
   }
 
+  private portfolioMarks() {
+    return {
+      quoteAsset: this.settlement.market().quote,
+      marks: this.markets().map(market => {
+        // Latest committed fill, using the (symbol, id) index. Resting orders are not prices.
+        const trade = this.db.get<{ price: string; executedAt: number }>(
+          'SELECT price, executed_at AS executedAt FROM exchange_spot_trades WHERE symbol = ? ORDER BY id DESC LIMIT 1',
+          market.symbol,
+        );
+        return { symbol: market.symbol, base: market.base, price: trade?.price ?? null, executedAt: trade?.executedAt ?? null };
+      }),
+    };
+  }
+
+  /** One consistent, caller-owned read for the private account panel. */
+  accountView(userId: string, limit: number) {
+    return this.db.transaction(() => ({
+      ...this.balances(userId),
+      orders: this.orders(userId, null, limit, null),
+      valuation: this.portfolioMarks(),
+    }));
+  }
+
+  /** Caller-scoped, read-only FIFO evidence; HTTP callers enforce authentication and read limits. */
+  accountingEvidence(userId: string, symbol: string) {
+    return this.db.transaction(() => {
+      this.assertPortfolioUser(userId);
+      return readSpotAccountingEvidence(this.db, userId, this.markets(), symbol, this.now);
+    });
+  }
+
+  private portfolioScope(): string {
+    return JSON.stringify(this.markets().map(market => market.symbol).sort());
+  }
+
+  private readPortfolioHistory(userId: string, serverTime: number) {
+    const quoteAsset = this.settlement.market().quote;
+    const day = Math.floor(serverTime / PORTFOLIO_DAY_MS);
+    const items = this.db.all<{ day: number; capturedAt: number; subtotal: string; unpriced: number }>(
+      `SELECT day, captured_at AS capturedAt, subtotal, unpriced FROM exchange_spot_portfolio_snapshots
+       WHERE user_id = ? AND quote_asset = ? AND market_scope = ? AND day BETWEEN ? AND ?
+         AND captured_at <= ? ORDER BY day ASC LIMIT 90`,
+      userId, quoteAsset, this.portfolioScope(), Math.max(0, day - PORTFOLIO_RETENTION_DAYS + 1), day, serverTime,
+    );
+    const autoCapture = this.db.get('SELECT 1 FROM exchange_spot_portfolio_auto WHERE user_id = ?', userId) !== undefined;
+    return { quoteAsset, serverTime, items, autoCapture };
+  }
+
+  portfolioHistory(userId: string) {
+    return this.db.transaction(() => this.readPortfolioHistory(userId, this.now()));
+  }
+
+  private recordPortfolioSnapshot(userId: string, observedAt?: number): number {
+    const { balances, serverTime: balanceTime } = this.balances(userId);
+    const serverTime = observedAt ?? balanceTime;
+    const { quoteAsset, marks } = this.portfolioMarks();
+    const byBase = new Map(marks.map(mark => [mark.base, mark]));
+    let subtotal = Decimal.ZERO;
+    let unpriced = 0;
+    for (const balance of balances) {
+      const quantity = Decimal.parse(balance.available).add(Decimal.parse(balance.locked));
+      if (balance.asset === quoteAsset) { subtotal = subtotal.add(quantity); continue; }
+      if (quantity.isZero()) continue;
+      const mark = byBase.get(balance.asset);
+      if (!mark || mark.price === null || mark.executedAt === null ||
+          mark.executedAt > serverTime || serverTime - mark.executedAt > PORTFOLIO_DAY_MS) {
+        unpriced++;
+      } else {
+        subtotal = subtotal.add(quantity.mul(Decimal.parse(mark.price)));
+      }
+    }
+    const day = Math.floor(serverTime / PORTFOLIO_DAY_MS);
+    // One latest observed capture per UTC day. A backward clock cannot overwrite a later observation.
+    this.db.run(`INSERT INTO exchange_spot_portfolio_snapshots(user_id, day, captured_at, quote_asset, market_scope, subtotal, unpriced)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(user_id, day) DO UPDATE SET captured_at=excluded.captured_at,
+        quote_asset=excluded.quote_asset, market_scope=excluded.market_scope, subtotal=excluded.subtotal, unpriced=excluded.unpriced
+      WHERE excluded.captured_at >= exchange_spot_portfolio_snapshots.captured_at`,
+      userId, day, serverTime, quoteAsset, this.portfolioScope(), subtotal.toString(), unpriced);
+    // Bound storage per account even after clock/configuration changes.
+    this.db.run(`DELETE FROM exchange_spot_portfolio_snapshots WHERE user_id = ? AND day NOT IN
+      (SELECT day FROM exchange_spot_portfolio_snapshots WHERE user_id = ? ORDER BY day DESC LIMIT 90)`, userId, userId);
+    return serverTime;
+  }
+
+  private assertPortfolioUser(userId: string): void {
+    const user = this.db.get<{ suspended_at: number | null }>('SELECT suspended_at FROM users WHERE id = ?', userId);
+    if (!user) throw new AppError(ErrorCodes.UNAUTHORIZED, 'Account no longer exists', 401);
+    if (user.suspended_at !== null) throw new AppError(ErrorCodes.ACCOUNT_SUSPENDED, 'Account is suspended', 403);
+  }
+
+  /** Explicit snapshot capture. Server-side only; never accept balances, prices, dates or owner from the client. */
+  capturePortfolioSnapshot(userId: string) {
+    return this.db.transaction(() => {
+      this.assertPortfolioUser(userId);
+      return this.readPortfolioHistory(userId, this.recordPortfolioSnapshot(userId));
+    });
+  }
+
+  /** Opt-in only; repeated enable calls do not reset the durable schedule. */
+  setPortfolioAutoCapture(userId: string, enabled: boolean) {
+    return this.db.transaction(() => {
+      this.assertPortfolioUser(userId);
+      const now = this.now();
+      if (enabled) {
+        this.db.run('INSERT INTO exchange_spot_portfolio_auto(user_id, next_due_at) VALUES (?, ?) ON CONFLICT(user_id) DO NOTHING', userId, now);
+      } else {
+        this.db.run('DELETE FROM exchange_spot_portfolio_auto WHERE user_id = ?', userId);
+      }
+      return this.readPortfolioHistory(userId, now);
+    });
+  }
+
+  /**
+   * A bounded, indexed scheduler: one atomic observation + due-date advance per opted-in user.
+   * It writes only today's observation, not invented missed days. Manual captures win for that day.
+   * A failed account is deferred so it cannot starve other due accounts.
+   */
+  processPortfolioAutoCaptureBatch(onError: () => void = () => {}): number {
+    const now = this.now();
+    const due = this.db.all<{ user_id: string }>(
+      'SELECT user_id FROM exchange_spot_portfolio_auto WHERE next_due_at <= ? ORDER BY next_due_at, user_id LIMIT ?',
+      now, PORTFOLIO_AUTO_BATCH,
+    );
+    let captured = 0;
+    for (const { user_id: userId } of due) {
+      try {
+        const wrote = this.db.transaction(() => {
+          // Recheck opt-in and privacy immediately before writing against one observed time.
+          const observedAt = this.now();
+          const day = Math.floor(observedAt / PORTFOLIO_DAY_MS);
+          const user = this.db.get<{ suspended_at: number | null; settings: string | null }>(
+            `SELECT u.suspended_at, s.data AS settings FROM exchange_spot_portfolio_auto a
+             JOIN users u ON u.id = a.user_id LEFT JOIN user_settings s ON s.user_id = u.id
+             WHERE a.user_id = ? AND a.next_due_at <= ?`, userId, observedAt);
+          if (!user) return false;
+          let visible = user.settings === null;
+          if (user.settings !== null) {
+            try {
+              const settings = JSON.parse(user.settings) as { hideBalances?: unknown } | null;
+              visible = settings !== null && typeof settings === 'object' && !Array.isArray(settings) &&
+                (settings.hideBalances === undefined || settings.hideBalances === false);
+            } catch { visible = false; }
+          }
+          const already = this.db.get(
+            'SELECT 1 FROM exchange_spot_portfolio_snapshots WHERE user_id = ? AND day = ? AND market_scope = ? AND quote_asset = ?',
+            userId, day, this.portfolioScope(), this.settlement.market().quote);
+          const shouldCapture = user.suspended_at === null && visible && !already;
+          if (shouldCapture) this.recordPortfolioSnapshot(userId, observedAt);
+          const followingDay = Math.min(8.64e15, (day + 1) * PORTFOLIO_DAY_MS);
+          this.db.run('UPDATE exchange_spot_portfolio_auto SET next_due_at = ? WHERE user_id = ?', followingDay, userId);
+          return shouldCapture;
+        });
+        if (wrote) captured++;
+      } catch {
+        // Keep the transaction rolled back, and retry the failing account later.
+        this.db.run('UPDATE exchange_spot_portfolio_auto SET next_due_at = ? WHERE user_id = ? AND next_due_at <= ?',
+          Math.min(8.64e15, now + PORTFOLIO_AUTO_RETRY_MS), userId, now);
+        onError();
+      }
+    }
+    return captured;
+  }
+
   enqueue(userId: string, key: string, command: SpotCommand) {
     this.getSettlement(command.symbol);
     try {
@@ -227,7 +404,13 @@ export class SandboxSpot {
     return order;
   }
 
-  executions(userId: string, before: string | null, limit: number) {
+  executions(userId: string, before: string | null, limit: number, filter: SpotExecutionFilter = {}) {
+    const clauses: string[] = [];
+    const values: string[] = [];
+    if (filter.symbol !== undefined) { this.getSettlement(filter.symbol); clauses.push('t.symbol = ?'); values.push(filter.symbol); }
+    if (filter.side !== undefined) { clauses.push('o.side = ?'); values.push(filter.side); }
+    if (filter.role !== undefined) { clauses.push(filter.role === 'maker' ? 't.maker_seq = o.seq' : 't.taker_seq = o.seq'); }
+    const conditions = clauses.length ? ' AND ' + clauses.join(' AND ') : '';
     const newest = before === null ? 9223372036854775807n : BigInt(before) - 1n;
     const rows = this.db.all<{
       id: string; orderId: string; symbol: string; side: 'BUY' | 'SELL'; role: 'maker' | 'taker';
@@ -240,9 +423,9 @@ export class SandboxSpot {
        FROM exchange_spot_orders o
        JOIN exchange_spot_trades t ON t.maker_seq = o.seq OR t.taker_seq = o.seq
        JOIN exchange_spot_instruments i ON i.symbol = t.symbol
-       WHERE o.account_id = ? AND t.symbol IN (${this.slots}) AND t.id <= ?
+       WHERE o.account_id = ? AND t.symbol IN (${this.slots}) AND t.id <= ?${conditions}
        ORDER BY t.id DESC LIMIT ?`,
-      userId, ...this.symbols, newest, limit + 1,
+      userId, ...this.symbols, newest, ...values, limit + 1,
     );
     const items = rows.slice(0, limit);
     return { items, nextCursor: rows.length > limit ? items.at(-1)!.id : null };

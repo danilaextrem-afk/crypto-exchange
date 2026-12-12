@@ -1,7 +1,9 @@
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
-import { usePathname, useRouter, useSegments } from 'expo-router';
+import { Link, usePathname, useSegments } from 'expo-router';
+import type { Href } from 'expo-router';
 import type { ReactNode } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import type { PressableProps } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { useAuth } from '../auth/AuthProvider';
 import { useNotificationsBadge } from '../notifications/NotificationsProvider';
@@ -12,7 +14,7 @@ import { useLayout } from './layout';
 type IconName = keyof typeof MaterialIcons.glyphMap;
 
 interface NavItem {
-  readonly href: string;
+  readonly href: Extract<Href, string>;
   readonly label: string;
   readonly icon: IconName;
   /** Other paths that belong to this section (the coin page belongs to «Рынок»). */
@@ -33,12 +35,23 @@ function isActive(item: NavItem, path: string): boolean {
   return path === item.href || path.startsWith(`${item.href}/`) || (item.match ?? []).some((m) => path === m || path.startsWith(`${m}/`));
 }
 
+// Keep Pressable's style callback out of the web Link slot's style merge.
+function SidebarItem({ active, rail, ...props }: PressableProps & { active: boolean; rail: boolean }) {
+  return (
+    <Pressable {...props}
+      style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
+        styles.item, rail && styles.itemRail, active && styles.itemActive,
+        (pressed || hovered) && !active && styles.itemHover,
+      ]}
+    />
+  );
+}
+
 /**
  * Desktop sidebar (≥ 1024 px): the same sections as the mobile tabs. Below 1200 px it folds to an icon
  * rail so the terminal keeps its width; labels stay available to screen readers and as tooltips.
  */
 export function AppSidebar() {
-  const router = useRouter();
   const path = usePathname();
   const { width } = useLayout();
   const { unreadCount } = useNotificationsBadge();
@@ -46,23 +59,25 @@ export function AppSidebar() {
   const rail = width < 1200 || path === '/trade' || path.startsWith('/trade/');
   return (
     <View style={[styles.bar, rail && styles.rail]} role="navigation">
-      <Pressable accessibilityRole="link" accessibilityLabel="VeltriX — главная" onPress={() => router.navigate('/')} style={[styles.brand, rail && styles.brandRail]}>
-        <BrandMark size={rail ? 34 : 30} wordmark={!rail} />
-      </Pressable>
+      <Link href="/" asChild>
+        <Pressable accessibilityRole="link" accessibilityLabel="VeltriX — главная" style={StyleSheet.flatten([styles.brand, rail && styles.brandRail])}>
+          <BrandMark size={rail ? 34 : 30} wordmark={!rail} />
+        </Pressable>
+      </Link>
       <View style={styles.group}>
-          {items.map((item) => {
-            const active = isActive(item, path);
-            const badge = item.href === '/services' && unreadCount > 0 ? unreadCount : undefined;
-            return (
-              <Pressable
-                key={item.href}
+        {items.map((item) => {
+          const active = isActive(item, path);
+          const badge = item.href === '/services' && unreadCount > 0 ? unreadCount : undefined;
+          const current = active ? (path === item.href ? 'page' : 'location') : undefined;
+          return (
+            <Link key={item.href} href={item.href} asChild>
+              <SidebarItem
+                active={active} rail={rail}
                 accessibilityRole="link"
-                accessibilityState={{ selected: active }}
                 accessibilityLabel={badge !== undefined ? `${item.label}, непрочитанных: ${badge}` : item.label}
+                {...(Platform.OS === 'web' ? { 'aria-current': current } : { accessibilityState: { selected: active } })}
                 // Web-only tooltip of react-native-web (ignored on Android).
                 {...(rail ? ({ title: item.label } as object) : {})}
-                onPress={() => router.navigate(item.href as never)}
-                style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [styles.item, rail && styles.itemRail, active && styles.itemActive, (pressed || hovered) && !active && styles.itemHover]}
               >
                 {active ? <View style={styles.activeTick} /> : null}
                 <MaterialIcons name={item.icon} size={20} color={active ? colors.accent : colors.textSecondary} />
@@ -72,9 +87,10 @@ export function AppSidebar() {
                     <Text style={styles.badgeText}>{badge > 99 ? '99+' : badge}</Text>
                   </View>
                 ) : null}
-              </Pressable>
-            );
-          })}
+              </SidebarItem>
+            </Link>
+          );
+        })}
       </View>
       <View style={styles.flex} />
       {rail ? (

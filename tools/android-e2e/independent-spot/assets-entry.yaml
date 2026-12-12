@@ -2,11 +2,18 @@
 # Use the x86_64 QA APK (com.veltrix.app). This flow makes no orders or money movements.
 appId: com.veltrix.app
 ---
-- launchApp:
-    clearState: true
-- extendedWaitUntil:
-    visible: "У меня есть аккаунт"
-    timeout: 90000
+- stopApp
+- clearState
+- waitForAnimationToEnd:
+    timeout: 5000
+- retry:
+    maxRetries: 1
+    commands:
+      - launchApp:
+          stopApp: false
+      - extendedWaitUntil:
+          visible: "У меня есть аккаунт"
+          timeout: 30000
 - tapOn: "У меня есть аккаунт"
 - tapOn: "Почта"
 - inputText: "alice@example.com"
@@ -17,12 +24,42 @@ appId: com.veltrix.app
 - extendedWaitUntil:
     visible: "Торговля"
     timeout: 60000
+- takeScreenshot: shell-home
+- pressKey: Home
+- launchApp:
+    stopApp: false
+- extendedWaitUntil:
+    visible: "Торговля"
+    timeout: 30000
+- stopApp
+- launchApp
+- extendedWaitUntil:
+    visible: "Торговля"
+    timeout: 60000
+- assertNotVisible: "У меня есть аккаунт"
+- tapOn:
+    id: bottom-tab-markets
+- extendedWaitUntil:
+    visible: "Поиск монет"
+    timeout: 30000
+- takeScreenshot: shell-markets
 - tapOn:
     text: "Активы"
     index: 0
 - extendedWaitUntil:
     visible: "Активы VeltriX"
     timeout: 30000
+- pressKey: Back
+- extendedWaitUntil:
+    visible: "Поиск монет"
+    timeout: 30000
+- tapOn:
+    text: "Активы"
+    index: 0
+- extendedWaitUntil:
+    visible: "Активы VeltriX"
+    timeout: 30000
+- takeScreenshot: shell-assets
 - scrollUntilVisible:
     element: "Открыть тестовый спотовый счёт"
     direction: DOWN

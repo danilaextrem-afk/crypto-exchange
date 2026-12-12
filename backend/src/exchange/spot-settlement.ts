@@ -6,7 +6,7 @@ import { SpotLedger } from './spot-ledger.ts';
 import type { SpotBalance } from './spot-ledger.ts';
 import { planSpotMatch } from './spot-match.ts';
 import type { SpotSide } from './spot-match.ts';
-import { spotFee, SPOT_FEE_ACCOUNT } from './spot-fees.ts';
+import { spotFee, SPOT_FEE_ACCOUNT, SPOT_FEE_SCHEDULE } from './spot-fees.ts';
 
 /** Sandbox abuse guard, account-wide across instruments. Existing orders are never cancelled by this rule. */
 export const SPOT_MAX_OPEN_ORDERS_PER_ACCOUNT = 200;
@@ -80,7 +80,7 @@ export class SpotSettlement {
 
   market() {
     const { symbol, base, quote, tickSize, quantityStep, minNotional } = this.instrument;
-    return { symbol, base, quote, tickSize, qtyStep: quantityStep, minQty: quantityStep, minNotional, state: 'AVAILABLE' as const };
+    return { symbol, base, quote, tickSize, qtyStep: quantityStep, minQty: quantityStep, minNotional, ...SPOT_FEE_SCHEDULE, state: 'AVAILABLE' as const };
   }
 
   /** Read a consistent book and outbox cursor for recovery or resubscription. */

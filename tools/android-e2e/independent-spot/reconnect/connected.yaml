@@ -1,0 +1,10 @@
+appId: com.veltrix.app
+---
+- scrollUntilVisible:
+    element: "Поток подключён"
+    direction: UP
+    centerElement: true
+    timeout: 60000
+- assertVisible:
+    id: spot-depth-5
+- takeScreenshot: spot-stream-connected

@@ -1,11 +1,16 @@
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useFocusEffect } from 'expo-router';
 import { useEffect, useCallback, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 
-import type { IndependentSpotBalance, IndependentSpotOrder, IndependentSpotOrderPage } from '../api/independentSpotAccount';
+import type { IndependentSpotOrder, IndependentSpotOrderPage } from '../api/independentSpotAccount';
 import { newClientOrderId, ApiError } from '../api/client';
 import { api } from '../api/runtime';
+import { startSpotAccountRefresh } from '../api/spotAccountRefresh';
+import { spotAssetAllocation } from '../api/spotPortfolio';
+import type { SpotValuationSnapshot } from '../api/spotPortfolioValuation';
+import { IndependentSpotValuation } from './IndependentSpotValuation';
+import { IndependentSpotExecutions } from './IndependentSpotExecutions';
 import { useAuth } from '../auth/AuthProvider';
 import { Button, LoadingState } from '../components';
 import { colors, numeric, radius, sizes, spacing, typography } from '../theme';
@@ -25,86 +30,132 @@ const statusLabels = {
   CANCELLED: 'Отменена',
 } as const;
 
-export function IndependentSpotAccount() {
+export function IndependentSpotAccount({ refreshVersion }: { refreshVersion: number }) {
   const { state } = useAuth();
   if (state.status !== 'signedIn') return null;
   // Never reuse private UI state across accounts, even when both use the same cookie marker.
-  return <AccountContent key={state.user.id} owner={state.user.id} hideBalances={state.settings.hideBalances} />;
+  return <AccountContent key={state.user.id} owner={state.user.id} hideBalances={state.settings.hideBalances} refreshVersion={refreshVersion} />;
 }
 
-function AccountContent({ hideBalances, owner }: { hideBalances: boolean; owner: string }) {
+function AccountContent({ hideBalances, owner, refreshVersion }: { hideBalances: boolean; owner: string; refreshVersion: number }) {
   const [notice, setNotice] = useState('');
-  const [balances, setBalances] = useState<Load<IndependentSpotBalance[]>>({ kind: 'loading' });
+  const [balances, setBalances] = useState<Load<SpotValuationSnapshot>>({ kind: 'loading' });
   const [expandedOrder, setExpandedOrder] = useState<string | null>(null);
   const [orders, setOrders] = useState<Orders>({ kind: 'loading' });
-  const balanceRequest = useRef<AbortController | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [historyPaused, setHistoryPaused] = useState(false);
+  const refresh = useRef<ReturnType<typeof startSpotAccountRefresh> | null>(null);
+  const snapshotBusy = useRef(false);
+  const loadedLimit = useRef(PAGE_SIZE);
+  const resetPending = useRef(false);
   const ordersRequest = useRef<AbortController | null>(null);
 
-  const refreshBalances = useCallback(() => {
-    balanceRequest.current?.abort();
-    const controller = new AbortController();
-    balanceRequest.current = controller;
-    setBalances({ kind: 'loading' });
-    void api.independentSpotBalances(controller.signal).then(
-      (value) => { if (!controller.signal.aborted) setBalances({ kind: 'ready', value }); },
-      () => { if (!controller.signal.aborted) setBalances({ kind: 'error' }); },
-    );
-  }, []);
+  const requestRefresh = useCallback(() => refresh.current?.request(), []);
 
   const loadOrders = useCallback((before: string | null) => {
-    if (before !== null && ordersRequest.current) return;
-    ordersRequest.current?.abort();
+    if (before === null) { requestRefresh(); return; }
+    if (ordersRequest.current || snapshotBusy.current || !refresh.current) return;
     const controller = new AbortController();
     ordersRequest.current = controller;
-    if (before === null) {
-      setExpandedOrder(null);
-      setOrders({ kind: 'loading' });
-    }
-    else setOrders((last) => ({ ...last, loadingMore: true, pageError: false }));
+    setOrders(last => ({ ...last, loadingMore: true, pageError: false }));
     void api.independentSpotOrders(PAGE_SIZE, before, controller.signal).then(
-      (value) => {
+      value => {
         if (controller.signal.aborted) return;
-        ordersRequest.current = null;
-        setOrders((last) => before !== null && last.kind === 'ready'
+        loadedLimit.current += value.items.length;
+        setHistoryPaused(loadedLimit.current > 200);
+        setOrders(last => last.kind === 'ready'
           ? { kind: 'ready', value: { items: [...last.value.items, ...value.items], nextCursor: value.nextCursor } }
           : { kind: 'ready', value });
       },
       () => {
-        if (controller.signal.aborted) return;
-        ordersRequest.current = null;
-        setOrders((last) => before !== null && last.kind === 'ready'
-          ? { ...last, loadingMore: false, pageError: true }
-          : { kind: 'error' });
+        if (!controller.signal.aborted) setOrders(last => ({ ...last, loadingMore: false, pageError: true }));
       },
-    );
+    ).finally(() => {
+      if (ordersRequest.current === controller) ordersRequest.current = null;
+    });
+  }, [requestRefresh]);
+
+  const refreshSnapshot = useCallback(async (signal: AbortSignal) => {
+    // Pagination takes priority; a subsequent periodic or event-driven read will refresh it.
+    if (ordersRequest.current || signal.aborted) return;
+    snapshotBusy.current = true;
+    setRefreshing(true);
+    const reset = resetPending.current;
+    const limit = reset ? PAGE_SIZE : loadedLimit.current > 200 ? PAGE_SIZE : loadedLimit.current;
+    try {
+      const view = await api.independentSpotAccountView(limit, signal);
+      if (signal.aborted) return;
+      setBalances({ kind: 'ready', value: { balances: view.balances, serverTime: view.serverTime, valuation: view.valuation } });
+      if (reset || loadedLimit.current <= 200) {
+        if (reset) {
+          loadedLimit.current = PAGE_SIZE;
+          resetPending.current = false;
+          setHistoryPaused(false);
+        }
+        setOrders({ kind: 'ready', value: view.orders });
+        setExpandedOrder(old => view.orders.items.some(row => row.id === old) ? old : null);
+      }
+    } catch {
+      if (!signal.aborted) {
+        setBalances({ kind: 'error' });
+        setOrders({ kind: 'error' });
+        // A failed read must not keep private rows visible; restart at the newest page.
+        loadedLimit.current = PAGE_SIZE;
+        setHistoryPaused(false);
+      }
+    } finally {
+      // A suspended request must never mutate a newly focused lifecycle.
+      if (!signal.aborted) {
+        snapshotBusy.current = false;
+        setRefreshing(false);
+      }
+    }
   }, []);
 
   useFocusEffect(useCallback(() => {
-    refreshBalances();
-    loadOrders(null);
-    return () => {
-      balanceRequest.current?.abort();
+    const stop = () => {
+      refresh.current?.stop();
+      refresh.current = null;
       ordersRequest.current?.abort();
-      balanceRequest.current = null;
       ordersRequest.current = null;
+      snapshotBusy.current = false;
+      loadedLimit.current = PAGE_SIZE;
+      resetPending.current = false;
+      setRefreshing(false);
+      setHistoryPaused(false);
+      setExpandedOrder(null);
       setBalances({ kind: 'loading' });
       setOrders({ kind: 'loading' });
     };
-  }, [loadOrders, refreshBalances]));
+    const start = () => {
+      if (!refresh.current) refresh.current = startSpotAccountRefresh({ refresh: refreshSnapshot });
+    };
+    if (AppState.currentState === 'active' || AppState.currentState == null) start();
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === 'active') start();
+      else stop();
+    });
+    return () => { subscription.remove(); stop(); };
+  }, [refreshSnapshot]));
+
+  useEffect(() => { requestRefresh(); }, [refreshVersion, requestRefresh]);
 
   return (
     <View testID="independent-spot-account" style={styles.stack}>
       <View testID="independent-spot-balances"><Card style={styles.balanceCard}>
         <SectionHead title="Тестовые балансы" eyebrow="СЧЁТ · СПОТ"
-          onRefresh={refreshBalances} refreshLabel="Обновить балансы" busy={balances.kind === 'loading'} />
+          onRefresh={requestRefresh} refreshLabel="Обновить балансы" busy={balances.kind === 'loading'} />
         {balances.kind === 'loading' ? <LoadingState message="Загружаем тестовые балансы…" rows={1} /> : null}
         {balances.kind === 'error' ? (
           <Text style={styles.muted} accessibilityLiveRegion="polite">Не удалось загрузить тестовые балансы.</Text>
         ) : null}
-        {balances.kind === 'ready' && balances.value.length === 0 ? <Text style={styles.muted}>Нет тестовых балансов.</Text> : null}
-        {balances.kind === 'ready' && balances.value.length > 0 ? (
-          <View style={styles.assetGrid}>{balances.value.map((row) => (
-            <View style={styles.assetTile} key={row.asset}>
+        {balances.kind === 'ready' && !hideBalances && <IndependentSpotValuation snapshot={balances.value} />}
+        {balances.kind === 'ready' && balances.value.balances.length === 0 ? <Text style={styles.muted}>Нет тестовых балансов.</Text> : null}
+        {balances.kind === 'ready' && balances.value.balances.length > 0 ? (
+          <View style={styles.assetGrid}>{balances.value.balances.map((row) => {
+            const allocation = spotAssetAllocation(row);
+            return (
+            <View style={styles.assetTile} key={row.asset} testID={'spot-balance-' + row.asset}>
               <View style={styles.assetHead}>
                 <View style={[styles.assetGlyph, row.asset === 'BTC' && styles.assetGlyphBtc]}>
                   <Text style={[styles.assetGlyphText, row.asset === 'BTC' && styles.assetGlyphTextBtc]}>
@@ -113,6 +164,11 @@ function AccountContent({ hideBalances, owner }: { hideBalances: boolean; owner:
                 </View>
                 <Text style={styles.assetName}>{row.asset}</Text>
               </View>
+              <Text style={styles.metricLabel}>Всего · {row.asset}</Text>
+              <Text style={styles.assetValue} selectable>{hideBalances ? '••••' : displayDecimal(allocation.total) + ' ' + row.asset}</Text>
+              {!hideBalances && <View style={styles.allocationTrack} accessibilityLabel={`В заявках ${allocation.lockedPercent}% от баланса ${row.asset}`}>
+                <View style={[styles.allocationFill, { width: `${allocation.lockedPercent}%` }]} />
+              </View>}
               <Text style={styles.metricLabel}>Доступно</Text>
               <Text style={styles.assetValue} selectable>{hideBalances ? '••••' : displayDecimal(row.available)}</Text>
               <View style={styles.reserve}>
@@ -120,7 +176,7 @@ function AccountContent({ hideBalances, owner }: { hideBalances: boolean; owner:
                 <Text style={styles.reserveValue} selectable>{hideBalances ? '••••' : displayDecimal(row.locked)}</Text>
               </View>
             </View>
-          ))}</View>
+          ); })}</View>
         ) : null}
       </Card></View>
       <View testID="independent-spot-orders"><Card style={styles.ordersCard}>
@@ -136,18 +192,24 @@ function AccountContent({ hideBalances, owner }: { hideBalances: boolean; owner:
         ) : null}
         {orders.kind === 'ready' ? orders.value.items.map((row) => (
           <OrderRow key={row.id} order={row} open={expandedOrder === row.id} owner={owner}
-            onResult={(message) => { setNotice(message); refreshBalances(); loadOrders(null); }}
+            onResult={(message) => { setNotice(message); requestRefresh(); }}
             onToggle={() => {
               tapHaptic();
               setExpandedOrder((last) => last === row.id ? null : row.id);
             }} />
         )) : null}
+        {historyPaused ? <View style={styles.inset}>
+          <Text style={styles.muted}>Автообновление истории приостановлено для длинного списка. Балансы обновляются.</Text>
+          <Button label="Вернуться к последним заявкам" variant="secondary" disabled={refreshing || orders.loadingMore}
+            onPress={() => { resetPending.current = true; requestRefresh(); }} />
+        </View> : null}
         {orders.pageError ? <Text style={[styles.inset, styles.muted]} accessibilityLiveRegion="polite">Не удалось загрузить следующую страницу.</Text> : null}
         {orders.kind === 'ready' && orders.value.nextCursor !== null ? (
           <View style={styles.footer}><Button label={orders.loadingMore ? 'Загружаем…' : 'Показать ещё'} variant="secondary"
-            disabled={orders.loadingMore} onPress={() => loadOrders(orders.value.nextCursor)} /></View>
+            disabled={orders.loadingMore || refreshing} onPress={() => loadOrders(orders.value.nextCursor)} /></View>
         ) : null}
       </Card></View>
+      <IndependentSpotExecutions refreshVersion={refreshVersion} hideBalances={hideBalances} />
     </View>
   );
 }
@@ -204,7 +266,7 @@ function OrderRow({ order, open, onToggle, owner, onResult }: {
       </Pressable>
       {open ? (
         <View style={styles.details} testID={`independent-spot-order-details-${order.id}`}>
-          {api.sandboxOrderEntryEnabled && (order.status === 'OPEN' || order.status === 'PARTIALLY_FILLED') ? (
+          {api.sandboxOrderEntryEnabled && (order.status === 'OPEN' || order.status === 'PARTIALLY_FILLED' || cancellationKeys.has(JSON.stringify([owner, order.id]))) ? (
             <CancelOrder order={order} owner={owner} onResult={onResult} />
           ) : null}
           <View style={styles.detailsMetrics}>
@@ -319,6 +381,8 @@ const styles = StyleSheet.create({
   assetName: { ...typography.label, color: colors.textPrimary, flexShrink: 1 },
   assetValue: { ...typography.heading, ...numeric, color: colors.textPrimary },
   metricLabel: { ...typography.label, color: colors.textTertiary },
+  allocationTrack: { height: 4, borderRadius: 2, backgroundColor: colors.positiveMuted, overflow: 'hidden', marginVertical: spacing.xs },
+  allocationFill: { height: 4, backgroundColor: colors.warning },
   reserve: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'baseline',
     gap: spacing.xs, paddingTop: spacing.xs, marginTop: spacing.xs, borderTopColor: colors.hairline, borderTopWidth: 1 },
   reserveValue: { ...typography.label, ...numeric, color: colors.textSecondary, flexShrink: 1 },

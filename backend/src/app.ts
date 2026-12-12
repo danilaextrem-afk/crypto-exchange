@@ -646,6 +646,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
   let snapshotTimer: unknown = null;
   let matchTimer: unknown = null;
   let sandboxSpotTimer: unknown = null;
+  let sandboxPortfolioTimer: unknown = null;
   let backupTimer: unknown = null;
   let remoteTimer: unknown = null;
   let watchTimer: unknown = null;
@@ -777,6 +778,17 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
       const address = server.address() as AddressInfo;
       const localSpot = sandboxSpot;
       if (localSpot) {
+
+        const captureDuePortfolios = () => {
+          if (flags.isOn('maintenance')) return;
+          try {
+            localSpot.processPortfolioAutoCaptureBatch(() => logger.warn('Sandbox portfolio observation deferred'));
+          } catch (error) {
+            logger.warn('Sandbox portfolio scheduler failed', { error });
+          }
+        };
+        captureDuePortfolios();
+        sandboxPortfolioTimer = clock.setInterval(captureDuePortfolios, 60_000);
         sandboxSpotTimer = clock.setInterval(() => {
           try {
             localSpot.processBatch();
@@ -805,6 +817,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): App {
       if (matchTimer !== null) clock.clearInterval(matchTimer);
       if (sandboxSpotTimer !== null) clock.clearInterval(sandboxSpotTimer);
       futuresScheduler?.stop();
+      if (sandboxPortfolioTimer !== null) clock.clearInterval(sandboxPortfolioTimer);
       if (backupTimer !== null) clock.clearInterval(backupTimer);
       if (remoteTimer !== null) clock.clearInterval(remoteTimer);
       alertMonitor.stop();

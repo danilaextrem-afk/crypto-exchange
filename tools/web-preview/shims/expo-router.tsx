@@ -3,7 +3,7 @@
  * (app/_layout.tsx, app/(tabs)/_layout.tsx); screens are the app's real route files.
  * Only the subset of the API VeltriX uses is implemented.
  */
-import { Children, createContext, isValidElement, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { Children, cloneElement, createContext, isValidElement, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { ComponentType, ReactElement, ReactNode } from 'react';
 
 export type RouteTable = Record<string, ComponentType>;
@@ -118,6 +118,12 @@ export function useRouter() {
     canGoBack: () => nav.stack.length > 1,
     dismiss: () => nav.back(),
   };
+}
+
+/** The desktop sidebar uses Expo Router's single-child link. */
+export function Link({ href, children }: { href: string; asChild: true; children: ReactElement<{ href?: string; onPress?: () => void }> }) {
+  const { go } = useNav();
+  return cloneElement(children, { href, onPress: () => go(href, 'navigate') });
 }
 
 export function useSegments(): string[] {

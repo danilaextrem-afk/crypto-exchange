@@ -7,6 +7,7 @@ WORKDIR /src/mobile
 COPY mobile/package.json mobile/package-lock.json ./
 # Local file: dependencies must be present during the locked install.
 COPY mobile/vendor/ ./vendor/
+COPY mobile/scripts/patch-expo-cli-tar.cjs ./scripts/
 RUN npm ci --no-audit --no-fund
 COPY mobile/ ./
 # The site talks to its own origin: no API address is compiled in.

@@ -64,7 +64,8 @@ export default function RootLayout() {
             <DialogHost />
             <DesktopShell>
             <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.background }, animation }}>
-              <Stack.Screen name="(auth)" />
+              {/* On Android the cold-start redirect replaces a drawing tab hierarchy. */}
+              <Stack.Screen name="(auth)" options={Platform.OS === 'android' ? { animation: 'none' } : undefined} />
               <Stack.Screen name="(tabs)" />
               <Stack.Screen name="coin/[id]" />
               <Stack.Screen name="orderbook/[symbol]" />
